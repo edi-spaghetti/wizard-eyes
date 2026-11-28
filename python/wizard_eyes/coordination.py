@@ -51,6 +51,9 @@ DEFAULT_PORT = 8765
 OPEN = ('proposed', 'accepted', 'met')
 FINAL = ('declined', 'done', 'aborted')
 KEEP_FINAL_SECONDS = 7 * 24 * 3600
+# the planner protocol's states (see wizard_eyes.planner_client)
+STATES = ('starting', 'logging_in', 'working', 'resting', 'waiting', 'paused',
+          'stopping', 'stuck', 'failed', 'banned')
 
 
 def last_seen(entry: Optional[dict]) -> float:
@@ -75,7 +78,8 @@ class Store:
         self.path = Path(path) if path else None
         self.clock = clock
         self.lock = threading.Lock()
-        self.data = {'bots': {}, 'shared': {}, 'meetings': {}}
+        self.data = {'bots': {}, 'shared': {}, 'meetings': {},
+                     'commands': {}}
         if self.path and self.path.exists():
             loaded = json.loads(self.path.read_text())
             for k in self.data:
@@ -121,9 +125,112 @@ class Store:
             self._save()
             return deepcopy(entry)
 
+    def set_state(self, bot: str, state: Dict[str, Any]) -> dict:
+        """The planner protocol's status (``wizard_eyes.planner_client``):
+        a state from ``STATES``, a reason, optional numbers."""
+        if state.get('state') not in STATES:
+            raise CoordinationError(f"unknown state {state.get('state')!r}")
+        with self.lock:
+            entry = self.data['bots'].setdefault(bot, {})
+            old = entry.get('state') or {}
+            now = self.clock()
+            entry['state'] = {
+                'state': state['state'],
+                'reason': str(state.get('reason') or ''),
+                'numbers': state.get('numbers') or {},
+                'since': (old.get('since', now)
+                          if old.get('state') == state['state'] else now),
+                'updated': now}
+            entry['alive'] = now
+            self._save()
+            return deepcopy(entry)
+
+    def set_step(self, bot: str, step: Dict[str, Any]) -> dict:
+        """The step a bot is on (name, done / total); ``count`` goes up by
+        one for every step reported, so a watchdog sees work being done."""
+        if not step.get('name'):
+            raise CoordinationError('a step needs a name')
+        with self.lock:
+            entry = self.data['bots'].setdefault(bot, {})
+            now = self.clock()
+            entry['step'] = {'name': str(step['name']),
+                             'done': step.get('done'),
+                             'total': step.get('total'),
+                             'count': (entry.get('step') or {}).get(
+                                 'count', 0) + int(step.get('steps', 1)),
+                             'at': now}
+            entry['alive'] = now
+            self._save()
+            return deepcopy(entry)
+
     def bots(self) -> Dict[str, dict]:
         with self.lock:
             return deepcopy(self.data['bots'])
+
+    # --------------------------------------------------------- commands
+    def _expire_commands(self):
+        now = self.clock()
+        for bot, cmds in list(self.data['commands'].items()):
+            for c in cmds:
+                if c['state'] == 'pending' and now > c['expires']:
+                    c['state'] = 'expired'
+                    c['updated'] = now
+            self.data['commands'][bot] = [
+                c for c in cmds if c['state'] in ('pending', 'sent')
+                or now - c['updated'] < KEEP_FINAL_SECONDS]
+
+    def command(self, bot: str, name: str, args: Optional[dict] = None,
+                by: str = '', expires_in: float = 600) -> dict:
+        """Queue a command for a bot (from the planner, a page, a person).
+        It's handed to the bot once, with its next heartbeat; one the bot
+        hasn't picked up within ``expires_in`` seconds is dropped (a stop
+        meant for now shouldn't fire hours later)."""
+        if not name:
+            raise CoordinationError('a command needs a name')
+        with self.lock:
+            self._expire_commands()
+            now = self.clock()
+            c = {'id': uuid.uuid4().hex[:12], 'name': name,
+                 'args': args or {}, 'by': by, 'state': 'pending',
+                 'created': now, 'updated': now,
+                 'expires': now + expires_in, 'result': None}
+            self.data['commands'].setdefault(bot, []).append(c)
+            self._save()
+            return deepcopy(c)
+
+    def take_commands(self, bot: str) -> List[dict]:
+        """The bot's pending commands, oldest first, marked sent."""
+        with self.lock:
+            self._expire_commands()
+            out = []
+            for c in self.data['commands'].get(bot, []):
+                if c['state'] == 'pending':
+                    c['state'] = 'sent'
+                    c['updated'] = self.clock()
+                    out.append(deepcopy(c))
+            if out:
+                self._save()
+            return out
+
+    def command_done(self, bot: str, command_id: str, ok: bool = True,
+                     result: Any = None) -> dict:
+        with self.lock:
+            for c in self.data['commands'].get(bot, []):
+                if c['id'] == command_id:
+                    if c['state'] != 'sent':
+                        raise CoordinationError(
+                            f"command {command_id} is {c['state']}")
+                    c.update(state='done' if ok else 'failed',
+                             result=result, updated=self.clock())
+                    self._save()
+                    return deepcopy(c)
+            raise CoordinationError(f'{bot} has no command {command_id}')
+
+    def commands(self, bot: Optional[str] = None) -> Dict[str, List[dict]]:
+        with self.lock:
+            self._expire_commands()
+            return deepcopy({b: cs for b, cs in self.data['commands'].items()
+                             if bot is None or b == bot})
 
     # ----------------------------------------------------------- shared
     def set_shared(self, key: str, value: Any, by: str) -> dict:
@@ -247,7 +354,32 @@ def make_handler(store: Store, token: Optional[str] = None):
                     return self._reply(200, store.set_status(parts[1], body))
                 if (method == 'PUT' and len(parts) == 2
                         and parts[0] == 'heartbeat'):
-                    return self._reply(200, store.beat(parts[1], body))
+                    # (the answer carries the bot's new commands)
+                    entry = store.beat(parts[1], body)
+                    entry['commands'] = store.take_commands(parts[1])
+                    return self._reply(200, entry)
+                if (method == 'PUT' and len(parts) == 2
+                        and parts[0] in ('state', 'step')):
+                    # (these answers carry new commands too: a busy bot
+                    # gets them within seconds, not at its next heartbeat)
+                    do = (store.set_state if parts[0] == 'state'
+                          else store.set_step)
+                    entry = do(parts[1], body)
+                    entry['commands'] = store.take_commands(parts[1])
+                    return self._reply(200, entry)
+                if method == 'GET' and parts == ['commands']:
+                    return self._reply(200, store.commands(query.get('bot')))
+                if (method == 'POST' and len(parts) == 2
+                        and parts[0] == 'commands'):
+                    return self._reply(200, store.command(
+                        parts[1], body['name'], body.get('args'),
+                        str(body.get('by') or ''),
+                        float(body.get('expires_in', 600))))
+                if (method == 'POST' and len(parts) == 3
+                        and parts[0] == 'commands'):
+                    return self._reply(200, store.command_done(
+                        parts[1], parts[2], bool(body.get('ok', True)),
+                        body.get('result')))
                 if method == 'GET' and parts == ['shared']:
                     return self._reply(200, store.shared())
                 if method == 'PUT' and len(parts) == 2 and parts[0] == 'shared':
@@ -297,6 +429,11 @@ class CoordinatorUnavailable(RuntimeError):
     """The service couldn't be reached or refused the request."""
 
 
+class CoordinatorRefused(CoordinatorUnavailable):
+    """The service answered, and said no (an HTTP error): asking again
+    won't change it."""
+
+
 class Coordinator:
     """Client for one bot. Every call fails fast (``timeout``) with
     :class:`CoordinatorUnavailable`, so callers can fall back to working
@@ -323,7 +460,7 @@ class Coordinator:
                 msg = json.loads(e.read()).get('error')
             except ValueError:
                 msg = e.reason
-            raise CoordinatorUnavailable(f'{method} {path}: {e.code} {msg}')
+            raise CoordinatorRefused(f'{method} {path}: {e.code} {msg}')
         except (urlerror.URLError, OSError, ValueError) as e:
             raise CoordinatorUnavailable(f'{method} {path}: {e}')
 
@@ -336,6 +473,34 @@ class Coordinator:
 
     def bots(self) -> Dict[str, dict]:
         return self._call('GET', '/bots')
+
+    # planner protocol (wizard_eyes.planner_client)
+    def set_state(self, state: str, reason: str = '',
+                  numbers: Optional[dict] = None) -> dict:
+        return self._call('PUT', f'/state/{self.bot}',
+                          {'state': state, 'reason': reason,
+                           'numbers': numbers or {}})
+
+    def set_step(self, name: str, done: Any = None, total: Any = None,
+                 steps: int = 1) -> dict:
+        return self._call('PUT', f'/step/{self.bot}',
+                          {'name': name, 'done': done, 'total': total,
+                           'steps': steps})
+
+    def command(self, bot: str, name: str, args: Optional[dict] = None,
+                expires_in: float = 600) -> dict:
+        """Queue a command for ``bot`` (sent by the planner, a page...)."""
+        return self._call('POST', f'/commands/{bot}',
+                          {'name': name, 'args': args or {}, 'by': self.bot,
+                           'expires_in': expires_in})
+
+    def command_done(self, command_id: str, ok: bool = True,
+                     result: Any = None) -> dict:
+        return self._call('POST', f'/commands/{self.bot}/{command_id}',
+                          {'ok': ok, 'result': result})
+
+    def commands(self) -> Dict[str, List[dict]]:
+        return self._call('GET', f'/commands?bot={self.bot}')
 
     # shared values
     def set_shared(self, key: str, value: Any) -> dict:

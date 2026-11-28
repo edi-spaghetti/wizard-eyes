@@ -70,7 +70,8 @@ try {
     if ($Action -eq 'stop' -and -not $running) { Say "OK $n is off"; exit }
 
     if ($Action -ne 'stop') {
-        [void](Get-Account $fm $Role)       # (fails early when it isn't set)
+        # (fails early when it isn't set; a role that plays no account needs none)
+        if ("$($Bot.Args)" -match '\{account:') { [void](Get-Account $fm $Role) }
         # the same account must not play in two places: not on this PC as well
         $leaf = [regex]::Escape((Split-Path $Bot.Script -Leaf))
         $here = Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match $leaf }
