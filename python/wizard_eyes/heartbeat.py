@@ -15,10 +15,13 @@ line, a rest it's taking (``resting``: kind and until, see
 :mod:`wizard_eyes.rest`), the next scheduled one (``next_rest``: kind,
 start, until; a farm doesn't plan work with the bot into it), ``banned`` once the login screen said so, and
 ``Application.progress`` (a bot may count whatever it gets done in
-it: the farm's watchdog then also notices one that's alive but stuck).
+it: the farm's watchdog then also notices one that's alive but stuck), and
+``code``: which commit of the engine and of the bot's repo it runs (the
+``code.local.json`` a deploy leaves in each repo; see :func:`running_code`).
 
 No service, no problem: it's said once in the log and the bot carries on.
 """
+import json
 import logging
 import os
 import sys
@@ -43,6 +46,44 @@ def from_env(environ=None) -> Optional[Dict[str, str]]:
     if not (url and role):
         return None
     return {'url': url, 'role': role}
+
+
+CODE_FILE = 'code.local.json'
+_code: Optional[Dict[str, Any]] = None
+
+
+def _code_in(start: Path) -> Optional[dict]:
+    """The code.local.json of the repo ``start`` is in, if it has one."""
+    for d in [start, *start.parents]:
+        f = d / CODE_FILE
+        if f.is_file():
+            try:
+                c = json.loads(f.read_text('utf-8-sig'))
+            except (OSError, ValueError):
+                return None
+            return {k: c.get(k) for k in ('repo', 'ref', 'commit', 'short',
+                                          'version', 'deployed')}
+        if (d / '.git').exists():
+            return None
+    return None
+
+
+def running_code() -> Dict[str, Any]:
+    """What this process runs: ``{"engine": {...}, "farm": {...}}`` (farm:
+    the bot's own repo; each repo, ref, commit, short, version), read once:
+    files a later deploy changes are not what's loaded."""
+    global _code
+    if _code is None:
+        _code = {}
+        engine = _code_in(Path(__file__).resolve().parent)
+        if engine:
+            _code['engine'] = engine
+        script = (Path(sys.argv[0]).resolve().parent
+                  if sys.argv and sys.argv[0] else Path.cwd())
+        bots = _code_in(script)
+        if bots and bots != engine:
+            _code['farm'] = bots
+    return _code
 
 
 def snapshot(app) -> Dict[str, Any]:
@@ -73,6 +114,9 @@ def snapshot(app) -> Dict[str, Any]:
     progress = getattr(app, 'progress', None)
     if progress is not None:
         beat['progress'] = progress
+    code = running_code()
+    if code:
+        beat['code'] = code
     return beat
 
 

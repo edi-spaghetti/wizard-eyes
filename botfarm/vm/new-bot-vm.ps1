@@ -63,6 +63,9 @@ param(
     [int]$Width = 0,
     [int]$Height = 0,
     [int]$InstallTimeoutMin = 120,
+    # Which code goes in (a commit, tag or branch of each repo; default: farm.json "code", else HEAD)
+    [string]$EngineRef,
+    [string]$FarmRef,
     # Stop after the verify stage (no network, no provisioning).
     [switch]$NoProvision,
     # Make a linked clone of this VM instead of installing Windows (small
@@ -135,6 +138,8 @@ Use-VmPassword {
         Invoke-VBox @('snapshot', $CloneFrom, 'take', $snap) | Out-Null
         # clonevm gives the clone its own MAC address and disk ids
         Invoke-VBox @('clonevm', $CloneFrom, '--snapshot', $snap, '--options', 'link', '--name', $Name, '--register') -TimeoutSec 600 | Out-Null
+        # the farm's size, not the template's (vm7, 2026-11-28, came out 4 GB / 4 CPUs from tpl1)
+        Invoke-VBox @('modifyvm', $Name, '--memory', "$MemoryMB", '--cpus', "$Cpus") | Out-Null
         $vm = Get-VmInfo $Name
         $exists = $true
         if ($fromTemplate) {
@@ -372,12 +377,18 @@ if ($svc) { 'running services: ' + ($svc -join ', ') }
     $stage = Join-Path $env:TEMP "botfarm-vm-$PID"
     New-Item -ItemType Directory -Force $stage | Out-Null
     $remotes = [ordered]@{}
+    $code = Get-FarmCode $fm $EngineRef $FarmRef
     # -q and no 2>&1: PS 5.1 turns redirected native stderr into a terminating error
-    foreach ($repo in @($Engine, $fm.Repo)) {
-        $leaf = Split-Path $repo -Leaf
-        git -C $repo bundle create -q (Join-Path $stage "$leaf.bundle") main
-        if ($LASTEXITCODE -ne 0) { throw "git bundle of $leaf failed" }
-        $remotes[$leaf] = (git -C $repo remote get-url origin)
+    foreach ($r in @(@{ Dir = $Engine; Code = $code.engine }, @{ Dir = $fm.Repo; Code = $code.farm })) {
+        $leaf = Split-Path $r.Dir -Leaf
+        # main, plus a branch at the chosen commit (a bundle carries refs, not bare commits)
+        $tmp = "botfarm-provision-$PID"
+        git -C $r.Dir branch -f -q $tmp $r.Code.commit
+        try {
+            git -C $r.Dir bundle create -q (Join-Path $stage "$leaf.bundle") main $tmp
+            if ($LASTEXITCODE -ne 0) { throw "git bundle of $leaf failed" }
+        } finally { git -C $r.Dir branch -D -q $tmp }
+        $remotes[$leaf] = [ordered]@{ url = (git -C $r.Dir remote get-url origin); code = $r.Code }
     }
     Write-Utf8 (Join-Path $stage 'remotes.json') ($remotes | ConvertTo-Json)
     # read-only R2 access only; never the publish keys
@@ -388,7 +399,8 @@ if ($svc) { 'running services: ' + ($svc -join ', ') }
     Guest "New-Item -ItemType Directory -Force '$GuestDrop' | Out-Null" 60 | Out-Null
     foreach ($f in Get-ChildItem $stage) { Copy-ToGuest $Name $f.FullName "$GuestDrop\$($f.Name)" }
     Remove-Item $stage -Recurse -Force
-    Write-Ok "repos (main) + R2 read config copied to $GuestDrop"
+    Write-Ok "repos (engine $($code.engine.version), $($fm.RepoName) $($code.farm.version)) + R2 read config copied to $GuestDrop"
     $out = Guest "& '$GuestDrop\guest-provision.ps1' -Drop '$GuestDrop'" 3600
     $out.Trim() -split "`r?`n" | ForEach-Object { Write-Info $_ }
+    Write-JobResult @{ code = $code; vms = @($Name) }
 }

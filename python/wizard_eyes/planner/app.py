@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..coordination import CoordinationError
 from . import farms as farms_mod
+from . import code as code_mod
 from .jobs import Jobs
 from .store import PlannerStore
 from .watch import SILENT_AFTER
@@ -80,7 +81,20 @@ def overview(store: PlannerStore) -> dict:
             'heard': bool(seen) and now - seen <= SILENT_AFTER,
             'state': entry.get('state'), 'step': entry.get('step'),
             'progress': (entry.get('heartbeat') or {}).get('progress'),
+            # what the bot runs (its heartbeat) and whether it's what its
+            # VM was given since
+            'code': (entry.get('heartbeat') or {}).get('code'),
+            'code_label': code_mod.label(
+                (entry.get('heartbeat') or {}).get('code')),
+            'code_stale': bool((entry.get('heartbeat') or {}).get('code'))
+            and ((vms.get(place.get('vm')) or {}).get('info') or {}).get(
+                'code') is not None and not code_mod.same(
+                (entry.get('heartbeat') or {}).get('code'),
+                ((vms.get(place.get('vm')) or {}).get('info') or {}).get(
+                    'code')),
         })
+    for v in vms.values():
+        v['code_label'] = code_mod.label((v['info'] or {}).get('code'))
     return {'now': now, 'roles': roles, 'groups': store.groups(),
             'vms': list(vms.values()), 'hosts': store.hosts(),
             'locks': store.locks(), 'blackouts': store.blackouts(now - 86400),
@@ -108,6 +122,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         if token and request.headers.get('X-Token') != token:
             return JSONResponse({'error': 'bad token'}, 403)
         return await call_next(request)
+
+    @app.exception_handler(code_mod.CodeError)
+    async def bad_code(request, e):
+        return JSONResponse({'error': str(e)}, 409)
 
     @app.exception_handler(CoordinationError)
     async def refused(request, e):
@@ -271,6 +289,28 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         return str(b.get('by') or (request.client.host if request.client
                                    else 'api'))
 
+    def _code(b: dict) -> dict:
+        """``{"engine": ref, "farm": ref}`` from a request (either may be
+        left out: the farm's pin, else HEAD)"""
+        return {n: b[n] for n in code_mod.REPOS if b.get(n)}
+
+    @app.get('/api/code')
+    async def api_code(farm: Optional[str] = None,
+                       engine_ref: Optional[str] = None,
+                       farm_ref: Optional[str] = None):
+        """What a deploy would put in now (refs resolved to commits), and
+        what each VM has."""
+        def go():
+            f = jobs.farm(farm)
+            want = code_mod.wanted(f, {'engine': engine_ref,
+                                       'farm': farm_ref})
+            return {'farm': f['name'],
+                    'pinned': (f['definition'] or {}).get('code') or {},
+                    'would_deploy': want,
+                    'vms': {v['name']: (v['info'] or {}).get('code')
+                            for v in store.vms() if not v['template']}}
+        return await call(go)
+
     @app.post('/api/vms')
     async def api_new_vm(request: Request):
         """{name, template?, farm?, host?}: a clone of a template;
@@ -278,9 +318,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         b = await _body(request) or {}
         if b.get('build_template'):
             return await call(jobs.build_template, b['name'], b.get('farm'),
-                              b.get('host'), by(request, b))
+                              b.get('host'), by(request, b), _code(b))
         return await call(jobs.create_vm, b['name'], b.get('template'),
-                          b.get('farm'), b.get('host'), by(request, b))
+                          b.get('farm'), b.get('host'), by(request, b),
+                          _code(b))
 
     @app.post('/api/vms/{vm}/{action}')
     async def api_vm_action(vm: str, action: str, request: Request):
@@ -289,9 +330,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         b = await _body(request) or {}
         if action == 'provision':
             return await call(jobs.provision_vm, vm, b.get('farm'),
-                              by(request, b))
+                              by(request, b), _code(b))
         if action == 'deploy':
-            return await call(jobs.deploy, vm, b.get('farm'), by(request, b))
+            return await call(jobs.deploy, vm, b.get('farm'), by(request, b),
+                              _code(b))
         return await call(jobs.power, vm, action, bool(b.get('force')),
                           by(request, b))
 
@@ -328,7 +370,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         cancel = [j['id'] for j in store.jobs(open_only=True)
                   if j['host'] == host and j['state'] == 'cancelling']
         slots = max(0, int(b.get('slots') or 0) - len(running))
-        given = store.take_jobs(host, slots) if slots else []
+        given = jobs.take(host, slots) if slots else []
         return {'host': host, 'cancel': cancel, 'poll': AGENT_POLL,
                 'jobs': [{'id': j['id'], 'kind': j['kind'],
                           'args': j['args']} for j in given]}

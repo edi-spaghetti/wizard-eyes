@@ -24,9 +24,9 @@
 <div class="sub">Watching, plus jobs asked for through the API (run by host agents); the watchdog still acts. <span id="updated"></span></div>
 <div id="blackout"></div>
 <h2>Roles</h2>
-<table id="roles"><thead><tr><th>Role</th><th>Account</th><th>VM</th><th>Status</th><th>Step</th><th>Heard</th><th>Wanted</th></tr></thead><tbody></tbody></table>
+<table id="roles"><thead><tr><th>Role</th><th>Account</th><th>VM</th><th>Status</th><th>Step</th><th>Runs</th><th>Heard</th><th>Wanted</th></tr></thead><tbody></tbody></table>
 <h2>VMs</h2>
-<table id="vms"><thead><tr><th>VM</th><th>Computer</th><th>User</th><th>State</th><th>Host</th></tr></thead><tbody></tbody></table>
+<table id="vms"><thead><tr><th>VM</th><th>Computer</th><th>User</th><th>State</th><th>Code</th><th>Host</th></tr></thead><tbody></tbody></table>
 <h2>Jobs</h2>
 <table id="jobs"><thead><tr><th>Asked</th><th>Job</th><th>State</th><th>Last line</th></tr></thead><tbody></tbody></table>
 <h2>Account locks</h2>
@@ -62,10 +62,11 @@ async function load() {
     const vm = r.vm ? `${esc(r.vm)}${r.placement_seen ? '' : ' <span class="muted">(preferred)</span>'}` : '';
     return [`<b>${esc(r.name)}</b><br><span class="muted">${esc(r.farm)}${r.group ? ' / ' + esc(r.group) : ''}</span>`,
             esc(r.account || ''), vm + (r.vm_state ? `<br><span class="muted">${esc(r.vm_state)}</span>` : ''),
-            st, step, `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`, esc(r.wanted || '')];
+            st, step, esc(r.code_label || '') + (r.code_stale ? ' <span class="warn">(VM has newer: restart)</span>' : ''),
+            `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`, esc(r.wanted || '')];
   });
   rows('vms', o.vms, v => [esc(v.name) + (v.template ? ' <span class="muted">(template)</span>' : ''),
-    esc(v.computer_name || ''), esc(v.windows_user || ''), `<span class="${v.state === 'running' ? 'ok' : 'muted'}">${esc(v.state || '?')}</span>`, esc(v.host || '')]);
+    esc(v.computer_name || ''), esc(v.windows_user || ''), `<span class="${v.state === 'running' ? 'ok' : 'muted'}">${esc(v.state || '?')}</span>`, esc(v.code_label || ''), esc(v.host || '')]);
   const jobClass = s => ({done: 'ok', running: 'warn', queued: 'muted', cancelling: 'warn', failed: 'bad', lost: 'bad', cancelled: 'muted'}[s] || '');
   rows('jobs', o.jobs, j => [time(j.created), `<b>${esc(j.kind)}</b> ${esc(j.vm || '')} ${esc(j.role || '')}<br><span class="muted">${esc(j.host)} #${esc(j.id)}</span>`,
     `<span class="${jobClass(j.state)}">${esc(j.state)}</span>` + (j.ended && j.started ? ` <span class="muted">${Math.round((j.ended - j.started) / 60)} min</span>` : ''),

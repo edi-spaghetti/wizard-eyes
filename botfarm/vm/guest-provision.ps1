@@ -7,8 +7,8 @@
     Safe to re-run (that's also how repos are refreshed):
       1. MinGit (portable git, no installer, no admin)
       2. Repos from the bundles in -Drop, listed in its remotes.json (the
-         engine and the farm's repo): clone, or fast-forward main, under
-         %USERPROFILE%\wizard-eyes\
+         engine and the farm's repo): cloned under %USERPROFILE%\wizard-eyes         and checked out at the commit chosen on the host (detached; its
+         code.local.json says which), or (older remotes.json) main
       3. Read-only R2 config into the engine
       4. RuneLite (silent per-user install)
       5. Engine setup.ps1 -NonInteractive (Python 3.9, venv, packages, OCR
@@ -48,6 +48,26 @@ Write-Step '2. Repos'
 foreach ($name in $Remotes.PSObject.Properties.Name) {
     $bundle = Join-Path $Drop "$name.bundle"
     $dir = Join-Path $Root $name
+    $entry = $Remotes.$name
+    if ($entry -isnot [string]) {
+        # a chosen commit (user, 2026-11-28: VMs run a known commit, not "latest of a branch")
+        $c = $entry.code
+        if (-not (Test-Path (Join-Path $dir '.git'))) {
+            & $git clone -q --no-checkout $bundle $dir
+            if ($LASTEXITCODE -ne 0) { throw "clone of $name failed" }
+            & $git -C $dir remote set-url origin $entry.url
+        } else {
+            & $git -C $dir fetch -q $bundle '+refs/heads/*:refs/remotes/bundle/*'
+            if ($LASTEXITCODE -ne 0) { throw "fetch of $name failed" }
+        }
+        # (-f: files a deploy put over the old commit go; data / venv are untracked and stay)
+        & $git -C $dir checkout -q -f --detach $c.commit
+        if ($LASTEXITCODE -ne 0) { throw "checkout of $name at $($c.commit) failed" }
+        $info = [ordered]@{ repo = $c.repo; ref = $c.ref; commit = $c.commit; short = $c.short; version = $c.version; deployed = (Get-Date).ToUniversalTime().ToString('o') }
+        [IO.File]::WriteAllText((Join-Path $dir 'code.local.json'), ($info | ConvertTo-Json))
+        "   OK   $name at $($c.version) ($($c.short), from '$($c.ref)')"
+        continue
+    }
     if (-not (Test-Path (Join-Path $dir '.git'))) {
         & $git clone -q -b main $bundle $dir
         if ($LASTEXITCODE -ne 0) { throw "clone of $name failed" }

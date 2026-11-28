@@ -23,7 +23,11 @@ bot_stop        role, vm, farm           bot-control.ps1 -Action stop -Vm
 ==============  =======================  =====================================
 
 ``farm`` is the farm's folder (the agent runs on the same PC as the planner
-so far). Rules kept here, not left to care:
+so far). The VM-building kinds also take ``engine_ref`` / ``farm_ref``: the
+commit of each repo to put in, resolved by the planner when the job is
+asked for (:mod:`.code`), so a VM gets exactly that commit. A bot start on a
+VM whose code isn't the farm's pinned ``code`` queues a deploy first (the
+start waits for it: ``after``). Rules kept here, not left to care:
 
 * a template is never started or provisioned (it would run Windows setup in
   itself), and a clone's source must be a template
@@ -36,6 +40,7 @@ import re
 from typing import Optional
 
 from ..coordination import CoordinationError
+from . import code as code_mod
 from .store import LockConflict, PlannerStore
 from .watch import GONE_STATES, SILENT_AFTER
 
@@ -129,11 +134,20 @@ class Jobs:
                 raise Refused(f"{vm} is being built (job {j['id']})")
 
     # -------------------------------------------------------------- VMs
+    def _code(self, f: dict, refs: Optional[dict]) -> dict:
+        """Job args for the code to put in: each repo's commit."""
+        try:
+            want = code_mod.wanted(f, refs)
+        except code_mod.CodeError as e:
+            raise Refused(str(e))
+        return {f'{n}_ref': c['commit'] for n, c in want.items()}
+
     def create_vm(self, name: str, template: Optional[str] = None,
                   farm: Optional[str] = None, host: Optional[str] = None,
-                  by: str = '') -> dict:
+                  by: str = '', code: Optional[dict] = None) -> dict:
         """A new VM: a clone of ``template`` (default: the farm's
-        ``template``), ~9 min."""
+        ``template``), ~9 min. ``code``: ``{"engine": ref, "farm": ref}``
+        (default: the farm's pin, else HEAD)."""
         v = self._vm(name, must_exist=False)
         if v and v['state'] != 'missing':
             raise Refused(f'{name} already exists')
@@ -149,41 +163,47 @@ class Jobs:
             raise Refused(f"{template} is {t['state']}: a template must be "
                           'off to clone')
         return self._queue('clone_vm', {'vm': name, 'template': template,
-                                        'farm': f['folder']},
+                                        'farm': f['folder'],
+                                        **self._code(f, code)},
                            self.pick_host(host, template), by)
 
     def build_template(self, name: str, farm: Optional[str] = None,
-                       host: Optional[str] = None, by: str = '') -> dict:
+                       host: Optional[str] = None, by: str = '',
+                       code: Optional[dict] = None) -> dict:
         """A template from the Windows ISO, ~60 min."""
         v = self._vm(name, must_exist=False)
         if v and v['state'] != 'missing':
             raise Refused(f'{name} already exists')
         f = self.farm(farm)
         return self._queue('build_template',
-                           {'vm': name, 'farm': f['folder']},
+                           {'vm': name, 'farm': f['folder'],
+                            **self._code(f, code)},
                            self.pick_host(host), by)
 
     def provision_vm(self, name: str, farm: Optional[str] = None,
-                     by: str = '') -> dict:
+                     by: str = '', code: Optional[dict] = None) -> dict:
         v = self._vm(name)
         if v['template']:
             raise Refused(f'{name} is a template: never provision or start '
                           'it')
         self._busy(name)
         f = self.farm(farm)
-        return self._queue('provision_vm', {'vm': name, 'farm': f['folder']},
+        return self._queue('provision_vm', {'vm': name, 'farm': f['folder'],
+                                            **self._code(f, code)},
                            self.pick_host(vm=name), by)
 
     def deploy(self, name: str, farm: Optional[str] = None,
-               by: str = '') -> dict:
-        """The committed code (HEAD) of the engine and the farm's repo
-        into a running VM (a new clone's provisioning puts in ``main``)."""
+               by: str = '', code: Optional[dict] = None) -> dict:
+        """A commit of the engine and of the farm's repo into a running
+        VM: ``code`` ``{"engine": ref, "farm": ref}``, else the farm's pin,
+        else HEAD (packages aren't reinstalled: provision for that)."""
         v = self._vm(name)
         if v['template']:
             raise Refused(f'{name} is a template')
         self._busy(name)
         f = self.farm(farm)
-        return self._queue('deploy_vm', {'vm': name, 'farm': f['folder']},
+        return self._queue('deploy_vm', {'vm': name, 'farm': f['folder'],
+                                         **self._code(f, code)},
                            self.pick_host(vm=name), by)
 
     def power(self, name: str, action: str, force: bool = False,
@@ -260,9 +280,20 @@ class Jobs:
                     raise Refused(str(e))
             self.store.place(role, vm, observed=False, planned=True)
         f = next(f for f in self.store.farms() if f['name'] == r['farm'])
-        return self._queue(f'bot_{action}', {'role': role, 'vm': vm,
-                                             'farm': f['folder']},
-                           self.pick_host(vm=vm), by)
+        args = {'role': role, 'vm': vm, 'farm': f['folder']}
+        if action != 'stop' and code_mod.pinned(f):
+            # the VM must have the farm's pinned code: deploy it first
+            try:
+                want = code_mod.wanted(f)
+            except code_mod.CodeError as e:
+                raise Refused(f"farm {f['name']}'s code pin: {e}")
+            if not code_mod.same((v['info'] or {}).get('code'), want):
+                d = self._queue('deploy_vm', {
+                    'vm': vm, 'farm': f['folder'],
+                    **{f'{n}_ref': c['commit'] for n, c in want.items()}},
+                    self.pick_host(vm=vm), by)
+                args['after'] = d['id']
+        return self._queue(f'bot_{action}', args, self.pick_host(vm=vm), by)
 
     def vpn(self, role: str, action: str, by: str = '') -> dict:
         if action not in ('up', 'down'):
@@ -279,6 +310,16 @@ class Jobs:
                                              'farm': f['folder']},
                            self.pick_host(vm=vm), by)
 
+    def take(self, host: str, slots: int) -> list:
+        """The store's take_jobs, plus what a job that can no longer run
+        (the job it waited for failed) undoes."""
+        given = self.store.take_jobs(host, slots)
+        while self.store.failed_waiting:
+            job = self.store.job(self.store.failed_waiting.pop())
+            if job:
+                self.finished(job)
+        return given
+
     # ------------------------------------------------------- when done
     def finished(self, job: dict):
         """What a closed job changed, recorded."""
@@ -291,6 +332,10 @@ class Jobs:
                                template=kind == 'build_template')
             self.store.event('vm', vm, 'built' if kind == 'build_template'
                              else f"cloned from {args.get('template')}")
+        code = (job['result'] or {}).get('code') if ok else None
+        if code and kind in ('clone_vm', 'provision_vm', 'deploy_vm'):
+            self.store.set_vm_code(vm, code)
+            self.store.event('code', vm, code_mod.label(code))
         elif kind == 'bot_stop' and ok:
             # (its process was killed: it can't say so itself)
             if (self.store.bots().get(role) or {}).get('state'):

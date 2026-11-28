@@ -118,6 +118,9 @@ class PlannerStore(Store):
                 self.db.execute('drop table jobs')
             self.db.executescript(SCHEMA)
         self._saved: Dict[tuple, str] = {}
+        self.failed_waiting: List[str] = []
+        """jobs take_jobs failed because the job they waited for did
+        (:meth:`.jobs.Jobs.take` records what that undoes)"""
         self._load_coord()
 
     # ----------------------------------------------------- sqlite helpers
@@ -295,6 +298,13 @@ class PlannerStore(Store):
     def vms(self) -> List[dict]:
         return self._q('select * from vms order by name')
 
+    def set_vm_code(self, name: str, code: dict):
+        """What code a VM has now (a deploy / provisioning said)."""
+        v = self.vm(name) or {}
+        info = dict(v.get('info') or {})
+        info['code'] = code
+        self.save_vm(name, info=info)
+
     def vm(self, name: str) -> Optional[dict]:
         rows = self._q('select * from vms where name = ?', (name,))
         return rows[0] if rows else None
@@ -438,6 +448,19 @@ class PlannerStore(Store):
                     break
                 if j['vm'] and j['vm'] in busy:
                     continue
+                after = (j['args'] or {}).get('after')
+                if after:
+                    first = self.job(after)
+                    if first and first['state'] in JOB_OPEN:
+                        if j['vm']:
+                            busy.add(j['vm'])
+                        continue
+                    if not first or first['state'] != 'done':
+                        self.failed_waiting.append(j['id'])
+                        self.finish_job(j['id'], 'failed', {
+                            'error': f'needs job {after}, which '
+                                     f"{first['state'] if first else 'is gone'}"})
+                        continue
                 if j['vm']:
                     busy.add(j['vm'])
                 now = self.clock()

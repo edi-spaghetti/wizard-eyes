@@ -102,6 +102,29 @@ function Get-Account($Farm, [string]$Role, [switch]$Quiet) {
     $a
 }
 
+# --- which code a VM gets (user, 2026-11-28): a commit, a tag (semantic version vX.Y.Z) or a branch ----------
+# per repo: "engine" (this engine) and "farm" (the farm's repo), from -EngineRef / -FarmRef, else farm.json
+#   "code": {"engine": "v0.2.0", "farm": "3bf18f5"}
+# else HEAD of this PC's checkout. Resolved here to a commit, so a VM always runs a known commit; the VM
+# keeps what it got in <repo>\code.json (the bots' heartbeat reports it, the planner shows it).
+function Resolve-CodeRef([string]$Repo, [string]$Ref) {
+    if (-not $Ref) { $Ref = 'HEAD' }
+    $commit = (git -C $Repo rev-parse --verify -q "$Ref^{commit}")
+    if ($LASTEXITCODE -ne 0 -or -not $commit) { throw "no commit '$Ref' in $(Split-Path $Repo -Leaf)" }
+    $version = (git -C $Repo describe --tags --always $commit)
+    [ordered]@{ repo = (Split-Path $Repo -Leaf); ref = $Ref; commit = "$commit".Trim(); short = "$commit".Trim().Substring(0, 7); version = "$version".Trim() }
+}
+
+function Get-FarmCode($Farm, [string]$EngineRef, [string]$FarmRef) {
+    $pin = $Farm.Def.code
+    if (-not $EngineRef -and $pin -and $pin.engine) { $EngineRef = $pin.engine }
+    if (-not $FarmRef -and $pin -and $pin.farm) { $FarmRef = $pin.farm }
+    [ordered]@{ engine = (Resolve-CodeRef $Farm.Engine $EngineRef); farm = (Resolve-CodeRef $Farm.Repo $FarmRef) }
+}
+
+# one line a host agent passes on to the planner as part of the job's result
+function Write-JobResult($Result) { [Console]::Out.WriteLine('RESULT ' + ($Result | ConvertTo-Json -Compress -Depth 5)) }
+
 # {engine} {farm} {repo} {control} {account:ROLE} in farm.json strings
 function Expand-FarmText($Farm, [string]$Text) {
     $Text = $Text.Replace('{engine}', $Farm.Engine).Replace('{farm}', $Farm.Dir).Replace('{repo}', $Farm.Repo)

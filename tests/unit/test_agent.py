@@ -2,6 +2,7 @@
 (wizard_eyes.agent). Needs the planner's venv; skipped in the bots' 3.9
 one."""
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,6 +17,7 @@ except ImportError:
 
 from wizard_eyes import agent as agent_mod
 from wizard_eyes.agent import Agent, JobError, Planner
+from wizard_eyes.planner import code as code_mod
 from wizard_eyes.planner import farms
 from wizard_eyes.planner.jobs import Jobs, Refused
 from wizard_eyes.planner.store import PlannerStore
@@ -23,12 +25,29 @@ from wizard_eyes.planner.store import PlannerStore
 from .test_planner import Clock, Served, write_farm
 
 
-def herb_planner(root: Path, clock=None):
+def git(repo: Path, *args) -> str:
+    return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t',
+                           '-c', 'user.email=t@t', *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def herb_planner(root: Path, clock=None, code=None):
+    """A planner with the Herbs farm, its folder a git repo (2 commits,
+    the first tagged v0.1.0)."""
     store = PlannerStore(clock=clock or Clock())
     folder = write_farm(root / 'herbs')
     raw = json.loads((folder / 'farm.json').read_text())
     raw['template'] = 'tpl'
+    if code:
+        raw['code'] = code
+    git(folder, 'init', '-q')
+    (folder / 'bot.py').write_text('1')
+    git(folder, 'add', 'bot.py')
+    git(folder, 'commit', '-q', '-m', 'one')
+    git(folder, 'tag', 'v0.1.0')
     (folder / 'farm.json').write_text(json.dumps(raw))
+    git(folder, 'add', '-A')
+    git(folder, 'commit', '-q', '-m', 'two')
     farms.import_farm(store, folder, engine=root)
     store.save_vm('vm1', host='pc', state='off')
     store.save_vm('vm2', host='pc', state='running')
@@ -105,8 +124,12 @@ class TestJobRules(unittest.TestCase):
     def test_clone(self):
         j = self.jobs.create_vm('vm6')
         self.assertEqual((j['kind'], j['host']), ('clone_vm', 'pc'))
-        self.assertEqual(j['args'], {'vm': 'vm6', 'template': 'tpl',
-                                     'farm': str(self.folder.resolve())})
+        self.assertEqual(j['args'], {
+            'vm': 'vm6', 'template': 'tpl',
+            'farm': str(self.folder.resolve()),
+            'engine_ref': code_mod.wanted(self.store.farms()[0])['engine'][
+                'commit'],
+            'farm_ref': git(self.folder, 'rev-parse', 'HEAD')})
         for bad in ({'name': 'vm1'}, {'name': 'x', 'template': 'vm1'},
                     {'name': 'bad name'}, {'name': 'x; rm'},
                     {'name': 'x', 'template': 'nope'}):
@@ -174,6 +197,8 @@ class FakeAgent(Agent):
     """Runs a little Python script instead of PowerShell."""
     script = ("import sys, time\n"
               "print('step one', flush=True)\n"
+              "print('RESULT {\"code\": {\"farm\": {\"commit\": \"c1\"}}}',"
+              " flush=True)\n"
               "time.sleep(float(sys.argv[2]))\n"
               "print('FAILED it broke' if sys.argv[1] == 'fail' else 'OK',"
               " flush=True)\n"
@@ -230,6 +255,10 @@ class TestAgent(unittest.TestCase):
         self.assertEqual([x['text'] for x in job['lines']][1:],
                          ['step one', 'OK'])
         self.assertEqual(self.store.vm('vm6')['host'], 'pc')
+        # (the RESULT line is the job's result, not output)
+        self.assertEqual(job['result']['code'], {'farm': {'commit': 'c1'}})
+        self.assertEqual(self.store.vm('vm6')['info']['code'],
+                         {'farm': {'commit': 'c1'}})
         self.assertEqual(self.store.hosts()[0]['info']['agent']['vms'],
                          ['vm*'])
 
@@ -276,6 +305,84 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(self.api('GET', f"/api/jobs/{j['id']}")['state'],
                          'lost')
         self.agent.jobs[j['id']].cancel()
+
+
+class TestCode(unittest.TestCase):
+    """Which code a VM gets: a commit / tag / branch, resolved once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def planner(self, code=None):
+        self.store, self.folder = herb_planner(self.root, code=code)
+        self.jobs = Jobs(self.store)
+        self.farm = self.store.farms()[0]
+
+    def test_refs_resolve_to_commits(self):
+        self.planner()
+        one = git(self.folder, 'rev-parse', 'v0.1.0')
+        head = git(self.folder, 'rev-parse', 'HEAD')
+        w = code_mod.wanted(self.farm, {'farm': 'v0.1.0'})
+        self.assertEqual((w['farm']['commit'], w['farm']['version']),
+                         (one, 'v0.1.0'))
+        self.assertEqual(code_mod.wanted(self.farm)['farm']['commit'], head)
+        self.assertEqual(code_mod.wanted(self.farm)['engine']['repo'],
+                         Path(code_mod.get_root()).name)
+        j = self.jobs.deploy('vm2', code={'farm': one[:7]})
+        self.assertEqual(j['args']['farm_ref'], one)
+        for bad in ('nope', '--upload-pack=x', 'a..b'):
+            with self.assertRaises(Refused):
+                self.jobs.deploy('vm1', code={'farm': bad})
+
+    def test_pin_deploys_before_a_bot_starts(self):
+        self.planner(code={'farm': 'v0.1.0'})
+        one = git(self.folder, 'rev-parse', 'v0.1.0')
+        start = self.jobs.bot('mixer', 'start')
+        (deploy,) = [j for j in self.store.jobs() if j['kind'] == 'deploy_vm']
+        self.assertEqual(deploy['args']['farm_ref'], one)
+        self.assertEqual(start['args']['after'], deploy['id'])
+        # the start waits for the deploy, on the same VM
+        self.assertEqual([j['id'] for j in self.store.take_jobs('pc', 5)],
+                         [deploy['id']])
+        self.assertEqual(self.store.take_jobs('pc', 5), [])
+        self.jobs.finished(self.store.finish_job(deploy['id'], 'done', {
+            'code': code_mod.wanted(self.farm)}))
+        self.assertEqual(
+            self.store.vm('vm2')['info']['code']['farm']['commit'], one)
+        self.assertEqual([j['id'] for j in self.jobs.take('pc', 5)],
+                         [start['id']])
+        # the VM has the pin now: the next start needs no deploy
+        self.store.finish_job(start['id'], 'done')
+        again = self.jobs.bot('mixer', 'restart')
+        self.assertNotIn('after', again['args'])
+
+    def test_a_failed_deploy_fails_the_start(self):
+        self.planner(code={'farm': 'v0.1.0'})
+        start = self.jobs.bot('mixer', 'start')
+        deploy = self.store.job(start['args']['after'])
+        self.store.take_jobs('pc', 5)
+        self.jobs.finished(self.store.finish_job(deploy['id'], 'failed'))
+        self.assertEqual(self.jobs.take('pc', 5), [])
+        self.assertEqual(self.store.job(start['id'])['state'], 'failed')
+        self.assertEqual(self.store.locks(), [])     # (undone)
+
+    def test_heartbeat_reports_the_code(self):
+        from wizard_eyes import heartbeat
+        repo = self.root / 'bots'
+        (repo / 'herbs').mkdir(parents=True)
+        (repo / '.git').mkdir()
+        (repo / 'code.local.json').write_text(json.dumps(
+            {'repo': 'bots', 'commit': 'abc', 'short': 'abc',
+             'version': 'v1.0.0', 'ref': 'v1.0.0', 'extra': 1}))
+        self.assertEqual(heartbeat._code_in(repo / 'herbs')['version'],
+                         'v1.0.0')
+        self.assertNotIn('extra', heartbeat._code_in(repo / 'herbs'))
+        self.assertIsNone(heartbeat._code_in(self.root))
+        self.assertEqual(code_mod.label({'engine': {'short': 'abc'},
+                                         'farm': {'version': 'v1'}}),
+                         'engine abc · farm v1')
 
 
 class TestCommands(unittest.TestCase):

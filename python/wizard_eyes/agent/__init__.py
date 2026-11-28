@@ -39,6 +39,9 @@ logger = logging.getLogger('wizard_eyes.agent')
 
 VERSION = 1
 LINE_BATCH = 1.0
+RESULT = 'RESULT '
+"""A script's output line starting with this carries JSON for the job's
+result (botfarm lib Write-JobResult)."""
 """Seconds an output line may wait before it is sent."""
 
 
@@ -50,16 +53,31 @@ def _ps(script: str) -> List[str]:
     return ['botfarm\\' + script]
 
 
+def _refs(a: dict) -> List[str]:
+    """-EngineRef / -FarmRef: the commits the planner chose."""
+    out = []
+    for key, param in (('engine_ref', '-EngineRef'), ('farm_ref', '-FarmRef')):
+        if a.get(key):
+            ref = str(a[key])
+            if ref.startswith('-') or not ref.replace('.', '').replace(
+                    '/', '').replace('-', '').replace('_', '').replace(
+                    '^', '').replace('~', '').isalnum():
+                raise JobError(f'bad {key}: {ref!r}')
+            out += [param, ref]
+    return out
+
+
 # job kind -> (script under the engine, how its args become parameters)
 COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
     'build_template': lambda a: _ps('vm\\new-bot-vm.ps1') + [
-        '-Name', a['vm'], '-Template', '-Farm', a['farm']],
+        '-Name', a['vm'], '-Template', '-Farm', a['farm']] + _refs(a),
     'clone_vm': lambda a: _ps('vm\\new-bot-vm.ps1') + [
-        '-Name', a['vm'], '-CloneFrom', a['template'], '-Farm', a['farm']],
+        '-Name', a['vm'], '-CloneFrom', a['template'], '-Farm',
+        a['farm']] + _refs(a),
     'provision_vm': lambda a: _ps('vm\\new-bot-vm.ps1') + [
-        '-Name', a['vm'], '-Farm', a['farm']],
+        '-Name', a['vm'], '-Farm', a['farm']] + _refs(a),
     'deploy_vm': lambda a: _ps('vm\\deploy-vm.ps1') + [
-        '-Name', a['vm'], '-Farm', a['farm']],
+        '-Name', a['vm'], '-Farm', a['farm']] + _refs(a),
     'vm_start': lambda a: _ps('vm-control.ps1') + [
         '-Vm', a['vm'], '-Action', 'start'],
     'vm_stop': lambda a: _ps('vm-control.ps1') + [
@@ -123,6 +141,7 @@ class RunningJob:
         self.proc: Optional[subprocess.Popen] = None
         self.lines: List[str] = []
         self.tail: List[str] = []
+        self.result: dict = {}
         self.lock = threading.Lock()
         self.cancelled = False
         self.thread = threading.Thread(target=self.run, daemon=True,
@@ -182,7 +201,7 @@ class RunningJob:
                     last = time.time()
             code = self.proc.wait()
             ok = code == 0 and not self.cancelled
-            result = {'exit': code}
+            result = {**self.result, 'exit': code}
             if not ok:
                 result['error'] = self.why()
         except Exception as e:      # a job never takes the agent down
@@ -194,6 +213,13 @@ class RunningJob:
     def _read(self):
         for line in self.proc.stdout:
             line = line.rstrip()
+            if line.startswith(RESULT):
+                # (a script's result for the planner, e.g. the code it put in)
+                try:
+                    self.result.update(json.loads(line[len(RESULT):]))
+                    continue
+                except (ValueError, TypeError):
+                    pass
             if line:
                 self.say(line)
 
