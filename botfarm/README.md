@@ -177,8 +177,7 @@ the watchdog still does the restarting.
 A VM gets a known commit of each repo, never just "the latest of a branch":
 farm.json `"code": {"engine": REF, "farm": REF}` (commit, tag / semantic
 version, or branch; default HEAD), or `-EngineRef` / `-FarmRef` on
-`vm\deploy-vm.ps1` and `vm
-ew-bot-vm.ps1`, or `"code": {...}` in the
+`vm\deploy-vm.ps1` and `vm\new-bot-vm.ps1`, or `"code": {...}` in the
 planner's `POST /api/vms` and `/api/vms/VM/deploy|provision`. Refs are resolved
 to commits on the host; the VM keeps `code.local.json` in each repo, the
 heartbeat reports what a bot runs, `GET /api/code` and the page show it. A bot
