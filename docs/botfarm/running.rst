@@ -41,6 +41,25 @@ Bots take ``--sleep 23:00-07:00`` (every night, start and end moved by up to
 every 50–130 minutes) in their ``farm.json`` ``args``. The heartbeat says when a bot rests, so
 the watchdog leaves it alone.
 
+What a bot tells the farm
+-------------------------
+
+Every bot a farm starts talks to the farm's coordination service (later: the planner)
+through ``wizard_eyes.planner_client``, with no code of its own:
+
+- **heartbeat** every 30 s: script, uptime, the latest log line, rests, progress, the VM's name
+- **status** when it changes: one of ``starting``, ``logging_in``, ``working``, ``resting``,
+  ``waiting``, ``paused``, ``stopping``, ``stuck``, ``failed``, ``banned``, with a one-line
+  reason and the farm's own numbers. The engine sets most of them; a bot adds ``waiting`` and
+  ``stuck`` with ``self.report('waiting', 'on the mixer', herbs=28)``.
+- **step**: ``self.step('bank: withdraw herbs', 3, 28)``, as often as you like
+- **commands** back to the bot: ``stop``, ``pause``, ``resume``, ``rest_now`` (``minutes``);
+  anything else goes to the bot's ``on_command(name, args)``. Queue one with
+  ``POST /commands/ROLE`` ``{"name": "pause"}``; one not picked up within 10 minutes is dropped.
+
+``GET /bots`` shows each bot's ``state``, ``step`` and ``heartbeat``. To check the protocol
+from a VM without the game: the VMTest farm's ``check`` role (``bots\vmtest\planner_check.py``).
+
 New code
 --------
 
