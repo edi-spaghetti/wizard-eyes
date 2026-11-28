@@ -290,9 +290,13 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                                    else 'api'))
 
     def _code(b: dict) -> dict:
-        """``{"engine": ref, "farm": ref}`` from a request (either may be
-        left out: the farm's pin, else HEAD)"""
-        return {n: b[n] for n in code_mod.REPOS if b.get(n)}
+        """A request's ``"code": {"engine": ref, "farm": ref}`` (either may
+        be left out: the farm's pin, else HEAD). (Not top-level: there
+        ``farm`` names the farm.)"""
+        c = b.get('code') or {}
+        if not isinstance(c, dict):
+            raise BadRequest('code: {"engine": ref, "farm": ref}')
+        return {n: c[n] for n in code_mod.REPOS if c.get(n)}
 
     @app.get('/api/code')
     async def api_code(farm: Optional[str] = None,
@@ -308,7 +312,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                     'pinned': (f['definition'] or {}).get('code') or {},
                     'would_deploy': want,
                     'vms': {v['name']: (v['info'] or {}).get('code')
-                            for v in store.vms() if not v['template']}}
+                            for v in store.vms() if not v['template']
+                            and v['state'] != 'missing'}}
         return await call(go)
 
     @app.post('/api/vms')

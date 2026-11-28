@@ -78,6 +78,14 @@ Keys
    Telegram alerts and the phone page (optional).
 ``deploy_paths``
    What ``deploy-vm.ps1`` copies of the bots' repo (default: all).
+``code``
+   Which code the farm's VMs get, per repo: ``{"engine": "v0.2.0", "farm": "3bf18f5"}``
+   (``engine`` = this engine, ``farm`` = the repo the farm's folder is in; a commit, a tag such as
+   a semantic version, or a branch). Without it: whatever this PC's checkout has (HEAD). Each
+   ref is resolved to a commit when the code goes in (``deploy-vm.ps1``, ``new-bot-vm.ps1``, or
+   ``-EngineRef`` / ``-FarmRef`` to override), the VM keeps what it got in each repo's
+   ``code.local.json``, the bots' heartbeat reports what they run, and the planner shows both.
+   The planner deploys the pin before it starts a bot on a VM that doesn't have it.
 ``checklist``
    Extra by-hand items: ``all`` for every role, or per role.
 

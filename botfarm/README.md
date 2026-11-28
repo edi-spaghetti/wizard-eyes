@@ -172,6 +172,18 @@ the watchdog still does the restarting.
   rule says no: a template is never started, an account is on one VM at a time, a
   VM isn't shut down under a bot still heard from, one job at a time per VM.
 
+### Which code a VM runs (`wizard_eyes.planner.code`)
+
+A VM gets a known commit of each repo, never just "the latest of a branch":
+farm.json `"code": {"engine": REF, "farm": REF}` (commit, tag / semantic
+version, or branch; default HEAD), or `-EngineRef` / `-FarmRef` on
+`vm\deploy-vm.ps1` and `vm
+ew-bot-vm.ps1`, or `"code": {...}` in the
+planner's `POST /api/vms` and `/api/vms/VM/deploy|provision`. Refs are resolved
+to commits on the host; the VM keeps `code.local.json` in each repo, the
+heartbeat reports what a bot runs, `GET /api/code` and the page show it. A bot
+start on a VM without the farm's pin deploys it first.
+
 ### Host agent: `wizard_eyes.agent`
 
 Runs on each PC with bot VMs, connects out to the planner (polls every 5 s, no
