@@ -1,0 +1,75 @@
+"""``python -m wizard_eyes.planner serve --farm <folder> [--farm ...]``"""
+import argparse
+import logging
+import os
+from pathlib import Path
+
+from ..file_path_utils import get_root
+from ..coordination import DEFAULT_PORT
+
+logger = logging.getLogger('wizard_eyes.planner')
+
+
+def default_db() -> str:
+    return str(Path(get_root()) / 'data' / 'farm-planner' / 'planner.sqlite')
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='python -m wizard_eyes.planner',
+                                description='The farm planner service.')
+    sub = p.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('serve', help='run the planner')
+    s.add_argument('--farm', action='append', default=[],
+                   help='a farm folder (farm.json); repeat for several. '
+                        'Default: $WIZARD_EYES_FARM or this PC\'s default '
+                        'farm')
+    s.add_argument('--host', default='127.0.0.1',
+                   help='address to listen on (VMs reach the host\'s '
+                        '127.0.0.1 as 10.0.2.2)')
+    s.add_argument('--port', type=int, default=DEFAULT_PORT)
+    s.add_argument('--db', default=default_db(), help='the SQLite file')
+    s.add_argument('--token', default=os.environ.get(
+        'WIZARD_EYES_COORD_TOKEN'))
+    s.add_argument('--import-coordination', metavar='STATE_JSON',
+                   help="take over a coordination service's state file "
+                        '(only into an empty planner)')
+    s.add_argument('--no-watch', action='store_true',
+                   help='no VirtualBox / bot / game status watching')
+    s.add_argument('--no-game-status', action='store_true',
+                   help="don't poll Jagex's game status page")
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO,
+                        format='%(asctime)s %(levelname)s %(name)s %(message)s')
+
+    import uvicorn
+
+    from .. import game_status
+    from ..botfarm.farm import farm_folder
+    from .app import create_app
+    from .farms import import_farm
+    from .store import PlannerStore
+    from .watch import VirtualBox, Watcher
+
+    store = PlannerStore(args.db)
+    if args.import_coordination:
+        if store.import_coordination(args.import_coordination):
+            logger.info(f'Imported {args.import_coordination}')
+        else:
+            logger.info('Not importing the coordination state: the planner '
+                        'already has bots / meetings / shared values')
+    for f in args.farm or [None]:
+        farm = import_farm(store, farm_folder(f))
+        logger.info(f"Farm {farm['name']}: roles "
+                    f"{', '.join(farm['roles']) or '-'}")
+    watcher = None
+    if not args.no_watch:
+        watcher = Watcher(store, VirtualBox(), fetch_status=None
+                          if args.no_game_status else game_status.fetch
+                          ).start()
+    app = create_app(store, args.token, watcher)
+    logger.info(f'Planner on http://{args.host}:{args.port} (db {args.db})')
+    uvicorn.run(app, host=args.host, port=args.port, log_level='warning')
+
+
+if __name__ == '__main__':
+    main()

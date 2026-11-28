@@ -143,6 +143,33 @@ knows one farm's bots):
 Commands: `python -m wizard_eyes.botfarm.alerts status [--farm DIR]`; state
 (chat, remote settings) goes in the farm's `state_dir`.
 
+## The planner: `wizard_eyes.planner` (in progress, watch only)
+
+The farm's one central service (design: the "Botfarm planner: design" doc).
+Today it **watches**; bot-control and the watchdog still act.
+
+- Serves the coordination service's addresses unchanged (`/heartbeat`, `/state`,
+  `/step`, `/commands`, `/bots`, `/shared`, `/meetings`), so it can take the
+  coordination service's port; `--import-coordination STATE_JSON` takes over its
+  state (shared values, meetings) once.
+- Imports each `--farm` folder's farm.json at start: roles, accounts
+  (farm.local.json), optional `groups`, rest windows (`--sleep`).
+- Watches VirtualBox (VM state, template, computer name, Windows user), the bots
+  (heard / silent, which VM a heartbeat comes from -> placement + account lock;
+  the same account on two VMs is an `alarm` event) and Jagex's game status page
+  (offline -> blackout).
+- State: one SQLite file (default `<engine>\data\farm-planner\planner.sqlite`).
+- API under `/api` (`/api/docs` lists it): `overview`, `roles`, `vms`, `hosts`,
+  `locks`, `placements`, `events`, `blackouts` (POST / DELETE: by hand). A plain
+  page at `/`.
+
+Its own venv on the newest Python (`botfarm\planner-venv.ps1`), then:
+
+```
+$env:PYTHONPATH = '<engine>\python'
+planner-venv\Scripts\python.exe -m wizard_eyes.planner serve --farm <farm folder> --port 18765
+```
+
 ## Rules learnt the hard way
 
 - VMs start pinned to the fast cores (`Start-FarmVm`): unpinned they were ~6x slower.

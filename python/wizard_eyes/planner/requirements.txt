@@ -1,0 +1,4 @@
+# The planner's own venv (botfarm\planner-venv.ps1), on the latest Python.
+# The bots' venv (3.9) doesn't need these.
+fastapi>=0.115
+uvicorn>=0.32

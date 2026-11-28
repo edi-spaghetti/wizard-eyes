@@ -1,0 +1,294 @@
+"""What the planner watches (it only looks; nothing here acts on a VM or a
+bot):
+
+* VirtualBox on this PC: each farm VM's state, whether it's a template,
+  its computer name and Windows user (the files setup keeps in
+  ``%LOCALAPPDATA%\\wizard-eyes``)
+* the bots: heard from or silent, which VM a role's heartbeat comes from
+  (its placement) and so which VM holds its account (the account lock)
+* Jagex's game status page: OFFLINE opens a blackout, ONLINE ends it
+"""
+import json
+import logging
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from .. import game_status
+from .store import LockConflict, PlannerStore
+
+logger = logging.getLogger('wizard_eyes.planner.watch')
+
+SILENT_AFTER = 120.0
+"""A bot not heard from for this long is silent (the heartbeat is 30 s)."""
+GONE_STATES = ('stopping', 'failed', 'banned')
+"""A silent bot whose last state was one of these has let go of its
+account."""
+TEMPLATE_KEY = 'wizard-eyes/template'
+
+
+def settings_dir() -> Path:
+    return Path(os.environ.get('LOCALAPPDATA', '')) / 'wizard-eyes'
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text('utf-8-sig'))
+    except (OSError, ValueError):
+        return {}
+
+
+class VirtualBox:
+    """Read-only VBoxManage calls."""
+
+    def __init__(self, exe: Optional[str] = None, timeout: float = 30):
+        self.exe = exe or self.find()
+        self.timeout = timeout
+
+    @staticmethod
+    def find() -> Optional[str]:
+        for d in (os.environ.get('VBOX_MSI_INSTALL_PATH'),
+                  r'C:\Program Files\Oracle\VirtualBox'):
+            if d and (Path(d) / 'VBoxManage.exe').is_file():
+                return str(Path(d) / 'VBoxManage.exe')
+        return shutil.which('VBoxManage')
+
+    def _run(self, *args: str) -> str:
+        if not self.exe:
+            raise FileNotFoundError('VBoxManage not found')
+        r = subprocess.run(
+            [self.exe, *args], capture_output=True, text=True,
+            timeout=self.timeout,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if r.returncode:
+            raise RuntimeError(f'VBoxManage {args[0]}: {r.stderr.strip()}')
+        return r.stdout
+
+    @staticmethod
+    def _names(text: str) -> List[str]:
+        return [line.rsplit(' {', 1)[0].strip('"')
+                for line in text.splitlines() if line.startswith('"')]
+
+    def vms(self) -> List[str]:
+        return self._names(self._run('list', 'vms'))
+
+    def running(self) -> List[str]:
+        return self._names(self._run('list', 'runningvms'))
+
+    def extradata(self, vm: str, key: str) -> Optional[str]:
+        out = self._run('getextradata', vm, key).strip()
+        return out.split('Value: ', 1)[1] if out.startswith('Value: ') \
+            else None
+
+    def version(self) -> str:
+        return self._run('--version').strip()
+
+
+class Watcher:
+    """One thread: VMs every ``interval`` s, bots every ``interval`` s,
+    the game status page every ``status_interval`` s."""
+
+    def __init__(self, store: PlannerStore, vbox: Optional[VirtualBox] = None,
+                 interval: float = 30.0, status_interval: float = 120.0,
+                 fetch_status: Optional[Callable[[], Optional[str]]] =
+                 game_status.fetch,
+                 settings: Optional[Path] = None,
+                 host: Optional[str] = None):
+        self.store = store
+        self.vbox = vbox
+        self.interval = interval
+        self.status_interval = status_interval
+        self.fetch_status = fetch_status
+        self.settings = Path(settings) if settings else settings_dir()
+        self.host = host or socket.gethostname().lower()
+        self.templates: Dict[str, bool] = {}
+        self.silent: Dict[str, bool] = {}
+        self.stopped = threading.Event()
+        self.thread: Optional[threading.Thread] = None
+        self.last_status = 0.0
+        self.errors: Dict[str, str] = {}
+        self.vbox_version: Optional[str] = None
+
+    # ------------------------------------------------------- the host
+    def poll_host(self):
+        info = {'os': platform.platform(), 'cpus': os.cpu_count()}
+        try:
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong),
+                            ('load', ctypes.c_ulong),
+                            ('total', ctypes.c_ulonglong),
+                            ('free', ctypes.c_ulonglong),
+                            ('page_total', ctypes.c_ulonglong),
+                            ('page_free', ctypes.c_ulonglong),
+                            ('virtual_total', ctypes.c_ulonglong),
+                            ('virtual_free', ctypes.c_ulonglong),
+                            ('virtual_extended', ctypes.c_ulonglong)]
+            m = MemoryStatus()
+            m.length = ctypes.sizeof(m)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                info['memory_gb'] = round(m.total / 2 ** 30, 1)
+                info['memory_free_gb'] = round(m.free / 2 ** 30, 1)
+        except (AttributeError, OSError):
+            pass
+        try:
+            usage = shutil.disk_usage(Path.home().anchor or '/')
+            info['disk_free_gb'] = round(usage.free / 2 ** 30, 1)
+        except OSError:
+            pass
+        if self.vbox and self.vbox.exe and not self.vbox_version:
+            try:
+                self.vbox_version = self.vbox.version()
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                pass
+        if self.vbox_version:
+            info['virtualbox'] = self.vbox_version
+        self.store.save_host(self.host, 'local', info)
+
+    # --------------------------------------------------------- the VMs
+    def farm_vms(self) -> set:
+        return {r['vm'] for r in self.store.roles() if r['vm']}
+
+    def poll_vms(self, refresh_templates: bool = False):
+        if not self.vbox or not self.vbox.exe:
+            return
+        names = _read_json(self.settings / 'machine-names.json')
+        users = _read_json(self.settings / 'vm-users.json')
+        known = self.farm_vms() | {v['name'] for v in self.store.vms()}
+        all_vms = self.vbox.vms()
+        running = set(self.vbox.running())
+        for vm in all_vms:
+            if vm not in known and not vm.startswith('wizard-eyes-'):
+                continue
+            if refresh_templates or vm not in self.templates:
+                try:
+                    self.templates[vm] = bool(
+                        self.vbox.extradata(vm, TEMPLATE_KEY))
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    self.templates.setdefault(vm, False)
+            user = users.get(vm)
+            state = 'running' if vm in running else 'off'
+            old = self.store.save_vm(
+                vm, host=self.host, state=state,
+                computer_name=names.get(vm),
+                windows_user=(user.get('user') if isinstance(user, dict)
+                              else user) or 'bot',
+                template=self.templates[vm])
+            if old is not None:
+                self.store.event('vm', vm, f'{old} -> {state}')
+        for v in self.store.vms():
+            if v['name'] not in all_vms and v['state'] != 'missing':
+                self.store.save_vm(v['name'], state='missing')
+                self.store.event('vm', v['name'], 'not in VirtualBox')
+
+    # -------------------------------------------------------- the bots
+    def vm_of(self, computer_name: Optional[str]) -> Optional[str]:
+        """The VirtualBox VM a computer name belongs to."""
+        if not computer_name:
+            return None
+        cn = computer_name.lower()
+        for v in self.store.vms():
+            if (v['computer_name'] or '').lower() == cn:
+                return v['name']
+        for vm, name in _read_json(
+                self.settings / 'machine-names.json').items():
+            if str(name).lower() == cn:
+                return vm
+        return None
+
+    def poll_bots(self):
+        now = self.store.clock()
+        bots = self.store.bots()
+        vm_states = {v['name']: v['state'] for v in self.store.vms()}
+        for role in self.store.roles():
+            name = role['name']
+            entry = bots.get(name)
+            if not entry:
+                continue
+            seen = max(float(entry.get('alive') or 0),
+                       float(entry.get('updated') or 0))
+            silent = now - seen > SILENT_AFTER
+            if self.silent.get(name) is not None and \
+                    self.silent[name] != silent:
+                self.store.event('bot', name, 'silent' if silent
+                                 else 'heard from again')
+            self.silent[name] = silent
+            vm = self.vm_of((entry.get('heartbeat') or {}).get('vm'))
+            if vm and not silent:
+                self.store.place(name, vm, observed=True)
+            account = role['account']
+            if not account:
+                continue
+            state = (entry.get('state') or {}).get('state')
+            if not silent and vm:
+                try:
+                    self.store.lock_account(account, vm, name, observed=True)
+                except LockConflict as e:
+                    # never expected: the same account in two places
+                    self.store.event('alarm', account, str(e))
+                    logger.error(str(e))
+            elif silent:
+                lock = next((lk for lk in self.store.locks()
+                             if lk['account'] == account), None)
+                if lock and (state in GONE_STATES
+                             or vm_states.get(lock['vm']) == 'off'):
+                    self.store.release_account(
+                        account, f'{name} {state or "silent"}, '
+                                 f"VM {vm_states.get(lock['vm'])}")
+
+    # ----------------------------------------------- game status page
+    def poll_game_status(self):
+        if not self.fetch_status:
+            return
+        status = self.fetch_status()
+        open_ = self.store.open_blackouts('status_page')
+        if status == game_status.OFFLINE and not open_:
+            self.store.add_blackout(self.store.clock(), None,
+                                    'game status page: offline',
+                                    source='status_page')
+        elif status == game_status.ONLINE:
+            for b in open_:
+                self.store.end_blackout(b['id'])
+
+    # --------------------------------------------------------- thread
+    def _safe(self, what: str, fn, *args):
+        try:
+            fn(*args)
+            if self.errors.pop(what, None):
+                logger.info(f'{what}: working again')
+        except Exception as e:      # never stop watching over one poll
+            if what not in self.errors:
+                logger.warning(f'{what} failed: {e!r}')
+            self.errors[what] = repr(e)
+
+    def tick(self, now: Optional[float] = None, refresh: bool = False):
+        now = time.time() if now is None else now
+        self._safe('host', self.poll_host)
+        self._safe('vms', self.poll_vms, refresh)
+        self._safe('bots', self.poll_bots)
+        if now - self.last_status >= self.status_interval:
+            self.last_status = now
+            self._safe('game status', self.poll_game_status)
+
+    def run(self):
+        n = 0
+        while not self.stopped.is_set():
+            self.tick(refresh=n % 20 == 0)
+            n += 1
+            self.stopped.wait(self.interval)
+
+    def start(self) -> 'Watcher':
+        self.thread = threading.Thread(target=self.run, daemon=True,
+                                       name='planner-watch')
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.stopped.set()
