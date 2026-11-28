@@ -8,10 +8,13 @@ Two halves on one port:
   :class:`wizard_eyes.coordination.Coordinator` talk to the planner as they
   did to the coordination service, with the same answers and errors
   (``{"error": ...}``; 409 refused, 400 bad request, 403 bad token)
-* **the planner's own** under ``/api`` (read-only so far, except blackouts)
-  and a small page at ``/``
+* **the planner's own** under ``/api``: what it knows, blackouts, and jobs
+  (new VM, VM start / stop / provision, bot start / restart / stop, VPN up /
+  down: :mod:`.jobs`), and a small page at ``/``
+* **the host agents'** under ``/api/agent`` (poll for jobs, job output,
+  job done), each agent with its own token (``X-Agent-Token``)
 
-A token (``X-Token``), when set, is needed for everything.
+A token (``X-Token``), when set, is needed for everything but the agents'.
 """
 import json
 import time
@@ -25,15 +28,22 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..coordination import CoordinationError
 from . import farms as farms_mod
+from .jobs import Jobs
 from .store import PlannerStore
 from .watch import SILENT_AFTER
 
-VERSION = 1
+VERSION = 2
+AGENT_POLL = 5.0
+"""Seconds between an agent's polls (it's told in every answer)."""
 PAGE = Path(__file__).with_name('page.html')
 
 
 class BadRequest(ValueError):
     pass
+
+
+class AgentRefused(Exception):
+    """No or a wrong X-Agent-Token."""
 
 
 async def _body(request: Request) -> Any:
@@ -75,6 +85,7 @@ def overview(store: PlannerStore) -> dict:
             'vms': list(vms.values()), 'hosts': store.hosts(),
             'locks': store.locks(), 'blackouts': store.blackouts(now - 86400),
             'in_blackout': store.in_blackout(now),
+            'jobs': store.jobs(20),
             'events': store.events(limit=50)}
 
 
@@ -86,9 +97,14 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     started = time.time()
     app.state.store = store
     app.state.watcher = watcher
+    jobs = Jobs(store)
+    app.state.jobs = jobs
 
     @app.middleware('http')
     async def check_token(request: Request, call_next):
+        # (host agents carry their own token: see agent_host)
+        if request.url.path.startswith('/api/agent/'):
+            return await call_next(request)
         if token and request.headers.get('X-Token') != token:
             return JSONResponse({'error': 'bad token'}, 403)
         return await call_next(request)
@@ -233,9 +249,130 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_locks():
         return await call(store.locks)
 
+    # ------------------------------------------------------------ jobs
     @app.get('/api/jobs')
-    async def api_jobs():
-        return await call(store.jobs)
+    async def api_jobs(limit: int = 100, open: str = '0',
+                       vm: Optional[str] = None):
+        return await call(store.jobs, limit, open == '1', vm)
+
+    @app.get('/api/jobs/{job_id}')
+    async def api_job(job_id: str, after: int = 0):
+        job = await call(store.job, job_id)
+        if not job:
+            raise StarletteHTTPException(404)
+        job['lines'] = await call(store.job_lines, job_id, after)
+        return job
+
+    @app.post('/api/jobs/{job_id}/cancel')
+    async def api_cancel(job_id: str):
+        return await call(store.cancel_job, job_id)
+
+    def by(request: Request, b: dict) -> str:
+        return str(b.get('by') or (request.client.host if request.client
+                                   else 'api'))
+
+    @app.post('/api/vms')
+    async def api_new_vm(request: Request):
+        """{name, template?, farm?, host?}: a clone of a template;
+        {name, build_template: true, farm?, host?}: a new template."""
+        b = await _body(request) or {}
+        if b.get('build_template'):
+            return await call(jobs.build_template, b['name'], b.get('farm'),
+                              b.get('host'), by(request, b))
+        return await call(jobs.create_vm, b['name'], b.get('template'),
+                          b.get('farm'), b.get('host'), by(request, b))
+
+    @app.post('/api/vms/{vm}/{action}')
+    async def api_vm_action(vm: str, action: str, request: Request):
+        """start / stop (``{"force": true}``: even under a heard bot) /
+        provision / deploy"""
+        b = await _body(request) or {}
+        if action == 'provision':
+            return await call(jobs.provision_vm, vm, b.get('farm'),
+                              by(request, b))
+        if action == 'deploy':
+            return await call(jobs.deploy, vm, b.get('farm'), by(request, b))
+        return await call(jobs.power, vm, action, bool(b.get('force')),
+                          by(request, b))
+
+    @app.post('/api/roles/{role}/vpn/{action}')
+    async def api_vpn(role: str, action: str, request: Request):
+        b = await _body(request) or {}
+        return await call(jobs.vpn, role, action, by(request, b))
+
+    @app.post('/api/roles/{role}/{action}')
+    async def api_bot(role: str, action: str, request: Request):
+        """start / restart (``{"vm": ...}``: on that VM) / stop"""
+        b = await _body(request) or {}
+        return await call(jobs.bot, role, action, b.get('vm'),
+                          by(request, b))
+
+    # ------------------------------------------------------ host agents
+    def agent_host(request: Request) -> str:
+        host = store.agent_of(request.headers.get('X-Agent-Token'))
+        if not host:
+            raise AgentRefused()
+        return host
+
+    @app.exception_handler(AgentRefused)
+    async def agent_refused(request, e):
+        return JSONResponse({'error': 'bad agent token'}, 403)
+
+    def _poll(host: str, b: dict) -> dict:
+        info = dict(b.get('info') or {})
+        info['agent'] = {k: b.get(k) for k in ('version', 'vms', 'slots')}
+        store.save_host(host, 'agent', info)
+        running = [str(x) for x in b.get('running') or []]
+        for lost in store.lose_jobs(host, running):
+            jobs.finished(lost)
+        cancel = [j['id'] for j in store.jobs(open_only=True)
+                  if j['host'] == host and j['state'] == 'cancelling']
+        slots = max(0, int(b.get('slots') or 0) - len(running))
+        given = store.take_jobs(host, slots) if slots else []
+        return {'host': host, 'cancel': cancel, 'poll': AGENT_POLL,
+                'jobs': [{'id': j['id'], 'kind': j['kind'],
+                          'args': j['args']} for j in given]}
+
+    @app.post('/api/agent/poll')
+    async def agent_poll(request: Request):
+        """The agent's heartbeat: {info, running: [job ids], slots, vms,
+        version} -> {jobs: [new ones to run], cancel: [ids to stop]}"""
+        host = agent_host(request)
+        return await call(_poll, host, await _body(request) or {})
+
+    def _own(host: str, job_id: str) -> dict:
+        job = store.job(job_id)
+        if not job or job['host'] != host:
+            raise StarletteHTTPException(404)
+        return job
+
+    @app.post('/api/agent/jobs/{job_id}/lines')
+    async def agent_lines(job_id: str, request: Request):
+        host = agent_host(request)
+        b = await _body(request) or {}
+
+        def go():
+            _own(host, job_id)
+            job = store.add_job_lines(job_id, list(b.get('lines') or []))
+            return {'state': job['state'],
+                    'cancel': job['state'] == 'cancelling'}
+        return await call(go)
+
+    @app.post('/api/agent/jobs/{job_id}/done')
+    async def agent_done(job_id: str, request: Request):
+        """{ok, result?, cancelled?}"""
+        host = agent_host(request)
+        b = await _body(request) or {}
+
+        def go():
+            was = _own(host, job_id)['state']
+            state = ('cancelled' if b.get('cancelled')
+                     else 'done' if b.get('ok') else 'failed')
+            job = store.finish_job(job_id, state, b.get('result'))
+            if job['state'] != was:
+                jobs.finished(job)
+            return job
+        return await call(go)
 
     @app.get('/api/shifts')
     async def api_shifts():

@@ -90,6 +90,39 @@ class VirtualBox:
         return self._run('--version').strip()
 
 
+def host_info(virtualbox: Optional[str] = None) -> dict:
+    """This PC: OS, CPUs, memory and disk free, VirtualBox version."""
+    info = {'os': platform.platform(), 'cpus': os.cpu_count()}
+    try:
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [('length', ctypes.c_ulong),
+                        ('load', ctypes.c_ulong),
+                        ('total', ctypes.c_ulonglong),
+                        ('free', ctypes.c_ulonglong),
+                        ('page_total', ctypes.c_ulonglong),
+                        ('page_free', ctypes.c_ulonglong),
+                        ('virtual_total', ctypes.c_ulonglong),
+                        ('virtual_free', ctypes.c_ulonglong),
+                        ('virtual_extended', ctypes.c_ulonglong)]
+        m = MemoryStatus()
+        m.length = ctypes.sizeof(m)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            info['memory_gb'] = round(m.total / 2 ** 30, 1)
+            info['memory_free_gb'] = round(m.free / 2 ** 30, 1)
+    except (AttributeError, OSError):
+        pass
+    try:
+        usage = shutil.disk_usage(Path.home().anchor or '/')
+        info['disk_free_gb'] = round(usage.free / 2 ** 30, 1)
+    except OSError:
+        pass
+    if virtualbox:
+        info['virtualbox'] = virtualbox
+    return info
+
+
 class Watcher:
     """One thread: VMs every ``interval`` s, bots every ``interval`` s,
     the game status page every ``status_interval`` s."""
@@ -117,40 +150,18 @@ class Watcher:
 
     # ------------------------------------------------------- the host
     def poll_host(self):
-        info = {'os': platform.platform(), 'cpus': os.cpu_count()}
-        try:
-            import ctypes
-
-            class MemoryStatus(ctypes.Structure):
-                _fields_ = [('length', ctypes.c_ulong),
-                            ('load', ctypes.c_ulong),
-                            ('total', ctypes.c_ulonglong),
-                            ('free', ctypes.c_ulonglong),
-                            ('page_total', ctypes.c_ulonglong),
-                            ('page_free', ctypes.c_ulonglong),
-                            ('virtual_total', ctypes.c_ulonglong),
-                            ('virtual_free', ctypes.c_ulonglong),
-                            ('virtual_extended', ctypes.c_ulonglong)]
-            m = MemoryStatus()
-            m.length = ctypes.sizeof(m)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-                info['memory_gb'] = round(m.total / 2 ** 30, 1)
-                info['memory_free_gb'] = round(m.free / 2 ** 30, 1)
-        except (AttributeError, OSError):
-            pass
-        try:
-            usage = shutil.disk_usage(Path.home().anchor or '/')
-            info['disk_free_gb'] = round(usage.free / 2 ** 30, 1)
-        except OSError:
-            pass
+        mine = next((h for h in self.store.hosts()
+                     if h['name'] == self.host), None)
+        if mine and mine['kind'] == 'agent' and \
+                self.store.clock() - (mine['seen'] or 0) < 60:
+            return      # (its agent reports it, every few seconds)
         if self.vbox and self.vbox.exe and not self.vbox_version:
             try:
                 self.vbox_version = self.vbox.version()
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass
-        if self.vbox_version:
-            info['virtualbox'] = self.vbox_version
-        self.store.save_host(self.host, 'local', info)
+        self.store.save_host(self.host, 'local',
+                             host_info(self.vbox_version))
 
     # --------------------------------------------------------- the VMs
     def farm_vms(self) -> set:

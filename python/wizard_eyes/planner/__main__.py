@@ -37,7 +37,20 @@ def main(argv=None):
                    help='no VirtualBox / bot / game status watching')
     s.add_argument('--no-game-status', action='store_true',
                    help="don't poll Jagex's game status page")
+    a = sub.add_parser('add-agent', help="a new token for a host's agent "
+                       '(replaces its old one)')
+    a.add_argument('host', help='the host name the agent runs as')
+    a.add_argument('--db', default=default_db())
+    a.add_argument('--store', action='store_true',
+                   help="keep it in this PC's Credential Manager "
+                        '(wizard-eyes/agent/<host>, where the agent looks) '
+                        'instead of printing it')
+    r = sub.add_parser('revoke-agent', help="remove a host agent's token")
+    r.add_argument('host')
+    r.add_argument('--db', default=default_db())
     args = p.parse_args(argv)
+    if args.cmd in ('add-agent', 'revoke-agent'):
+        return agent_token(args)
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(name)s %(message)s')
 
@@ -69,6 +82,29 @@ def main(argv=None):
     app = create_app(store, args.token, watcher)
     logger.info(f'Planner on http://{args.host}:{args.port} (db {args.db})')
     uvicorn.run(app, host=args.host, port=args.port, log_level='warning')
+
+
+def agent_token(args):
+    from .store import PlannerStore
+    store = PlannerStore(args.db)
+    try:
+        if args.cmd == 'revoke-agent':
+            print('revoked' if store.revoke_agent(args.host)
+                  else f'no token for {args.host}')
+            return
+        token = store.new_agent_token(args.host)
+        if args.store:
+            from .. import wincred
+            from ..agent import token_target
+            wincred.write(token_target(args.host), token, user=args.host)
+            print(f'Token for {args.host} stored as '
+                  f'{token_target(args.host)} (not shown)')
+        else:
+            print(f'Agent token for {args.host} (shown once; give it to the '
+                  f'agent as WIZARD_EYES_AGENT_TOKEN or store it):')
+            print(token)
+    finally:
+        store.close()
 
 
 if __name__ == '__main__':

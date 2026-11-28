@@ -1,0 +1,308 @@
+"""Jobs: the long actions host agents run for the planner (build step 3).
+
+The planner never touches VirtualBox itself. It checks a request, picks the
+host, takes what must be taken first (an account's lock), and queues a job;
+the host's agent (:mod:`wizard_eyes.agent`) runs it with today's PowerShell
+and streams its output back. When a job ends, :meth:`Jobs.finished` records
+what it changed (a new VM, a released lock).
+
+==============  =======================  =====================================
+kind            args                     runs (engine ``botfarm\\``)
+==============  =======================  =====================================
+build_template  vm, farm                 vm\\new-bot-vm.ps1 -Template (~60 min)
+clone_vm        vm, template, farm       vm\\new-bot-vm.ps1 -CloneFrom (~9 min)
+provision_vm    vm, farm                 vm\\new-bot-vm.ps1 (repos, venv again)
+deploy_vm       vm, farm                 vm\\deploy-vm.ps1 (committed HEAD in)
+vm_start        vm                       vm-control.ps1 -Action start
+vm_stop         vm                       vm-control.ps1 -Action stop
+vpn_up          role, vm, farm           vpn.ps1 -Action up
+vpn_down        role, vm, farm           vpn.ps1 -Action down
+bot_start       role, vm, farm           bot-control.ps1 -Action start -Vm
+bot_restart     role, vm, farm           bot-control.ps1 -Action restart -Vm
+bot_stop        role, vm, farm           bot-control.ps1 -Action stop -Vm
+==============  =======================  =====================================
+
+``farm`` is the farm's folder (the agent runs on the same PC as the planner
+so far). Rules kept here, not left to care:
+
+* a template is never started or provisioned (it would run Windows setup in
+  itself), and a clone's source must be a template
+* an account is on at most one VM: a bot start takes the account's lock for
+  that VM first (refused if it's held for another), a bot stop releases it
+* a VM isn't shut down under a bot that is still heard from
+* one job at a time per VM (the store hands them out in order)
+"""
+import re
+from typing import Optional
+
+from ..coordination import CoordinationError
+from .store import LockConflict, PlannerStore
+from .watch import GONE_STATES, SILENT_AFTER
+
+KINDS = {
+    'build_template': ('vm', 'farm'),
+    'clone_vm': ('vm', 'template', 'farm'),
+    'provision_vm': ('vm', 'farm'),
+    'deploy_vm': ('vm', 'farm'),
+    'vm_start': ('vm',),
+    'vm_stop': ('vm',),
+    'vpn_up': ('role', 'vm', 'farm'),
+    'vpn_down': ('role', 'vm', 'farm'),
+    'bot_start': ('role', 'vm', 'farm'),
+    'bot_restart': ('role', 'vm', 'farm'),
+    'bot_stop': ('role', 'vm', 'farm'),
+}
+NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+AGENT_SEEN = 60.0
+"""An agent not heard from for this long isn't offered new work."""
+
+
+class Refused(CoordinationError):
+    """A job the planner won't queue (answered 409)."""
+
+
+def check_name(what: str, name: Optional[str]) -> str:
+    if not name or not NAME.match(str(name)):
+        raise Refused(f'bad {what} name: {name!r}')
+    return str(name)
+
+
+class Jobs:
+    def __init__(self, store: PlannerStore):
+        self.store = store
+
+    # ------------------------------------------------------------ hosts
+    def agents(self, live: bool = True) -> list:
+        now = self.store.clock()
+        return [h for h in self.store.hosts() if h['kind'] == 'agent'
+                and (not live or now - (h['seen'] or 0) <= AGENT_SEEN)]
+
+    def pick_host(self, host: Optional[str] = None,
+                  vm: Optional[str] = None) -> str:
+        """The host for a job: the one asked for, else the VM's, else the
+        live agent with the most free memory."""
+        names = {h['name'] for h in self.agents(live=False)}
+        if host:
+            if host not in names:
+                raise Refused(f'no agent on host {host}')
+            return host
+        v = self.store.vm(vm) if vm else None
+        if v and v['host']:
+            if v['host'] not in names:
+                raise Refused(f"{vm} is on {v['host']}, which has no agent")
+            return v['host']
+        live = sorted(self.agents(), key=lambda h: -float(
+            (h['info'] or {}).get('memory_free_gb') or 0))
+        if not live:
+            raise Refused('no host agent connected')
+        return live[0]['name']
+
+    # ------------------------------------------------------------ farms
+    def farm(self, name: Optional[str] = None) -> dict:
+        farms = self.store.farms()
+        if name:
+            for f in farms:
+                if f['name'] == name:
+                    return f
+            raise Refused(f'no farm {name}')
+        if len(farms) != 1:
+            raise Refused('say which farm: '
+                          + ', '.join(f['name'] for f in farms))
+        return farms[0]
+
+    def _vm(self, name: str, must_exist: bool = True) -> Optional[dict]:
+        check_name('VM', name)
+        v = self.store.vm(name)
+        if must_exist and (not v or v['state'] == 'missing'):
+            raise Refused(f'no VM {name}')
+        return v
+
+    def _queue(self, kind: str, args: dict, host: str, by: str) -> dict:
+        missing = [a for a in KINDS[kind] if not args.get(a)]
+        if missing:
+            raise Refused(f"{kind} needs {', '.join(missing)}")
+        return self.store.add_job(kind, args, host, by)
+
+    def _busy(self, vm: str):
+        for j in self.store.jobs(open_only=True, vm=vm):
+            if j['kind'] in ('build_template', 'clone_vm', 'provision_vm'):
+                raise Refused(f"{vm} is being built (job {j['id']})")
+
+    # -------------------------------------------------------------- VMs
+    def create_vm(self, name: str, template: Optional[str] = None,
+                  farm: Optional[str] = None, host: Optional[str] = None,
+                  by: str = '') -> dict:
+        """A new VM: a clone of ``template`` (default: the farm's
+        ``template``), ~9 min."""
+        v = self._vm(name, must_exist=False)
+        if v and v['state'] != 'missing':
+            raise Refused(f'{name} already exists')
+        f = self.farm(farm)
+        template = template or (f['definition'] or {}).get('template')
+        if not template:
+            raise Refused(f"no template given, and farm {f['name']} names "
+                          'none')
+        t = self._vm(template)
+        if not t['template']:
+            raise Refused(f'{template} is not a template')
+        if t['state'] != 'off':
+            raise Refused(f"{template} is {t['state']}: a template must be "
+                          'off to clone')
+        return self._queue('clone_vm', {'vm': name, 'template': template,
+                                        'farm': f['folder']},
+                           self.pick_host(host, template), by)
+
+    def build_template(self, name: str, farm: Optional[str] = None,
+                       host: Optional[str] = None, by: str = '') -> dict:
+        """A template from the Windows ISO, ~60 min."""
+        v = self._vm(name, must_exist=False)
+        if v and v['state'] != 'missing':
+            raise Refused(f'{name} already exists')
+        f = self.farm(farm)
+        return self._queue('build_template',
+                           {'vm': name, 'farm': f['folder']},
+                           self.pick_host(host), by)
+
+    def provision_vm(self, name: str, farm: Optional[str] = None,
+                     by: str = '') -> dict:
+        v = self._vm(name)
+        if v['template']:
+            raise Refused(f'{name} is a template: never provision or start '
+                          'it')
+        self._busy(name)
+        f = self.farm(farm)
+        return self._queue('provision_vm', {'vm': name, 'farm': f['folder']},
+                           self.pick_host(vm=name), by)
+
+    def deploy(self, name: str, farm: Optional[str] = None,
+               by: str = '') -> dict:
+        """The committed code (HEAD) of the engine and the farm's repo
+        into a running VM (a new clone's provisioning puts in ``main``)."""
+        v = self._vm(name)
+        if v['template']:
+            raise Refused(f'{name} is a template')
+        self._busy(name)
+        f = self.farm(farm)
+        return self._queue('deploy_vm', {'vm': name, 'farm': f['folder']},
+                           self.pick_host(vm=name), by)
+
+    def power(self, name: str, action: str, force: bool = False,
+              by: str = '') -> dict:
+        v = self._vm(name)
+        if action not in ('start', 'stop'):
+            raise Refused(f'no VM action {action}')
+        if v['template']:
+            raise Refused(f'{name} is a template: never start it')
+        if action == 'stop' and not force:
+            heard = self.heard_on(name)
+            if heard:
+                raise Refused(f"{', '.join(heard)} still running on {name}: "
+                              'stop the bot(s) first')
+        self._busy(name)
+        return self._queue(f'vm_{action}', {'vm': name},
+                           self.pick_host(vm=name), by)
+
+    def heard_on(self, vm: str) -> list:
+        """Roles placed on ``vm`` whose bot is heard from and hasn't let go
+        of its account."""
+        now = self.store.clock()
+        bots = self.store.bots()
+        out = []
+        for p in self.store.placements():
+            if p['vm'] != vm:
+                continue
+            b = bots.get(p['role']) or {}
+            seen = max(float(b.get('alive') or 0),
+                       float(b.get('updated') or 0))
+            state = (b.get('state') or {}).get('state')
+            if now - seen <= SILENT_AFTER and state not in GONE_STATES:
+                out.append(p['role'])
+        return out
+
+    # ------------------------------------------------------------- bots
+    def _role(self, name: str) -> dict:
+        r = self.store.role(check_name('role', name))
+        if not r:
+            raise Refused(f'no role {name}')
+        return r
+
+    def bot(self, role: str, action: str, vm: Optional[str] = None,
+            by: str = '') -> dict:
+        """Start / restart / stop a role's bot. Start and restart put it on
+        ``vm`` (default: where it is placed, else its preferred VM) and take
+        its account's lock for that VM first."""
+        if action not in ('start', 'restart', 'stop'):
+            raise Refused(f'no bot action {action}')
+        r = self._role(role)
+        place = next((p for p in self.store.placements()
+                      if p['role'] == role), None)
+        here = (place or {}).get('vm') or r['vm']
+        if action == 'stop':
+            if vm and vm != here:
+                raise Refused(f'{role} is on {here}, not {vm}')
+            vm = here
+        vm = vm or here
+        if not vm:
+            raise Refused(f'{role} has no VM: say which')
+        v = self._vm(vm)
+        if v['template']:
+            raise Refused(f'{vm} is a template')
+        if action != 'stop':
+            if place and place['vm'] != vm and role in self.heard_on(
+                    place['vm']):
+                raise Refused(f"{role} is running on {place['vm']}: stop it "
+                              'there first')
+            self._busy(vm)
+            if r['account']:
+                try:
+                    self.store.lock_account(r['account'], vm, role)
+                except LockConflict as e:
+                    raise Refused(str(e))
+            self.store.place(role, vm, observed=False, planned=True)
+        f = next(f for f in self.store.farms() if f['name'] == r['farm'])
+        return self._queue(f'bot_{action}', {'role': role, 'vm': vm,
+                                             'farm': f['folder']},
+                           self.pick_host(vm=vm), by)
+
+    def vpn(self, role: str, action: str, by: str = '') -> dict:
+        if action not in ('up', 'down'):
+            raise Refused(f'no VPN action {action}')
+        r = self._role(role)
+        place = next((p for p in self.store.placements()
+                      if p['role'] == role), None)
+        vm = (place or {}).get('vm') or r['vm']
+        if not vm:
+            raise Refused(f'{role} has no VM')
+        self._vm(vm)
+        f = next(f for f in self.store.farms() if f['name'] == r['farm'])
+        return self._queue(f'vpn_{action}', {'role': role, 'vm': vm,
+                                             'farm': f['folder']},
+                           self.pick_host(vm=vm), by)
+
+    # ------------------------------------------------------- when done
+    def finished(self, job: dict):
+        """What a closed job changed, recorded."""
+        kind, args, ok = job['kind'], job['args'] or {}, job['state'] == 'done'
+        vm, role = args.get('vm'), args.get('role')
+        r = self.store.role(role) if role else None
+        account = (r or {}).get('account')
+        if kind in ('clone_vm', 'build_template') and ok:
+            self.store.save_vm(vm, host=job['host'],
+                               template=kind == 'build_template')
+            self.store.event('vm', vm, 'built' if kind == 'build_template'
+                             else f"cloned from {args.get('template')}")
+        elif kind == 'bot_stop' and ok:
+            # (its process was killed: it can't say so itself)
+            if (self.store.bots().get(role) or {}).get('state'):
+                self.store.set_state(role, {'state': 'stopping',
+                                            'reason': 'stopped by the planner'})
+            if account:
+                self.store.release_account(account, f'{role} stopped on {vm}')
+        elif kind in ('bot_start', 'bot_restart') and not ok and account:
+            # the lock was taken for this start; keep it only if the bot
+            # is heard from there anyway
+            lock = next((lk for lk in self.store.locks()
+                         if lk['account'] == account), None)
+            if lock and lock['vm'] == vm and role not in self.heard_on(vm):
+                self.store.release_account(
+                    account, f"{role} did not start on {vm} ({job['state']})")

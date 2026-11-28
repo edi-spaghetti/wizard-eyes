@@ -21,12 +21,14 @@
 </head>
 <body>
 <h1>Farm planner</h1>
-<div class="sub">Watching only: bot-control and the watchdog still act. <span id="updated"></span></div>
+<div class="sub">Watching, plus jobs asked for through the API (run by host agents); the watchdog still acts. <span id="updated"></span></div>
 <div id="blackout"></div>
 <h2>Roles</h2>
 <table id="roles"><thead><tr><th>Role</th><th>Account</th><th>VM</th><th>Status</th><th>Step</th><th>Heard</th><th>Wanted</th></tr></thead><tbody></tbody></table>
 <h2>VMs</h2>
 <table id="vms"><thead><tr><th>VM</th><th>Computer</th><th>User</th><th>State</th><th>Host</th></tr></thead><tbody></tbody></table>
+<h2>Jobs</h2>
+<table id="jobs"><thead><tr><th>Asked</th><th>Job</th><th>State</th><th>Last line</th></tr></thead><tbody></tbody></table>
 <h2>Account locks</h2>
 <table id="locks"><thead><tr><th>Account</th><th>VM</th><th>Role</th><th>Since</th></tr></thead><tbody></tbody></table>
 <h2>Recent events</h2>
@@ -64,6 +66,10 @@ async function load() {
   });
   rows('vms', o.vms, v => [esc(v.name) + (v.template ? ' <span class="muted">(template)</span>' : ''),
     esc(v.computer_name || ''), esc(v.windows_user || ''), `<span class="${v.state === 'running' ? 'ok' : 'muted'}">${esc(v.state || '?')}</span>`, esc(v.host || '')]);
+  const jobClass = s => ({done: 'ok', running: 'warn', queued: 'muted', cancelling: 'warn', failed: 'bad', lost: 'bad', cancelled: 'muted'}[s] || '');
+  rows('jobs', o.jobs, j => [time(j.created), `<b>${esc(j.kind)}</b> ${esc(j.vm || '')} ${esc(j.role || '')}<br><span class="muted">${esc(j.host)} #${esc(j.id)}</span>`,
+    `<span class="${jobClass(j.state)}">${esc(j.state)}</span>` + (j.ended && j.started ? ` <span class="muted">${Math.round((j.ended - j.started) / 60)} min</span>` : ''),
+    `<span class="muted">${esc((j.result && j.result.error) || j.last || '')}</span>`]);
   rows('locks', o.locks, l => [esc(l.account), esc(l.vm), esc(l.role), time(l.since)]);
   rows('events', o.events.slice().reverse(), e => [time(e.at), `${esc(e.kind)} <b>${esc(e.subject)}</b>`,
     `<span class="${e.kind === 'alarm' ? 'bad' : ''}">${esc(e.text)}</span>`]);

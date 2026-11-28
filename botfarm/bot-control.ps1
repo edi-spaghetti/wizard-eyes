@@ -3,7 +3,7 @@ Start / restart / stop / look at one bot of a farm, from any state (VM off,
 Windows not logged in yet, client closed). The farm's page runs it for its
 buttons and its watchdog:
 
-    bot-control.ps1 -Role cleaner -Action start [-Farm <folder>]
+    bot-control.ps1 -Role cleaner -Action start [-Farm <folder>] [-Vm <vm>]
 
 The bot itself opens the launcher, logs in and gets going. Progress goes to
 -Log (a line per step; the last one starts with OK or FAILED). -Action status
@@ -12,18 +12,23 @@ lines; -Shot also saves a screenshot of the VM).
 #>
 param([Parameter(Mandatory)][string]$Role,
       [Parameter(Mandatory)][ValidateSet('start', 'restart', 'stop', 'status')][string]$Action,
-      [string]$Log, [string]$Shot, [string]$Farm)
+      [string]$Log, [string]$Shot, [string]$Farm,
+      # the VM the bot runs on, when not its farm.json one (the planner places bots: build step 3)
+      [string]$Vm)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 $fm = Get-Farm $Farm
 $Bot = $fm.Roles[$Role]
 if (-not $Bot) { throw "No role '$Role' in $($fm.Name) (roles: $($fm.Roles.Keys -join ', '))" }
+if ($Vm) { $Bot.Vm = $Vm }
 $n = $Bot.Vm
 $Coordination = $fm.Def.coordination
 
 function Say($text) {
     $line = "{0} {1}" -f (Get-Date -Format 'HH:mm:ss'), $text
-    if ($Log) { Add-Content -Path $Log -Value $line -Encoding utf8 } else { $line }
+    # (straight to the console, not the pipeline: a Say inside a function whose result is kept
+    # would vanish into that result)
+    if ($Log) { Add-Content -Path $Log -Value $line -Encoding utf8 } else { [Console]::Out.WriteLine($line) }
 }
 function Reported { # seconds since the bot last reported, huge if never
     try {

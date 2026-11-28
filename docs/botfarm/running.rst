@@ -60,6 +60,29 @@ through ``wizard_eyes.planner_client``, with no code of its own:
 ``GET /bots`` shows each bot's ``state``, ``step`` and ``heartbeat``. To check the protocol
 from a VM without the game: the VMTest farm's ``check`` role (``bots\vmtest\planner_check.py``).
 
+Through the planner (work in progress)
+--------------------------------------
+
+The planner (``wizard_eyes.planner``) can also do these things itself, as **jobs** run by the
+host agent (``wizard_eyes.agent``) on the PC with the VMs. One-time token, then the agent:
+
+.. code-block:: powershell
+
+   $env:PYTHONPATH = "$PWD\python"
+   planner-venv\Scripts\python.exe -m wizard_eyes.planner add-agent motherbear --store
+   planner-venv\Scripts\python.exe -m wizard_eyes.agent --planner http://127.0.0.1:18765 --vm wizard-eyes-vm5
+
+Then ask the planner (``/api/docs`` lists every call):
+
+- ``POST /api/vms`` ``{"name": "wizard-eyes-vm6"}``: a new VM, cloned from the farm's template
+- ``POST /api/vms/VM/start`` or ``/stop`` (bots, client and launcher closed before Windows shuts down)
+- ``POST /api/roles/ROLE/start`` ``{"vm": "wizard-eyes-vm6"}``: the bot on that VM (its
+  account is locked to that VM first: never one account in two places); ``/stop``, ``/restart``
+- ``POST /api/roles/ROLE/vpn/up`` or ``/down``
+
+``GET /api/jobs/ID`` shows a job's output as it runs; ``POST /api/jobs/ID/cancel`` stops it.
+The agent's ``--vm`` keeps it to the VMs named (an agent from a work branch gets test VMs only).
+
 New code
 --------
 

@@ -16,17 +16,21 @@ placements     which VM a role is on (``observed``: seen in its heartbeat)
 account_locks  an account is on at most one VM at a time
 blackouts      times no bot may run (game updates; by hand or watched)
 shifts         the schedule: a role on a VM from / to (later)
-jobs           long actions on host agents (step 3)
+jobs           long actions run by host agents, + job_lines (their output)
+agent_tokens   each host agent's token (only its hash)
 events         what changed, when (bot states, VMs, locks, blackouts)
 =============  ==============================================================
 
 JSON columns hold the parts whose shape is the farm's (role definitions,
 group rules, numbers). Thread safe: one connection, one lock.
 """
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
@@ -65,8 +69,14 @@ create table if not exists shifts(
     id integer primary key autoincrement, role text, vm text, starts real,
     ends real, kind text);
 create table if not exists jobs(
-    id text primary key, host text, kind text, args text, state text,
-    created real, updated real, progress text);
+    id text primary key, host text, kind text, args text, vm text, role text,
+    by text, state text, created real, started real, updated real,
+    ended real, result text, last text);
+create table if not exists job_lines(
+    job text not null, n integer not null, at real, text text,
+    primary key (job, n));
+create table if not exists agent_tokens(
+    host text primary key, hash text not null, created real);
 create table if not exists events(
     id integer primary key autoincrement, at real, kind text, subject text,
     text text, data text);
@@ -74,7 +84,12 @@ create index if not exists events_at on events(at);
 """
 
 JSON_COLUMNS = {'definition', 'rules', 'args', 'rests', 'info', 'data',
-                'progress'}
+                'result'}
+JOB_STATES = ('queued', 'running', 'cancelling', 'done', 'failed',
+              'cancelled', 'lost')
+JOB_OPEN = ('queued', 'running', 'cancelling')
+JOB_LINES_KEPT = 5000
+JOBS_KEPT = 30 * 24 * 3600
 
 
 class LockConflict(CoordinationError):
@@ -97,6 +112,10 @@ class PlannerStore(Store):
         with self.dblock:
             if self.db_path != ':memory:':
                 self.db.execute('pragma journal_mode=wal')
+            cols = [r[1] for r in self.db.execute('pragma table_info(jobs)')]
+            if cols and 'vm' not in cols:
+                # (step 2's placeholder table, never written to)
+                self.db.execute('drop table jobs')
             self.db.executescript(SCHEMA)
         self._saved: Dict[tuple, str] = {}
         self._load_coord()
@@ -281,10 +300,12 @@ class PlannerStore(Store):
         return rows[0] if rows else None
 
     # --------------------------------------------- placements and locks
-    def place(self, role: str, vm: Optional[str], observed: bool):
+    def place(self, role: str, vm: Optional[str], observed: bool,
+              planned: bool = False):
         """Where a role is (``observed``: from its heartbeat; else its
         preferred VM). An observed placement isn't overwritten by a
-        preferred one."""
+        preferred one, only by a ``planned`` one (the planner is putting
+        the bot there)."""
         old = self._q('select * from placements where role = ?', (role,))
         if old and old[0]['vm'] == vm and \
                 (old[0]['observed'] or not observed):
@@ -292,7 +313,7 @@ class PlannerStore(Store):
                 self._x('update placements set observed = 1 where role = ?',
                         (role,))
             return
-        if old and old[0]['observed'] and not observed:
+        if old and old[0]['observed'] and not observed and not planned:
             return
         self._x('insert or replace into placements values (?, ?, ?, ?)',
                 (role, vm, self.clock(), int(observed)))
@@ -367,12 +388,179 @@ class PlannerStore(Store):
         return self._q('select * from blackouts where confirmed = 1 and '
                        'starts <= ? and (ends is null or ends > ?)', (at, at))
 
-    # ------------------------------------------------- schedule / jobs
+    # --------------------------------------------------------- schedule
     def shifts(self) -> List[dict]:
         return self._q('select * from shifts order by starts')
 
-    def jobs(self) -> List[dict]:
-        return self._q('select * from jobs order by created desc')
+    # ------------------------------------------------------------- jobs
+    def add_job(self, kind: str, args: dict, host: str, by: str = '') -> dict:
+        """A job for ``host``'s agent, queued (:mod:`.jobs` says what the
+        kinds are and checks them; this only stores it)."""
+        now = self.clock()
+        job_id = uuid.uuid4().hex[:12]
+        self._x('insert into jobs(id, host, kind, args, vm, role, by, state, '
+                'created, updated) values (?,?,?,?,?,?,?,?,?,?)',
+                (job_id, host, kind, self._j(args), args.get('vm'),
+                 args.get('role'), by, 'queued', now, now))
+        self.event('job', job_id, f'queued: {kind} '
+                   + ' '.join(f'{k}={v}' for k, v in args.items()
+                              if k != 'farm') + f' on {host}')
+        return self.job(job_id)
+
+    def job(self, job_id: str) -> Optional[dict]:
+        rows = self._q('select * from jobs where id = ?', (job_id,))
+        return rows[0] if rows else None
+
+    def jobs(self, limit: int = 100, open_only: bool = False,
+             vm: Optional[str] = None) -> List[dict]:
+        sql = 'select * from jobs where 1 = 1'
+        args: list = []
+        if open_only:
+            sql += f" and state in ({','.join('?' * len(JOB_OPEN))})"
+            args += JOB_OPEN
+        if vm:
+            sql += ' and vm = ?'
+            args.append(vm)
+        return self._q(sql + ' order by created desc limit ?', args + [limit])
+
+    def take_jobs(self, host: str, slots: int) -> List[dict]:
+        """Up to ``slots`` queued jobs of ``host``, oldest first, now
+        running; never two at once on the same VM (a later job for a VM
+        waits for the earlier one)."""
+        out = []
+        with self.dblock:
+            busy = {r['vm'] for r in self._q(
+                "select vm from jobs where host = ? and vm is not null and "
+                "state in ('running', 'cancelling')", (host,))}
+            for j in self._q("select * from jobs where host = ? and "
+                             "state = 'queued' order by created", (host,)):
+                if len(out) >= slots:
+                    break
+                if j['vm'] and j['vm'] in busy:
+                    continue
+                if j['vm']:
+                    busy.add(j['vm'])
+                now = self.clock()
+                self._x("update jobs set state = 'running', started = ?, "
+                        "updated = ? where id = ?", (now, now, j['id']))
+                self.event('job', j['id'], f"started: {j['kind']}")
+                out.append(self.job(j['id']))
+        return out
+
+    def job_lines(self, job_id: str, after: int = 0,
+                  limit: int = 2000) -> List[dict]:
+        return self._q('select n, at, text from job_lines where job = ? and '
+                       'n > ? order by n limit ?', (job_id, after, limit))
+
+    def add_job_lines(self, job_id: str, lines: List[str]) -> dict:
+        """Output lines from the agent; returns the job (its state says
+        whether it's being cancelled)."""
+        job = self.job(job_id)
+        if not job:
+            raise CoordinationError(f'no job {job_id}')
+        lines = [str(x)[:2000] for x in lines if str(x).strip()]
+        if lines and job['state'] in JOB_OPEN:
+            now = self.clock()
+            with self.dblock:
+                n = self.db.execute('select coalesce(max(n), 0) from '
+                                    'job_lines where job = ?',
+                                    (job_id,)).fetchone()[0]
+                self.db.execute('begin')
+                try:
+                    self.db.executemany(
+                        'insert into job_lines values (?, ?, ?, ?)',
+                        [(job_id, n + i + 1, now, t)
+                         for i, t in enumerate(lines)])
+                    self.db.execute('delete from job_lines where job = ? and '
+                                    'n <= ?', (job_id, n + len(lines)
+                                               - JOB_LINES_KEPT))
+                    self.db.execute('update jobs set last = ?, updated = ? '
+                                    'where id = ?', (lines[-1], now, job_id))
+                    self.db.execute('commit')
+                except BaseException:
+                    self.db.execute('rollback')
+                    raise
+            job = self.job(job_id)
+        return job
+
+    def finish_job(self, job_id: str, state: str,
+                   result: Any = None) -> dict:
+        """Close a job: done / failed / cancelled / lost. A job already
+        closed stays as it was."""
+        if state not in JOB_STATES or state in JOB_OPEN:
+            raise CoordinationError(f'not an end state: {state}')
+        job = self.job(job_id)
+        if not job:
+            raise CoordinationError(f'no job {job_id}')
+        if job['state'] not in JOB_OPEN:
+            return job
+        if job['state'] == 'cancelling' and state == 'failed':
+            state = 'cancelled'
+        now = self.clock()
+        self._x('update jobs set state = ?, result = ?, ended = ?, '
+                'updated = ? where id = ?',
+                (state, self._j(result), now, now, job_id))
+        why = result.get('error') if isinstance(result, dict) else None
+        self.event('job', job_id, f"{state}: {job['kind']}"
+                   + (f' ({why})' if why else ''))
+        self._x('delete from job_lines where job in (select id from jobs '
+                'where ended < ?)', (now - JOBS_KEPT,))
+        self._x('delete from jobs where ended < ?', (now - JOBS_KEPT,))
+        return self.job(job_id)
+
+    def cancel_job(self, job_id: str) -> dict:
+        """Queued: cancelled now. Running: cancelling (the agent stops it
+        at its next poll and reports it cancelled)."""
+        job = self.job(job_id)
+        if not job:
+            raise CoordinationError(f'no job {job_id}')
+        if job['state'] == 'queued':
+            return self.finish_job(job_id, 'cancelled', {'error': 'cancelled'})
+        if job['state'] == 'running':
+            self._x("update jobs set state = 'cancelling', updated = ? "
+                    "where id = ?", (self.clock(), job_id))
+            self.event('job', job_id, 'cancelling')
+        return self.job(job_id)
+
+    def lose_jobs(self, host: str, running: Iterable[str]) -> List[dict]:
+        """Jobs the planner thinks ``host``'s agent runs but it doesn't
+        (it restarted, or never got them): lost."""
+        running = set(running)
+        out = []
+        for j in self._q("select * from jobs where host = ? and state in "
+                         "('running', 'cancelling')", (host,)):
+            if j['id'] not in running:
+                out.append(self.finish_job(
+                    j['id'], 'lost', {'error': 'the agent is not running it'}))
+        return out
+
+    # ------------------------------------------------------ agent tokens
+    @staticmethod
+    def _hash(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def new_agent_token(self, host: str) -> str:
+        """A new token for ``host``'s agent (replacing any old one). Only its
+        hash is kept: show the token once, or store it straight away."""
+        token = secrets.token_urlsafe(32)
+        self._x('insert or replace into agent_tokens values (?, ?, ?)',
+                (host, self._hash(token), self.clock()))
+        self.event('agent', host, 'new agent token')
+        return token
+
+    def agent_of(self, token: Optional[str]) -> Optional[str]:
+        """The host a token belongs to, or None."""
+        if not token:
+            return None
+        rows = self._q('select host from agent_tokens where hash = ?',
+                       (self._hash(token),))
+        return rows[0]['host'] if rows else None
+
+    def revoke_agent(self, host: str) -> bool:
+        cur = self._x('delete from agent_tokens where host = ?', (host,))
+        if cur.rowcount:
+            self.event('agent', host, 'agent token revoked')
+        return bool(cur.rowcount)
 
     def close(self):
         with self.dblock:

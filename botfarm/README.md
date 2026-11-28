@@ -143,10 +143,11 @@ knows one farm's bots):
 Commands: `python -m wizard_eyes.botfarm.alerts status [--farm DIR]`; state
 (chat, remote settings) goes in the farm's `state_dir`.
 
-## The planner: `wizard_eyes.planner` (in progress, watch only)
+## The planner: `wizard_eyes.planner` (in progress)
 
 The farm's one central service (design: the "Botfarm planner: design" doc).
-Today it **watches**; bot-control and the watchdog still act.
+It **watches**, and runs **jobs** when asked through its API (build step 3);
+the watchdog still does the restarting.
 
 - Serves the coordination service's addresses unchanged (`/heartbeat`, `/state`,
   `/step`, `/commands`, `/bots`, `/shared`, `/meetings`), so it can take the
@@ -160,8 +161,32 @@ Today it **watches**; bot-control and the watchdog still act.
   (offline -> blackout).
 - State: one SQLite file (default `<engine>\data\farm-planner\planner.sqlite`).
 - API under `/api` (`/api/docs` lists it): `overview`, `roles`, `vms`, `hosts`,
-  `locks`, `placements`, `events`, `blackouts` (POST / DELETE: by hand). A plain
-  page at `/`.
+  `locks`, `placements`, `events`, `blackouts` (POST / DELETE: by hand), `jobs`.
+  A plain page at `/`.
+- Jobs (`wizard_eyes.planner.jobs`), each run by the host's agent:
+  `POST /api/vms {"name": vm}` (a clone of the farm's `template`, ~9 min; or
+  `{"name": vm, "build_template": true}`), `POST /api/vms/VM/start|stop|provision|deploy`,
+  `POST /api/roles/ROLE/start|restart|stop` (`{"vm": ...}`: on that VM; takes the
+  account's lock first), `POST /api/roles/ROLE/vpn/up|down`. `GET /api/jobs/ID`
+  has its output lines, `POST /api/jobs/ID/cancel` stops it. Refused (409) when a
+  rule says no: a template is never started, an account is on one VM at a time, a
+  VM isn't shut down under a bot still heard from, one job at a time per VM.
+
+### Host agent: `wizard_eyes.agent`
+
+Runs on each PC with bot VMs, connects out to the planner (polls every 5 s, no
+open port) and runs its jobs with the scripts here: `vm
+ew-bot-vm.ps1`,
+`vm-control.ps1` (VM start / shut down: bots, client and launcher closed
+first), `vpn.ps1` (a role's VPN up / down / status), `bot-control.ps1 -Vm`
+(a bot on another VM than its farm.json one). Output lines stream back as the
+job's progress; the exit code says done or failed. `--vm PATTERN` limits the
+VMs it may touch (give a work-branch agent test VMs only).
+
+```
+planner-venv\Scripts\python.exe -m wizard_eyes.planner add-agent motherbear --store   # token -> Credential Manager wizard-eyes/agent/motherbear
+planner-venv\Scripts\python.exe -m wizard_eyes.agent --planner http://127.0.0.1:18765 --vm wizard-eyes-vm5
+```
 
 Its own venv on the newest Python (`botfarm\planner-venv.ps1`), then:
 
