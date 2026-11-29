@@ -91,10 +91,11 @@ try {
         if (-not $running) { Start-Sleep 25 }       # the desktop settles
         $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$n*" }
         if (-not $open) { Show-VmWindow $n; Start-Sleep 12 }
-        # moving the mouse over the VM's window mustn't move the bot's (a click captures it,
-        # Right Ctrl frees it); VirtualBox forgets this when the window closes
-        try { Say (powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'vm\vm-mouse.ps1') -Name $n -State off 2>&1 | Select-Object -First 1) }
-        catch { Say "mouse integration: $($_.Exception.Message)" }
+        # moving the mouse over the VM's window mustn't move the bot's: vm-lock.ps1 puts a cover over the window
+        # (one per VM, runs until the window closes; its strip has the "Unlock (manual step)" button)
+        Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+            '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $n
+        Say 'input lock: cover over the VM window'
     }
 
     Use-VmPassword {
