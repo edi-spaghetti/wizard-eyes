@@ -241,6 +241,9 @@ class WithdrawX:
         if img is None:
             return None
         mask = white_mask(img)
+        # a maximised window's frame can show as white columns down the
+        # edge of the grab (an "i" in front of the text for the OCR)
+        mask[:, mask.all(axis=0)] = False
         if not is_withdraw(self.client.ocr, mask):
             return None
         self.reads = (read_amount(mask), ocr_amount(self.client.ocr, mask))
