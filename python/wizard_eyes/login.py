@@ -77,6 +77,9 @@ TEMPLATES = {
     # any login-screen dialog with an Ok button (e.g. "You were
     # disconnected from the server."); clicking Ok returns to Play Now
     'login_ok': 'login/ok.npy',
+    # first login of an account: "accept the terms of use, privacy policy and
+    # EULA" (Accept button); shipped with the code, in login_templates/
+    'login_eula_accept': 'login/eula_accept.npy',
     'login_disconnected': 'login/disconnected.npy',
     'login_being_updated': 'login/being_updated.npy',
     'login_client_updated': 'login/client_updated.npy',
@@ -172,7 +175,10 @@ _template_cache: Dict[str, numpy.ndarray] = {}
 
 def template(name: str) -> numpy.ndarray:
     if name not in _template_cache:
-        path = join(get_root(), 'data', *TEMPLATES[name].split('/'))
+        bundled = join(os.path.dirname(__file__), 'login_templates',
+                       TEMPLATES[name].split('/')[-1])
+        path = (bundled if exists(bundled) else
+                join(get_root(), 'data', *TEMPLATES[name].split('/')))
         ensure_local(path)
         if not exists(path):
             raise LoginError(f'Missing template {TEMPLATES[name]}; '
@@ -640,6 +646,7 @@ def classify(img: numpy.ndarray) -> Tuple[str, Optional[Match]]:
             return 'in_game', m
     for state, name in (('banned', 'login_banned'),
                         ('lobby', 'lobby_click_to_play'),
+                        ('eula', 'login_eula_accept'),
                         ('login', 'login_play_now'),
                         ('dialog', 'login_ok'),
                         ('client_updated', 'login_client_updated'),
@@ -803,13 +810,14 @@ def log_in(window: ClientWindow, timeout: float = 300,
                     waiting.pause('The game servers are being updated')
                     end = max(end, time.time() + timeout)
         last_logged_dialog = state
-        if state in ('login', 'lobby', 'dialog'):
+        if state in ('login', 'lobby', 'dialog', 'eula'):
             first = seen_at.setdefault(state, time.time())
             ready = time.time() - first >= settle
             cooled = time.time() - last_click > 5
             if ready and cooled:
                 label = {'login': 'Play Now', 'lobby': 'Click here to play',
-                         'dialog': 'Ok'}[state]
+                         'dialog': 'Ok',
+                         'eula': 'Accept (terms of use / EULA)'}[state]
                 if same_clicks >= MAX_SAME_CLICKS:
                     raise ClientStuck(f'{label} clicked {same_clicks} times '
                                       f'and nothing happens')
