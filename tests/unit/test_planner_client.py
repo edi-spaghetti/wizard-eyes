@@ -286,18 +286,18 @@ class TestApplication(unittest.TestCase):
 
     def test_no_farm(self):
         self.app.farm_heartbeat = None
-        self.assertFalse(self.app.report('working'))
+        self.assertFalse(self.app.report_state('working'))
         self.app.step('x')
         self.app.handle_commands()
         self.app.stop()
 
     def test_states(self):
         app = self.app
-        app.report('starting')
+        app.report_state('starting')
         self.assertEqual(self.state(), 'starting')
         app._working_again()
         self.assertEqual(self.state(), 'working')
-        app.report('waiting', 'on the mixer', herbs=3)
+        app.report_state('waiting', 'on the mixer', herbs=3)
         app._working_again()        # a bot's own state stays
         self.assertEqual(self.state(), 'waiting')
         self.assertEqual(self.store.bots()['tester']['state']['numbers'],
@@ -314,7 +314,7 @@ class TestApplication(unittest.TestCase):
         self.assertFalse(app.continue_)
 
     def test_banned_stays_banned(self):
-        self.app.report('banned', 'banned')
+        self.app.report_state('banned', 'banned')
         self.app.stop()
         self.assertEqual(self.store.bots()['tester']['state']['state'],
                          'banned')

@@ -172,7 +172,7 @@ class Application(ABC):
         reporter = self.farm_heartbeat
         if reporter is not None and not reporter.stopped.is_set():
             if self.reported_state not in ('failed', 'banned'):
-                self.report('stopping')
+                self.report_state('stopping')
             reporter.stop()     # (sends the last status)
         self.continue_ = False
         self.client.continue_ = False
@@ -819,7 +819,7 @@ class Application(ABC):
             time.sleep(wait)
         else:
             log.info('Logging back in')
-        self.report('logging_in')
+        self.report_state('logging_in')
         rect = tuple(self.client.get_bbox())
         try:
             window = login.ensure_logged_in(
@@ -925,7 +925,7 @@ class Application(ABC):
         log.info(f'Resting: {period}')
         self.resting = period
         until = time.strftime('%H:%M', time.localtime(period.end))
-        self.report('resting', f'{period.kind} until {until}')
+        self.report_state('resting', f'{period.kind} until {until}')
         if self.farm_heartbeat is not None:
             self.farm_heartbeat.send()
         last_line = 0.0
@@ -992,7 +992,7 @@ class Application(ABC):
         self.banned = True
         self.client.logger.error(f'{login.BANNED_TEXT[0].upper()}'
                                  f'{login.BANNED_TEXT[1:]}; stopping')
-        self.report('banned', login.BANNED_TEXT)
+        self.report_state('banned', login.BANNED_TEXT)
         if self.farm_heartbeat is not None:
             self.farm_heartbeat.send()
         self.stop()
@@ -1349,7 +1349,7 @@ class Application(ABC):
     # 'stuck' stays until the bot changes it)
     ENGINE_PASSING_STATES = ('starting', 'logging_in', 'resting', 'paused')
 
-    def report(self, state: str, reason: str = '', **numbers) -> bool:
+    def report_state(self, state: str, reason: str = '', **numbers) -> bool:
         """Tell the planner what the bot is doing: a state from
         :data:`wizard_eyes.planner_client.STATES` (a bot sets 'waiting' and
         'stuck' itself, the engine the others), a one-line reason, and any
@@ -1372,7 +1372,7 @@ class Application(ABC):
     def _working_again(self):
         if self.reported_state in self.ENGINE_PASSING_STATES and \
                 self.continue_:
-            self.report('working')
+            self.report_state('working')
 
     def handle_commands(self):
         """Commands from the planner (one per frame). The engine does
@@ -1386,7 +1386,7 @@ class Application(ABC):
         if self.sleeping != self._reported_sleeping:
             self._reported_sleeping = self.sleeping
             if self.sleeping:
-                self.report('paused')
+                self.report_state('paused')
             else:
                 self._working_again()
 
@@ -1445,11 +1445,11 @@ class Application(ABC):
         self.start_rests()
         # (only when a farm started the bot: see wizard_eyes.planner_client)
         self.farm_heartbeat = planner_client.start_for(self)
-        self.report('starting')
+        self.report_state('starting')
         try:
             self._main_loop()
         except Exception as e:
-            self.report('failed', repr(e))
+            self.report_state('failed', repr(e))
             self.stop()
             raise
 
@@ -1511,7 +1511,7 @@ class Application(ABC):
             else:
                 self.action()
                 if self.reported_state == 'starting':
-                    self.report('working')
+                    self.report_state('working')
 
             # being logged out looks like a lot of other problems (bank not
             # opening etc.), so check before believing the bot's decision
