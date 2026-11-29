@@ -51,6 +51,10 @@ LAYOUT_THRESHOLD = 0.9
 LAUNCHER_PAGE_TIMEOUT = 180
 LAUNCHER_DRAG_EVERY = 20
 LAUNCHER_ATTEMPTS = 2
+# The launcher opens on its game selection page (three panels: Old School,
+# RuneScape, Dragonwilds) after a restart: the Old School panel is the left
+# third of the window. Clicked at most this often while no Play button shows.
+LAUNCHER_SELECT_EVERY = 8
 CONNECT_SECONDS = 75.0
 # clicks on the same login button that change nothing: the client has frozen
 MAX_SAME_CLICKS = 5
@@ -533,11 +537,24 @@ def drag_window(handle: int):
         time.sleep(0.5)
 
 
+def select_old_school(handle: int, img: numpy.ndarray, origin):
+    """Click the Old School panel (left third, a bit below the middle) of the
+    launcher's game selection page. Only called while no Play button shows;
+    the click lands on the panel of whatever page it is, so it is rare."""
+    h, w = img.shape[:2]
+    cx, cy = origin[0] + w // 6, origin[1] + int(h * 0.6)
+    logger.info('Launcher shows no Play button: clicking the Old School '
+                'panel (left third)')
+    focus_window(handle)
+    click_box(cx - 60, cy - 60, cx + 60, cy + 60)
+
+
 def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
     """(image, origin, Play button) once the Old School page shows; Play is
     None if it doesn't."""
     end = time.time() + timeout
     drag_at = time.time() + LAUNCHER_DRAG_EVERY
+    select_at = time.time() + 3
     while True:
         img, origin = grab_window(handle)
         play = find(img, 'launcher_play')
@@ -545,6 +562,9 @@ def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
             return img, origin, play
         if time.time() > end:
             return img, origin, None
+        if time.time() > select_at:
+            select_old_school(handle, img, origin)
+            select_at = time.time() + LAUNCHER_SELECT_EVERY
         if time.time() > drag_at:
             logger.info('Launcher page not showing, dragging its window')
             drag_window(handle)
