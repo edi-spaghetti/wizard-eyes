@@ -138,11 +138,21 @@ function Get-GuestCoordination($Farm) {
     $url -replace '//(127\.0\.0\.1|localhost)([:/]|$)', '//10.0.2.2$2'
 }
 
+# The teleports an ACCOUNT has (user, 2026-11-30: per account, not per bot): farm.json "accounts": {"<name>": {"teleports": [...]}};
+# a role's args say "--teleports", "{teleports}" and get the list of the account that plays the role.
+function Get-AccountTeleports($Farm, [string]$Role) {
+    $acct = Get-Account $Farm $Role
+    $t = $Farm.Def.accounts.$acct.teleports
+    if (-not $t) { throw "No teleports for account $acct (farm.json accounts.$acct.teleports)" }
+    @($t)
+}
+
 # the batch file a role's scheduled task runs in its VM (sent at every start)
 function Get-RoleCmd($Farm, $Role) {
     $engine = "$(Get-GuestRoot $Role.Vm)\wizard-eyes"
     $repo = "$(Get-GuestRoot $Role.Vm)\$($Farm.RepoName)"
     $argText = ($Role.Args | ForEach-Object {
+        if ($_ -eq '{teleports}') { Get-AccountTeleports $Farm $Role.Name; return }
         $a = Expand-FarmText $Farm $_
         if ($a -match '[\s&|<>^]') { '"' + $a + '"' } else { $a }
     }) -join ' '

@@ -270,3 +270,27 @@ class TestWatchdog(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TwoSleepsTest(unittest.TestCase):
+    """Several sleeps a day (--sleep given twice)."""
+
+    def test_picks_the_next_of_two(self):
+        from datetime import datetime
+        s = rest.RestSchedule([(180, 300), (900, 1020)], jitter=0)
+        now = datetime(2026, 11, 30, 10, 0).timestamp()
+        r = s.next_sleep(now)
+        self.assertEqual(datetime.fromtimestamp(r.start).strftime('%H:%M'),
+                         '15:00')
+        now = datetime(2026, 11, 30, 16, 0).timestamp()
+        r = s.next_sleep(now)       # in the second one
+        self.assertEqual(datetime.fromtimestamp(r.end).strftime('%H:%M'),
+                         '17:00')
+        now = datetime(2026, 11, 30, 18, 0).timestamp()
+        r = s.next_sleep(now)
+        self.assertEqual(datetime.fromtimestamp(r.start).strftime('%H:%M'),
+                         '03:00')
+
+    def test_from_args_twice(self):
+        s = rest.from_args(['--sleep', '03:00-05:00', '--sleep', '15:00-17:00'])
+        self.assertEqual(s.sleeps, [(180, 300), (900, 1020)])

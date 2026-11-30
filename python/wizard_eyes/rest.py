@@ -5,7 +5,8 @@ Any bot takes these command-line options (``Application.run`` reads them, so
 a farm sets them in the role's args in farm.json):
 
 - ``--sleep 23:00-07:00``: every day. Start and end each move by up to
-  ``--rest-jitter`` minutes (default 45), drawn afresh every night.
+  ``--rest-jitter`` minutes (default 45), drawn afresh every night. Repeat
+  it for several sleeps a day (``--sleep 03:00-05:00 --sleep 15:00-17:00``).
 - ``--breaks 50-130:3-15``: a break every 50 to 130 minutes of play, 3 to 15
   minutes long (never one that runs into the night's sleep).
 
@@ -86,11 +87,15 @@ def parse_breaks(text: str) -> Tuple[Range, Range]:
 
 class RestSchedule:
 
-    def __init__(self, sleep: Optional[Tuple[int, int]] = None,
+    def __init__(self, sleep=None,
                  breaks: Optional[Tuple[Range, Range]] = None,
                  jitter: float = JITTER_MINUTES,
                  rng: Optional[random.Random] = None):
-        self.sleep = sleep
+        # one (start, end) or a list of them (a sleep each, every day)
+        if sleep and isinstance(sleep[0], int):
+            sleep = [sleep]
+        self.sleeps: List[Tuple[int, int]] = list(sleep or [])
+        self.sleep = self.sleeps[0] if self.sleeps else None
         self.breaks = breaks
         self.jitter = jitter
         self.rng = rng or random.Random()
@@ -98,8 +103,7 @@ class RestSchedule:
 
     def __str__(self):
         said = []
-        if self.sleep:
-            s, e = self.sleep
+        for s, e in self.sleeps:
             said.append(f'sleep {s // 60:02d}:{s % 60:02d}-'
                         f'{e // 60:02d}:{e % 60:02d} '
                         f'(+-{self.jitter:.0f} min)')
@@ -112,10 +116,12 @@ class RestSchedule:
         return t + self.rng.uniform(-self.jitter, self.jitter) * 60
 
     def next_sleep(self, now: float) -> Optional[Rest]:
-        """The night's sleep we're in, or the next one."""
-        if not self.sleep:
-            return None
-        start_min, end_min = self.sleep
+        """The sleep we're in, or the next one (of all the day's sleeps)."""
+        found = [self._next_of(w, now) for w in self.sleeps]
+        return min(found, key=lambda r: r.end) if found else None
+
+    def _next_of(self, window: Tuple[int, int], now: float) -> Rest:
+        start_min, end_min = window
         length = (end_min - start_min) % DAY_MINUTES
         today = datetime.fromtimestamp(now).replace(
             hour=0, minute=0, second=0, microsecond=0)
@@ -164,9 +170,9 @@ class RestSchedule:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(add_help=False)
-    p.add_argument('--sleep', type=parse_sleep,
+    p.add_argument('--sleep', type=parse_sleep, action='append',
                    help='rest every day from..to, e.g. 23:00-07:00 '
-                        '(local time)')
+                        '(local time); repeat for several a day')
     p.add_argument('--breaks', type=parse_breaks,
                    help='EVERY:LENGTH in minutes, e.g. 50-130:3-15')
     p.add_argument('--rest-jitter', type=float, default=JITTER_MINUTES,
