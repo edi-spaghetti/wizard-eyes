@@ -1,10 +1,10 @@
-"""The setup wizard: a page on this PC (localhost only) that walks a person
-through setting a farm up, from the credentials to the bots working.
+"""The planner's setup page (``/setup``): walks a person through setting a
+farm up, from the credentials to the bots working.
 
-    python -m wizard_eyes.botfarm.wizard --farm <farm folder> [--roles check]
-
-(``botfarm\\wizard.ps1`` starts it and opens the page.) It is a front for the
-PowerShell side, which stays the one place the work is done:
+The planner serves it for its first farm (``python -m wizard_eyes.planner
+serve --farm <folder> [--setup-roles check] [--open]``; ``botfarm\\planner.ps1``
+starts the planner and opens the page). It is a front for the PowerShell
+side, which stays the one place the work is done:
 
 - what is done and what isn't: ``setup.ps1 -Look -Json`` and
   ``secrets.ps1 -Json`` (each step's own check, nothing kept here)
@@ -18,28 +18,35 @@ PowerShell side, which stays the one place the work is done:
   output shown live; checklist items (things only a person can do in a VM)
   are ticked off here
 
-Only 127.0.0.1 is listened on, every call needs the random key in the page's
-address, and the Host header must be this PC's, so no other web page (or
-other machine) can use it.
+Who may use it (:func:`add_setup_routes`):
+
+- the page KEY (:func:`page_key`, kept in Credential Manager so the link
+  stays the same across restarts): ``/setup?k=<key>`` once, which sets an
+  HttpOnly, SameSite=Strict cookie and drops the key from the address bar;
+  or an ``X-Page-Key`` header
+- the Host header must be one of the planner's own names (this PC's
+  127.0.0.1 / localhost, plus any given, e.g. its Tailscale name later), so
+  another web site can't reach it through the browser (DNS rebinding)
+- POSTs must be JSON (a page on another site can't send that without the
+  browser asking first, and the planner never says yes)
+- SENSITIVE calls (credentials, WireGuard configs: user, 2026-12-01) only
+  from this PC itself: Host 127.0.0.1 / localhost and no proxy in between
+  (``tailscale serve`` adds X-Forwarded-For / Tailscale-User-* headers)
 """
-import argparse
+import fnmatch
 import json
 import os
 import re
 import secrets as _secrets
 import subprocess
-import sys
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, List, Optional
-from urllib.parse import parse_qs, urlparse
+from typing import Dict, Iterable, List, Optional
 
 from .. import wincred
 
-DEFAULT_PORT = 18770
 ENGINE = Path(__file__).resolve().parents[3]
 BOTFARM = ENGINE / 'botfarm'
 HOST_DATA = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'wizard-eyes'
@@ -126,7 +133,6 @@ MARK = '@@STEP '
 
 
 def expected_seconds(step: str) -> int:
-    import fnmatch
     return next((s for p, s in EXPECTED if fnmatch.fnmatchcase(step, p)), 120)
 
 
@@ -466,91 +472,41 @@ class Wizard:
 
 
 # --------------------------------------------------------------------------
-# the page
+# who may use the page
 # --------------------------------------------------------------------------
 
-class Handler(BaseHTTPRequestHandler):
-    wizard: Wizard = None
-    key: str = ''
-    port: int = DEFAULT_PORT
+PAGE_KEY_TARGET = 'wizard-eyes/planner/page-key'
+COOKIE = 'we_page_key'
+LOCAL_NAMES = ('127.0.0.1', 'localhost')
+PROXY_HEADERS = ('x-forwarded-for', 'x-forwarded-host', 'forwarded',
+                 'tailscale-user-login', 'tailscale-user-name')
 
-    def log_message(self, fmt, *args):
-        pass        # bodies may hold secrets: nothing is logged
 
-    def _send(self, code: int, body, ctype='application/json'):
-        data = body if isinstance(body, bytes) else (
-            json.dumps(body).encode() if ctype == 'application/json'
-            else body.encode())
-        self.send_response(code)
-        self.send_header('Content-Type', ctype + '; charset=utf-8')
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Content-Length', str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+def page_key() -> str:
+    """The key for the planner's pages: kept in Credential Manager so links
+    (and later the phone app's QR code) stay the same; made the first time."""
+    try:
+        key = wincred.read(PAGE_KEY_TARGET)
+        if not key:
+            key = _secrets.token_urlsafe(24)
+            wincred.write(PAGE_KEY_TARGET, key, user='planner')
+        return key
+    except (OSError, AttributeError, ImportError):     # not Windows
+        return _secrets.token_urlsafe(24)
 
-    def _allowed(self, url) -> bool:
-        if self.headers.get('Host', '') not in (f'127.0.0.1:{self.port}',
-                                                f'localhost:{self.port}'):
-            return False
-        given = self.headers.get('X-Wizard-Key') or parse_qs(url.query).get('k', [''])[0]
-        return _secrets.compare_digest(given, self.key)
 
-    def do_GET(self):
-        url = urlparse(self.path)
-        if not self._allowed(url):
-            return self._send(403, {'error': 'forbidden'})
-        if url.path == '/':
-            return self._send(200, PAGE, 'text/html')
-        if url.path == '/api/state':
-            return self._send(200, self.wizard.state())
-        if url.path == '/api/job':
-            since = int(parse_qs(url.query).get('since', ['0'])[0])
-            job = self.wizard.job
-            return self._send(200, job.view(since) if job else None)
-        self._send(404, {'error': 'no such page'})
+def host_name(host_header: str) -> str:
+    h = (host_header or '').strip().lower()
+    if h.startswith('['):                       # [::1]:port
+        return h[1:h.find(']')] if ']' in h else h
+    return h.rsplit(':', 1)[0] if ':' in h else h
 
-    def do_POST(self):
-        url = urlparse(self.path)
-        if not self._allowed(url):
-            return self._send(403, {'error': 'forbidden'})
-        try:
-            n = int(self.headers.get('Content-Length', '0'))
-            if n > 16384:
-                raise ValueError('too big')
-            body = json.loads(self.rfile.read(n) or b'{}')
-            w = self.wizard
-            if url.path == '/api/refresh':
-                w.refresh()
-                return self._send(200, w.state())
-            if url.path == '/api/secret':
-                note = w.store_secret(body['target'], body.get('user', ''),
-                                      body.get('secret', ''))
-                body = None
-                w.refresh()
-                return self._send(200, {'ok': True, 'note': note})
-            if url.path == '/api/conf':
-                note = w.store_conf_file(body['target'], body['name'])
-                w.refresh()
-                return self._send(200, {'ok': True, 'note': note})
-            if url.path == '/api/account':
-                note = w.set_account(body['role'], body['name'])
-                w.refresh()
-                return self._send(200, {'ok': True, 'note': note})
-            if url.path == '/api/run':
-                return self._send(200, w.run(body.get('step'),
-                                             body.get('skip', [])))
-            if url.path == '/api/stop':
-                if w.job:
-                    w.job.stop()
-                return self._send(200, {'ok': True})
-            if url.path == '/api/tick':
-                return self._send(200, {'ok': True, 'note': w.tick(body['key'])})
-            if url.path == '/api/show-vm':
-                return self._send(200, {'ok': True, 'note': w.show_vm(body['vm'])})
-            self._send(404, {'error': 'no such call'})
-        except (ValueError, KeyError, OSError) as e:
-            self._send(400, {'ok': False, 'error': str(e)})
+
+def from_this_pc(headers) -> bool:
+    """The request came from a browser on this PC, straight (not through a
+    proxy such as ``tailscale serve``, which forwards from 127.0.0.1 too)."""
+    return (host_name(headers.get('host', '')) in LOCAL_NAMES
+            and not any(h in headers for h in PROXY_HEADERS))
 
 
 def open_page(url: str):
@@ -565,43 +521,141 @@ def open_page(url: str):
     webbrowser.open(url)
 
 
-PAGE_PATH = Path(__file__).with_name('wizard.html')
-PAGE = ''
+PAGE = Path(__file__).with_name('setup.html')
+
+NO_KEY_PAGE = """<!doctype html><meta charset="utf-8"><title>Farm setup</title>
+<body style="font:16px system-ui;margin:3em">
+<h1>Farm setup</h1><p>This page needs its key. On the farm PC run
+<code>botfarm\\planner.ps1 -Farm &lt;farm folder&gt;</code>: it opens the page
+with the key.</p></body>"""
 
 
-def main(argv=None):
-    global PAGE
-    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('--farm', required=True, help='the farm folder')
-    p.add_argument('--roles', default='',
-                   help='only these roles (comma separated)')
-    p.add_argument('--port', type=int, default=DEFAULT_PORT)
-    p.add_argument('--no-browser', action='store_true')
-    args = p.parse_args(argv)
+# --------------------------------------------------------------------------
+# the page's routes on the planner (FastAPI)
+# --------------------------------------------------------------------------
 
-    PAGE = PAGE_PATH.read_text(encoding='utf-8')
-    wizard = Wizard(args.farm, [r for r in args.roles.split(',') if r])
-    Handler.wizard = wizard
-    Handler.key = _secrets.token_urlsafe(18)
-    Handler.port = args.port
-    # (address reuse on Windows lets a second wizard bind the same port: a clear error instead)
-    server_class = type('Server', (ThreadingHTTPServer,), {'allow_reuse_address': False})
-    try:
-        server = server_class(('127.0.0.1', args.port), Handler)
-    except OSError as e:
-        print(f'Port {args.port} is in use (another setup wizard?): {e}', file=sys.stderr)
-        return 1
-    threading.Thread(target=wizard.refresh, daemon=True).start()
-    url = f'http://127.0.0.1:{args.port}/?k={Handler.key}'
-    print(f'Setup wizard for {wizard.definition.get("name")}: {url}', flush=True)
-    if not args.no_browser:
-        open_page(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
+def add_setup_routes(app, wizard: Wizard, key: str,
+                     hosts: Iterable[str] = ()):
+    """``/setup`` and ``/api/setup/...`` on the planner's app.
+
+    *hosts*: names besides this PC's the page may be reached at (e.g. the
+    planner's Tailscale name); sensitive calls stay on this PC only."""
+    from fastapi import Request
+    from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+    from starlette.concurrency import run_in_threadpool
+
+    allowed = set(LOCAL_NAMES) | {h.lower() for h in hosts}
+
+    def refused(request: Request, sensitive: bool = False,
+                post: bool = False) -> Optional[JSONResponse]:
+        if host_name(request.headers.get('host', '')) not in allowed:
+            return JSONResponse({'ok': False, 'error': 'forbidden'}, 403)
+        given = (request.headers.get('x-page-key')
+                 or request.cookies.get(COOKIE) or '')
+        if not _secrets.compare_digest(given.encode(), key.encode()):
+            return JSONResponse({'ok': False, 'error': 'forbidden'}, 403)
+        if post and not request.headers.get('content-type', '').startswith(
+                'application/json'):
+            return JSONResponse({'ok': False, 'error': 'JSON only'}, 415)
+        if sensitive and not from_this_pc(request.headers):
+            return JSONResponse({'ok': False, 'error': 'credentials are only '
+                                 'entered on the farm PC itself'}, 403)
+        return None
+
+    def headers() -> Dict[str, str]:
+        return {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+                'Referrer-Policy': 'no-referrer'}
+
+    @app.get('/setup', response_class=HTMLResponse)
+    async def setup_page(request: Request, k: str = ''):
+        if host_name(request.headers.get('host', '')) not in allowed:
+            return JSONResponse({'error': 'forbidden'}, 403)
+        if k:
+            if not _secrets.compare_digest(k.encode(), key.encode()):
+                return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
+            # the key goes into a cookie and out of the address bar
+            r = RedirectResponse('/setup', 303, headers=headers())
+            r.set_cookie(COOKIE, key, httponly=True, samesite='strict',
+                         max_age=400 * 86400, path='/')
+            return r
+        if refused(request):
+            return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
+        return HTMLResponse(PAGE.read_text('utf-8'), headers=headers())
+
+    def answer(fn, *args):
+        async def go():
+            try:
+                return JSONResponse(await run_in_threadpool(fn, *args),
+                                    headers=headers())
+            except (ValueError, KeyError, OSError) as e:
+                return JSONResponse({'ok': False, 'error': str(e)}, 400,
+                                    headers=headers())
+        return go()
+
+    async def body(request: Request) -> Dict:
+        raw = await request.body()
+        if len(raw) > 16384:
+            raise ValueError('too big')
+        b = json.loads(raw or b'{}')
+        if not isinstance(b, dict):
+            raise ValueError('not an object')
+        return b
+
+    @app.get('/api/setup/state')
+    async def setup_state(request: Request):
+        bad = refused(request)
+        if bad:
+            return bad
+        s = await run_in_threadpool(wizard.state)
+        # the page shows credential forms only where they can be used
+        s['credentials_here'] = from_this_pc(request.headers)
+        return JSONResponse(s, headers=headers())
+
+    @app.get('/api/setup/job')
+    async def setup_job(request: Request, since: int = 0):
+        bad = refused(request)
+        if bad:
+            return bad
+        job = wizard.job
+        return JSONResponse(job.view(since) if job else None,
+                            headers=headers())
+
+    # (name, needs this PC, what it does with the body)
+    calls = {
+        'refresh': (False, lambda b: (wizard.refresh(), wizard.state())[1]),
+        'secret': (True, lambda b: _stored(wizard, wizard.store_secret(
+            b['target'], b.get('user', ''), b.get('secret', '')))),
+        'conf': (True, lambda b: _stored(wizard, wizard.store_conf_file(
+            b['target'], b['name']))),
+        'account': (False, lambda b: _stored(wizard, wizard.set_account(
+            b['role'], b['name']))),
+        'run': (False, lambda b: wizard.run(b.get('step'),
+                                            list(b.get('skip') or []))),
+        'stop': (False, lambda b: (wizard.job.stop() if wizard.job else None,
+                                   {'ok': True})[1]),
+        'tick': (False, lambda b: {'ok': True, 'note': wizard.tick(b['key'])}),
+        'show-vm': (False, lambda b: {'ok': True,
+                                      'note': wizard.show_vm(b['vm'])}),
+    }
+
+    @app.post('/api/setup/{name}')
+    async def setup_call(name: str, request: Request):
+        if name not in calls:
+            return JSONResponse({'ok': False, 'error': 'no such call'}, 404)
+        sensitive, fn = calls[name]
+        bad = refused(request, sensitive=sensitive, post=True)
+        if bad:
+            return bad
+        try:
+            b = await body(request)
+        except ValueError as e:
+            return JSONResponse({'ok': False, 'error': str(e)}, 400)
+        return await answer(fn, b)
+
+    return app
 
 
-if __name__ == '__main__':
-    sys.exit(main())
+def _stored(wizard: Wizard, note: str) -> Dict:
+    wizard.refresh()
+    return {'ok': True, 'note': note}
+

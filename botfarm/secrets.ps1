@@ -8,9 +8,9 @@
     (Proton WireGuard, per VM), each role's Jagex login (wizard-eyes/jagex/<account>: user = email),
     bank PINs (kept in the VMs), the Gmail app password for email codes (optional), the R2 read config.
     -Online also asks Telegram whether the token works. Exit code 1 if anything needed is missing or bad.
-    -Roles: only these roles. -Json: one JSON array (for the setup wizard; still no secret in it).
+    -Roles: only these roles. -Json: one JSON array (for the planner's setup page; still no secret in it).
 
-    Easiest: the setup wizard (botfarm\wizard.ps1) asks for each one on a page. By hand, in your own
+    Easiest: the planner's setup page (botfarm\planner.ps1) asks for each one. By hand, in your own
     terminal (it asks for the value; nothing shows):
       cmdkey /generic:<target> /user:<user> /pass
     A VM's VPN config: botfarm\vpn-config.ps1 -Vm <vm> -Path <file.conf>.

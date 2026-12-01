@@ -2,6 +2,9 @@
 import argparse
 import logging
 import os
+import socket
+import threading
+import time
 from pathlib import Path
 
 from ..file_path_utils import get_root
@@ -37,6 +40,16 @@ def main(argv=None):
                    help='no VirtualBox / bot / game status watching')
     s.add_argument('--no-game-status', action='store_true',
                    help="don't poll Jagex's game status page")
+    s.add_argument('--no-setup', action='store_true',
+                   help='no setup page (/setup) for the first farm')
+    s.add_argument('--setup-roles', default='',
+                   help='the setup page sets up only these roles '
+                        '(comma separated)')
+    s.add_argument('--open', action='store_true',
+                   help='open the setup page (Chrome) once the planner is up')
+    o = sub.add_parser('open', help="open a running planner's setup page "
+                       '(with its key) in Chrome')
+    o.add_argument('--port', type=int, default=DEFAULT_PORT)
     a = sub.add_parser('add-agent', help="a new token for a host's agent "
                        '(replaces its old one)')
     a.add_argument('host', help='the host name the agent runs as')
@@ -51,6 +64,11 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.cmd in ('add-agent', 'revoke-agent'):
         return agent_token(args)
+    if args.cmd == 'open':
+        from .setup import open_page, page_key
+        open_page(setup_url(args.port, page_key()))
+        print(f'Setup page opened: http://127.0.0.1:{args.port}/setup')
+        return
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(name)s %(message)s')
 
@@ -64,14 +82,15 @@ def main(argv=None):
     from .watch import VirtualBox, Watcher
 
     store = PlannerStore(args.db)
+    folders = [farm_folder(f) for f in (args.farm or [None])]
     if args.import_coordination:
         if store.import_coordination(args.import_coordination):
             logger.info(f'Imported {args.import_coordination}')
         else:
             logger.info('Not importing the coordination state: the planner '
                         'already has bots / meetings / shared values')
-    for f in args.farm or [None]:
-        farm = import_farm(store, farm_folder(f))
+    for f in folders:
+        farm = import_farm(store, f)
         logger.info(f"Farm {farm['name']}: roles "
                     f"{', '.join(farm['roles']) or '-'}")
     watcher = None
@@ -80,8 +99,43 @@ def main(argv=None):
                           if args.no_game_status else game_status.fetch
                           ).start()
     app = create_app(store, args.token, watcher)
+    if not args.no_setup:
+        from . import setup
+        wizard = setup.Wizard(folders[0], [r for r in args.setup_roles.split(',') if r])
+        key = setup.page_key()
+        setup.add_setup_routes(app, wizard, key)
+
+        def first_look():
+            # once the planner answers (setup.ps1 -Look asks it whether it's up)
+            if wait_for_port(args.port):
+                if args.open:
+                    setup.open_page(setup_url(args.port, key))
+                    logger.info(f'Setup page opened in the browser: http://127.0.0.1:{args.port}/setup')
+                wizard.refresh()
+        threading.Thread(target=first_look, daemon=True).start()
+        logger.info(f'Setup page: http://127.0.0.1:{args.port}/setup (key: '
+                    f'python -m wizard_eyes.planner open --port {args.port})')
     logger.info(f'Planner on http://{args.host}:{args.port} (db {args.db})')
-    uvicorn.run(app, host=args.host, port=args.port, log_level='warning')
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level='warning')
+    except SystemExit:
+        logger.error(f'Port {args.port} is in use (another planner?)')
+        raise
+
+
+def setup_url(port: int, key: str) -> str:
+    return f'http://127.0.0.1:{port}/setup?k={key}'
+
+
+def wait_for_port(port: int, timeout: float = 30) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            socket.create_connection(('127.0.0.1', port), 1).close()
+            return True
+        except OSError:
+            time.sleep(0.5)
+    return False
 
 
 def agent_token(args):

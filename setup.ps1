@@ -355,7 +355,7 @@ function Step-AssetConfig {
         return
     }
     if ($fromEnv -and $NonInteractive) {
-        # (the setup wizard passes them from Credential Manager): kept as the file, which the bot farm
+        # (the planner's setup page passes them from Credential Manager): kept as the file, which the bot farm
         # also copies into its VMs (read-only token)
         $bucket = if ($env:WIZARD_ASSETS_R2_BUCKET) { $env:WIZARD_ASSETS_R2_BUCKET } else { 'wizard-eyes-assets' }
         $data = [ordered]@{

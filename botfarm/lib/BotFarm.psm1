@@ -97,7 +97,7 @@ function Get-Farm([string]$Farm) {
     $f
 }
 
-# Only these roles of a farm (setup.ps1 / secrets.ps1 -Roles; the setup wizard): e.g. one test role.
+# Only these roles of a farm (setup.ps1 / secrets.ps1 -Roles; the planner's setup page): e.g. one test role.
 function Select-FarmRoles($Farm, [string[]]$Roles) {
     $Roles = @($Roles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if (-not $Roles) { return $Farm }
@@ -920,7 +920,7 @@ function Test-WireGuardConfig([string]$Text) {
     $bad
 }
 
-# Where each kind of secret is made (the setup wizard's "Open" buttons; the howto text says the same)
+# Where each kind of secret is made (the planner setup page's "Open" buttons; the howto text says the same)
 $SecretLinks = @{
     vpn      = 'https://account.protonvpn.com/downloads'
     telegram = 'https://t.me/BotFather'
@@ -1002,9 +1002,9 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
     }
 
     # read-only asset storage (R2): the engine's config\assets.local.json, written by the engine step from
-    # the Credential Manager entry wizard-eyes/r2 (the setup wizard's form) or typed into engine setup.ps1
+    # the Credential Manager entry wizard-eyes/r2 (the planner setup page's form) or typed into engine setup.ps1
     $cfg = Join-Path $Farm.Engine 'config\assets.local.json'
-    $how = "Cloudflare dashboard > R2 > Manage API tokens: a READ-ONLY token for the bucket; then the setup wizard, or engine setup.ps1"
+    $how = "Cloudflare dashboard > R2 > Manage API tokens: a READ-ONLY token for the bucket; then the planner's setup page, or engine setup.ps1"
     if (Test-Path $cfg) { Add $R2Credential 'assets (R2, read-only into the VMs)' 'ok' 'config\assets.local.json' '' 'r2' }
     elseif (Get-R2Credential) { Add $R2Credential 'assets (R2, read-only into the VMs)' 'ok' 'stored; written to config\assets.local.json by the engine step' '' 'r2' }
     else { Add $R2Credential 'assets (R2, read-only into the VMs)' 'missing' '' $how 'r2' }

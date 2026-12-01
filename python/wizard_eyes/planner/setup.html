@@ -81,7 +81,7 @@
 <main>
   <section>
     <h2>1. Credentials <button id="recheck">Check again</button></h2>
-    <div class="detail">Typed in here, kept in this PC's Credential Manager. Never shown again.</div>
+    <div class="detail">Typed in on the farm PC only, kept in its Credential Manager. Never shown again.</div>
     <div id="secrets"></div>
   </section>
   <section>
@@ -106,14 +106,13 @@
 </div></div>
 <button id="pill"></button>
 <script>
-const KEY = new URLSearchParams(location.search).get('k');
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let state = null, jobSeen = 0, jobId = null, skips = new Set(['hypervisor']);
 
 async function api(path, body) {
   const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
-    headers: {'X-Wizard-Key': KEY, 'Content-Type': 'application/json'},
+    headers: {'Content-Type': 'application/json'}, credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.status);
@@ -175,7 +174,8 @@ function renderSecrets() {
   box.innerHTML = state.secrets.map(s => `<div class="item">
       <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}</div>
-      ${['missing','bad'].includes(s.state) ? secretForm(s) : ''}
+      ${['missing','bad'].includes(s.state) ? (state.credentials_here || s.kind === 'account' ? secretForm(s)
+          : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
     || '<div class="detail">Checking&hellip;</div>';
 }
@@ -205,7 +205,7 @@ function render() {
   renderSecrets(); renderSteps();
 }
 
-async function load() { state = await api('/api/state'); render(); }
+async function load() { state = await api('/api/setup/state'); render(); }
 
 function say(target, text, cls) {
   const el = document.querySelector(`[data-msg="${CSS.escape(target)}"]`);
@@ -221,24 +221,24 @@ document.addEventListener('click', async (e) => {
       const p = document.querySelector(`[data-secret="${CSS.escape(t)}"]`);
       const parts = [...document.querySelectorAll(`[data-part="${CSS.escape(t)}"]`)].map(i => i.value.trim());
       const user = parts.length ? parts.join('/') : (u ? u.value : '');
-      const r = await api('/api/secret', {target: t, user, secret: p.value});
+      const r = await api('/api/setup/secret', {target: t, user, secret: p.value});
       p.value = ''; say(t, r.note, 'ok'); await load();
     } else if (b.dataset.conf) {
-      const r = await api('/api/conf', {target: b.dataset.target, name: b.dataset.conf});
+      const r = await api('/api/setup/conf', {target: b.dataset.target, name: b.dataset.conf});
       say(b.dataset.target, r.note, 'ok'); await load();
     } else if (b.dataset.saveacct) {
       const i = document.querySelector(`[data-account="${CSS.escape(b.dataset.saveacct)}"]`);
-      await api('/api/account', {role: b.dataset.saveacct, name: i.value}); await load();
+      await api('/api/setup/account', {role: b.dataset.saveacct, name: i.value}); await load();
     } else if (b.dataset.run) {
       await startJob(b.dataset.run);
     } else if (b.dataset.vm) {
-      await api('/api/show-vm', {vm: b.dataset.vm});
+      await api('/api/setup/show-vm', {vm: b.dataset.vm});
     } else if (b.id === 'runall') {
       await startJob(null);
     } else if (b.id === 'recheck') {
-      b.disabled = true; state = await api('/api/refresh', {}); render(); b.disabled = false;
+      b.disabled = true; state = await api('/api/setup/refresh', {}); render(); b.disabled = false;
     } else if (b.id === 'stop') {
-      await api('/api/stop', {});
+      await api('/api/setup/stop', {});
     }
   } catch (err) {
     const t = b.dataset.save || b.dataset.target;
@@ -249,17 +249,17 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.skip) { el.checked ? skips.add(el.dataset.skip) : skips.delete(el.dataset.skip); }
-  if (el.dataset.tick && el.checked) { await api('/api/tick', {key: el.dataset.tick}); await load(); }
+  if (el.dataset.tick && el.checked) { await api('/api/setup/tick', {key: el.dataset.tick}); await load(); }
   if (el.dataset.file && el.files.length) {
     const t = el.dataset.file;
-    try { const r = await api('/api/secret', {target: t, user: 'wizard-eyes', secret: await el.files[0].text()});
+    try { const r = await api('/api/setup/secret', {target: t, user: 'wizard-eyes', secret: await el.files[0].text()});
           say(t, r.note + ' (delete the file from where you saved it)', 'ok'); await load(); }
     catch (err) { say(t, err.message, 'bad'); }
   }
 });
 
 async function startJob(step) {
-  const j = await api('/api/run', {step, skip: [...skips]});
+  const j = await api('/api/setup/run', {step, skip: [...skips]});
   jobId = j.id; jobSeen = 0; $('log').textContent = ''; progHidden = false; progShownFor = j.id;
   renderProgress(j); await load();
 }
@@ -329,12 +329,12 @@ function renderProgress(j) {
 
 $('proghide').onclick = () => { progHidden = true; $('shade').classList.remove('show'); $('pill').classList.add('show'); };
 $('pill').onclick = () => { progHidden = false; $('pill').classList.remove('show'); $('shade').classList.add('show'); };
-$('progstop').onclick = async () => { if (confirm('Stop the run? The step it is on is cut off where it is.')) await api('/api/stop', {}); };
+$('progstop').onclick = async () => { if (confirm('Stop the run? The step it is on is cut off where it is.')) await api('/api/setup/stop', {}); };
 $('shade').onclick = (e) => { if (e.target.id === 'shade') $('proghide').onclick(); };
 
 async function pollJob() {
   try {
-    const j = await api('/api/job?since=' + jobSeen);
+    const j = await api('/api/setup/job?since=' + jobSeen);
     if (j) {
       if (j.id !== jobId) {
         // a run started elsewhere (another tab, or before this page loaded): show its progress if it's going

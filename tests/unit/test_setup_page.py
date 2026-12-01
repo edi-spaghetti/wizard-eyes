@@ -4,11 +4,12 @@ import os
 import shutil
 import tempfile
 import threading
-from http.server import ThreadingHTTPServer
+import time
+import unittest
 from pathlib import Path
 from unittest import TestCase, mock
 
-from wizard_eyes.botfarm import wizard as wz
+from wizard_eyes.planner import setup as wz
 
 CONF = """[Interface]
 PrivateKey = {key}
@@ -155,33 +156,135 @@ class TestWizard(WizardCase):
         with self.assertRaises(ValueError):
             self.w.set_account('check', 'x' * 13)
 
+    def test_page_key_made_once_then_kept(self):
+        k1 = wz.page_key()
+        self.assertGreaterEqual(len(k1), 24)
+        self.assertEqual(wz.page_key(), k1)
+        self.assertEqual(self.stored[wz.PAGE_KEY_TARGET][1], k1)
 
-class TestServer(WizardCase):
+    def test_from_this_pc(self):
+        self.assertTrue(wz.from_this_pc({'host': '127.0.0.1:18765'}))
+        self.assertTrue(wz.from_this_pc({'host': 'localhost'}))
+        self.assertFalse(wz.from_this_pc({'host': '10.0.2.2:18765'}))
+        self.assertFalse(wz.from_this_pc({'host': 'motherbear.x.ts.net'}))
+        # tailscale serve forwards from 127.0.0.1 but says so
+        self.assertFalse(wz.from_this_pc({'host': '127.0.0.1:18765',
+                                          'tailscale-user-login': 'a@b'}))
+        self.assertFalse(wz.from_this_pc({'host': '127.0.0.1:18765',
+                                          'x-forwarded-for': '100.1.2.3'}))
+
+
+try:
+    import fastapi  # noqa: F401
+    import uvicorn
+except ImportError:
+    uvicorn = None
+
+
+@unittest.skipIf(uvicorn is None, 'no FastAPI here (the planner has its own venv)')
+class TestRoutes(WizardCase):
+    """The page's routes on the planner's app."""
 
     def setUp(self):
         super().setUp()
-        wz.PAGE = '<html></html>'
-        handler = type('H', (wz.Handler,), {'wizard': self.w, 'key': 'sekrit'})
-        self.server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
-        handler.port = self.server.server_address[1]
-        self.port = handler.port
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        import socket
+        from wizard_eyes.planner.app import create_app
+        from wizard_eyes.planner.store import PlannerStore
+        store = PlannerStore(os.path.join(self.dir, 'p.sqlite'))
+        self.addCleanup(store.close)
+        app = create_app(store, token='bot-token')
+        wz.add_setup_routes(app, self.w, 'sekrit', hosts=['planner.example.ts.net'])
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            self.port = s.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=self.port,
+                                               log_level='warning'))
+        t = threading.Thread(target=server.run, daemon=True)
+        t.start()
+        end = time.time() + 10
+        while not server.started and time.time() < end:
+            time.sleep(0.02)
+        self.addCleanup(t.join, 5)
+        self.addCleanup(setattr, server, 'should_exit', True)
 
-    def get(self, path, host=None, key=None):
-        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+    def call(self, method, path, body=None, host=None, key=None, cookie=None,
+             ctype='application/json', **extra):
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         headers = {'Host': host or f'127.0.0.1:{self.port}'}
         if key:
-            headers['X-Wizard-Key'] = key
-        c.request('GET', path, headers=headers)
+            headers['X-Page-Key'] = key
+        if cookie:
+            headers['Cookie'] = cookie
+        if body is not None:
+            headers['Content-Type'] = ctype
+        headers.update(extra)
+        c.request(method, path, body=None if body is None else json.dumps(body),
+                  headers=headers)
         r = c.getresponse()
-        return r.status, r.read()
+        data = r.read()
+        try:
+            data = json.loads(data)
+        except ValueError:
+            pass
+        return r.status, data, r
+
+    def test_page_key_into_a_cookie(self):
+        self.assertEqual(self.call('GET', '/setup')[0], 403)
+        self.assertEqual(self.call('GET', '/setup?k=wrong')[0], 403)
+        status, _, r = self.call('GET', '/setup?k=sekrit')
+        self.assertEqual(status, 303)
+        self.assertEqual(r.getheader('Location'), '/setup')
+        cookie = r.getheader('Set-Cookie')
+        self.assertIn('HttpOnly', cookie)
+        self.assertIn('samesite=strict', cookie.lower())
+        status, page, _ = self.call('GET', '/setup', cookie=cookie.split(';')[0])
+        self.assertEqual(status, 200)
+        self.assertIn('Farm setup', page if isinstance(page, str) else page.decode())
 
     def test_key_and_host_needed(self):
-        self.assertEqual(self.get('/')[0], 403)
-        self.assertEqual(self.get('/?k=wrong')[0], 403)
-        self.assertEqual(self.get('/?k=sekrit')[0], 200)
-        self.assertEqual(self.get('/api/state', key='sekrit')[0], 200)
-        self.assertEqual(self.get('/api/state', key='sekrit',
-                                  host='evil.example:80')[0], 403)
+        self.assertEqual(self.call('GET', '/api/setup/state')[0], 403)
+        self.assertEqual(self.call('GET', '/api/setup/state', key='wrong')[0], 403)
+        status, s, _ = self.call('GET', '/api/setup/state', key='sekrit')
+        self.assertEqual(status, 200)
+        self.assertEqual(s['farm'], 'T')
+        self.assertTrue(s['credentials_here'])
+        self.assertEqual(self.call('GET', '/api/setup/state', key='sekrit',
+                                   host='evil.example')[0], 403)
+        # (the planner's bot token isn't asked for here: the page has its own key)
+        self.assertEqual(self.call('GET', '/api/bots')[0], 403)
+
+    def test_credentials_only_from_this_pc(self):
+        body = {'target': 'wizard-eyes/vpn/vmx', 'secret': CONF}
+        # through tailscale serve (the phone): refused, nothing stored
+        status, r, _ = self.call('POST', '/api/setup/secret', body, key='sekrit',
+                                 host='planner.example.ts.net',
+                                 **{'Tailscale-User-Login': 'me@example.com',
+                                    'X-Forwarded-For': '100.1.2.3'})
+        self.assertEqual(status, 403)
+        self.assertIn('farm PC', r['error'])
+        status, s, _ = self.call('GET', '/api/setup/state', key='sekrit',
+                                 host='planner.example.ts.net',
+                                 **{'Tailscale-User-Login': 'me@example.com'})
+        self.assertEqual(status, 200)
+        self.assertFalse(s['credentials_here'])
+        self.assertEqual(self.stored, {})
+        # not JSON: refused
+        self.assertEqual(self.call('POST', '/api/setup/secret', body, key='sekrit',
+                                   ctype='text/plain')[0], 415)
+        # on this PC: stored
+        status, r, _ = self.call('POST', '/api/setup/secret', body, key='sekrit')
+        self.assertEqual(status, 200, r)
+        self.assertIn('wizard-eyes/vpn/vmx', self.stored)
+        status, r, _ = self.call('POST', '/api/setup/secret',
+                                 {'target': 'wizard-eyes/vm-user', 'secret': 'x'},
+                                 key='sekrit')
+        self.assertEqual(status, 400)
+
+    def test_other_calls_from_the_phone(self):
+        status, r, _ = self.call('POST', '/api/setup/account',
+                                 {'role': 'check', 'name': 'Some Name'}, key='sekrit',
+                                 host='planner.example.ts.net',
+                                 **{'Tailscale-User-Login': 'me@example.com'})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.call('POST', '/api/setup/nope', {}, key='sekrit')[0], 404)
+

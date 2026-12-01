@@ -59,11 +59,11 @@ param(
     [string[]]$Roles = @(),
     # only these steps (names or patterns, e.g. 'vm:*'); the rest are not looked at
     [string[]]$Only = @(),
-    # with -Look: one line of JSON per step ("STEP {name,title,ok,detail}"), for the setup wizard
+    # with -Look: one line of JSON per step ("STEP {name,title,ok,detail}"), for the planner's setup page
     [switch]$Json,
-    # tick a checklist item ("ROLE:INDEX") as done, then exit (the setup wizard's tick box)
+    # tick a checklist item ("ROLE:INDEX") as done, then exit (the planner setup page's tick box)
     [string]$Tick,
-    # progress lines for the setup wizard (see Write-Mark)
+    # progress lines for the planner's setup page (see Write-Mark)
     [switch]$Markers
 )
 
@@ -201,7 +201,7 @@ Add-Step 'engine' 'Engine: Python, venv, packages, R2 asset config' {
 } {
     $engineArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $fm.Engine 'setup.ps1'))
     if ($Yes) { $engineArgs += '-NonInteractive' }
-    # R2 read access stored by the setup wizard: the engine setup writes config\assets.local.json from it
+    # R2 read access stored by the planner's setup page: the engine setup writes config\assets.local.json from it
     $r2 = Get-R2Credential
     if ($r2) {
         $env:WIZARD_ASSETS_R2_ACCOUNT_ID = $r2.account_id; $env:WIZARD_ASSETS_R2_BUCKET = $r2.bucket
@@ -223,7 +223,7 @@ Add-Step 'accounts' "Accounts ($(Split-Path $fm.LocalPath -Leaf), not in git)" {
     if ($LASTEXITCODE -ne 0) { return NotDone "$($fm.LocalPath) is NOT git-ignored: add *.local.json to the repo's .gitignore" }
     Done "$($playing.Count) roles, git-ignored"
 } {
-    if ($Yes) { Write-Action "Game account names go in $($fm.LocalPath) (the setup wizard asks for them)"; return }
+    if ($Yes) { Write-Action "Game account names go in $($fm.LocalPath) (the planner's setup page asks for them)"; return }
     $local = $fm.Local
     if (-not $local.accounts) { $local | Add-Member -NotePropertyName accounts -NotePropertyValue ([pscustomobject]@{}) -Force }
     foreach ($r in @($fm.Roles.Values | Where-Object NeedsAccount | ForEach-Object Name)) {
@@ -488,6 +488,7 @@ if ($fm.Def.planner) {
         New-Item -ItemType Directory -Force $fm.LogDir | Out-Null
         $log = Join-Path $fm.LogDir "planner-$($fm.Name).log"
         $plannerArgs = @('-m', 'wizard_eyes.planner', 'serve', '--farm', "`"$($fm.Dir)`"", '--port', $port) + @($fm.Def.planner.args)
+        if ($Roles) { $plannerArgs += @('--setup-roles', (@($fm.Roles.Keys) -join ',')) }
         # hidden, outliving this script; PYTHONPATH = the engine (inherited by the child)
         $env:PYTHONPATH = Join-Path $fm.Engine 'python'
         Start-Process cmd -ArgumentList '/c', "`"`"$PlannerPython`" $($plannerArgs -join ' ') >> `"$log`" 2>&1`"" -WindowStyle Hidden -WorkingDirectory $fm.Engine
@@ -541,7 +542,7 @@ if ($Roles) { Write-Info "roles $($fm.Roles.Keys -join ', ') (-Roles)" }
 if (-not $Look) { Remove-ItemProperty -Path $RunOnceKey -Name $RunOnceName -ErrorAction SilentlyContinue }
 
 # -Markers: a line "@@STEP {step, state, detail}" at each change (checking / running / done / failed /
-# skipped), for the setup wizard's progress view; the other output is unchanged
+# skipped), for the planner setup page's progress view; the other output is unchanged
 function Write-Mark([string]$Name, [string]$State, [string]$Detail = '') {
     if ($Markers) { [Console]::Out.WriteLine('@@STEP ' + (@{ step = $Name; state = $State; detail = $Detail } | ConvertTo-Json -Compress)) }
 }

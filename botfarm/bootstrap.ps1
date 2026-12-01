@@ -37,7 +37,7 @@ param(
     [switch]$NoSetup,
     # the branch to clone of both repos (default: each repo's default branch)
     [string]$Branch,
-    # open the setup wizard (a page) instead of running setup.ps1 in this window
+    # start the planner and open its setup page instead of running setup.ps1 in this window
     [switch]$Wizard,
     # only these roles of the farm (with -Wizard)
     [string[]]$Roles = @()
@@ -116,9 +116,9 @@ if (-not $Look -and -not (Test-Path (Join-Path $farm 'farm.json'))) { throw "No 
 
 Write-Step '4. Farm setup'
 if ($Wizard -and -not $Look -and -not $NoSetup) {
-    $w = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $engine 'botfarm\wizard.ps1'), '-Farm', $farm)
+    $w = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $engine 'botfarm\planner.ps1'), '-Farm', $farm)
     if ($Roles) { $w += @('-Roles', ($Roles -join ',')) }
-    Write-Info 'the setup wizard opens in the browser; keep this window open while you use it'
+    Write-Info 'the planner starts here and opens its setup page in the browser; keep this window open'
     & powershell.exe @w
     exit $LASTEXITCODE
 }

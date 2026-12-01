@@ -14,6 +14,9 @@ steps 2 and 3 so far: it
   records VM states, placements, account locks, blackouts and events
   (:mod:`.watch`)
 * answers the API under ``/api``
+* serves the farm's setup page at ``/setup`` (credentials, setup steps with
+  their progress; :mod:`.setup`): the planner is the first thing started,
+  everything else follows from there (``botfarm\\planner.ps1``)
 * build step 3: queues **jobs** (new VM, VM start / stop, bot start / stop
   on a chosen VM, VPN up / down) that host agents (:mod:`wizard_eyes.agent`)
   run with today's PowerShell scripts (:mod:`.jobs`)
