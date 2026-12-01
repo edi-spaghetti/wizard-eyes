@@ -927,6 +927,19 @@ function Get-JagexCredentialTarget([string]$Account) { "wizard-eyes/jagex/$Accou
 # and the authenticator secret (base32, optional: only accounts with an authenticator have one)
 function Get-MailCredentialTarget([string]$Account) { "wizard-eyes/mail/$Account" }
 function Get-TotpCredentialTarget([string]$Account) { "wizard-eyes/totp/$Account" }
+# A role's mailbox before its account has a name (signed up during the setup, before the Jagex account exists)
+function Get-PendingMailTarget([string]$Role) { "wizard-eyes/mail/pending-$Role" }
+# The mailbox of a role's account: the account's own once it has a name (a pending one moves there), else the pending one
+function Get-RoleMailTarget([string]$Role, [string]$Account) {
+    $pending = Get-PendingMailTarget $Role
+    if (-not $Account) { return $pending }
+    $own = Get-MailCredentialTarget $Account
+    if (-not (Get-StoredSecret $own) -and (Get-StoredSecret $pending)) {
+        Set-StoredSecret $own (Get-StoredSecret $pending) (Get-StoredUser $pending)
+        if (Get-StoredSecret $own) { cmdkey /delete:$pending | Out-Null }
+    }
+    $own
+}
 
 # The user name stored with a generic credential (e.g. an account's email), or $null. Not a secret.
 function Get-StoredUser([string]$Target) {
@@ -960,9 +973,12 @@ $SecretLinks = @{
 # kind (vm-password / telegram / vpn / account / jagex / mail / totp / bank-pin / r2), vm, role, link.
 function Get-FarmSecrets($Farm, [switch]$Online) {
     $out = New-Object System.Collections.Generic.List[object]
-    function Add($Target, $For, $State, $Note, $HowTo, $Kind, $Vm = $null, $Role = $null) {
+    # stage: '' = needed before any setup run; 'mailbox' / 'launcher' = asked for at that setup step of the
+    # role (user, 2026-12-01: a new mailbox is signed up during the VM's setup, and the Jagex account is made by
+    # hand when the setup reaches the launcher), so they don't hold up the run before it
+    function Add($Target, $For, $State, $Note, $HowTo, $Kind, $Vm = $null, $Role = $null, $Stage = '') {
         $out.Add([pscustomobject]@{ target = $Target; for = $For; state = $State; note = $Note; howto = $HowTo
-                kind = $Kind; vm = $Vm; role = $Role; link = $SecretLinks[$Kind] })
+                kind = $Kind; vm = $Vm; role = $Role; link = $SecretLinks[$Kind]; stage = $Stage })
     }
     # the VMs' Windows password (made by new-bot-vm when missing)
     if (Get-StoredSecret $VmCredential) { Add $VmCredential 'VM Windows logins' 'ok' '' '' 'vm-password' }
@@ -999,32 +1015,32 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
             }
             $c = $null
         }
-        # the role's game account (only roles that play one)
+        # the role's game account (only roles that play one): first its NEW mailbox (stage 'mailbox': signed up by
+        # hand during the setup; kept as wizard-eyes/mail/pending-<role> until the account has a name), then the
+        # account (stage 'launcher': made by hand in the launcher, then its name + Jagex login stored here)
         if (-not $r.NeedsAccount) { continue }
         $acct = Get-Account $Farm $r.Name -Quiet
+        $mt = Get-RoleMailTarget $r.Name $acct
+        $how = "sign up a NEW mailbox for this account (e.g. Gmail), IMAP on + an app password (Gmail: 2-Step Verification, then myaccount.google.com/apppasswords)"
+        if (-not (Get-StoredSecret $mt)) { Add $mt "new mailbox for the $($r.Name)'s account" 'missing' 'asked for during the setup (step mailbox)' $how 'mail' $r.Vm $r.Name 'mailbox' }
+        elseif ((Get-StoredUser $mt) -notmatch '@') { Add $mt "new mailbox for the $($r.Name)'s account" 'bad' 'the user name is not an email address' $how 'mail' $r.Vm $r.Name 'mailbox' }
+        else { Add $mt "new mailbox for the $($r.Name)'s account" 'ok' (Get-StoredUser $mt) '' 'mail' $r.Vm $r.Name 'mailbox' }
         if (-not $acct) {
-            Add "accounts.$($r.Name)" "game account of the $($r.Name)" 'missing' "no account name in $($Farm.LocalPath)" "add `"accounts`": {`"$($r.Name)`": `"<account>`"} to farm.local.json" 'account' $r.Vm $r.Name
+            Add "accounts.$($r.Name)" "game account of the $($r.Name) (its display name)" 'missing' 'made by hand at the setup''s launcher step' "make the Jagex account in $($r.Vm)'s launcher (Create account) with the new mailbox, then enter its display name" 'account' $r.Vm $r.Name 'launcher'
             continue
         }
         $t = Get-JagexCredentialTarget $acct
-        $how = "cmdkey /generic:$t /user:<the account's email> /pass"
-        if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'missing' '' $how 'jagex' $r.Vm $r.Name }
-        elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "Jagex login of $acct ($($r.Name))" 'bad' 'the user name is not an email address' $how 'jagex' $r.Vm $r.Name }
-        else { Add $t "Jagex login of $acct ($($r.Name))" 'ok' '' '' 'jagex' $r.Vm $r.Name }
-        # its mailbox: the launcher sign-in reads new-device / login codes from it (required)
-        $t = Get-MailCredentialTarget $acct
-        $how = "the mailbox of $acct's email: address + an app password (Gmail: 2-Step Verification on, then myaccount.google.com/apppasswords)"
-        if (-not (Get-StoredSecret $t)) { Add $t "mailbox of $acct ($($r.Name)): Jagex codes" 'missing' '' $how 'mail' $r.Vm $r.Name }
-        elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "mailbox of $acct ($($r.Name)): Jagex codes" 'bad' 'the user name is not an email address' $how 'mail' $r.Vm $r.Name }
-        else { Add $t "mailbox of $acct ($($r.Name)): Jagex codes" 'ok' (Get-StoredUser $t) '' 'mail' $r.Vm $r.Name }
-        # its authenticator (optional)
+        $how = "the account's email (the new mailbox) + the password chosen at Create account"
+        if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'missing' '' $how 'jagex' $r.Vm $r.Name 'launcher' }
+        elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "Jagex login of $acct ($($r.Name))" 'bad' 'the user name is not an email address' $how 'jagex' $r.Vm $r.Name 'launcher' }
+        else { Add $t "Jagex login of $acct ($($r.Name))" 'ok' '' '' 'jagex' $r.Vm $r.Name 'launcher' }
         $t = Get-TotpCredentialTarget $acct
         $how = "only if $acct has an authenticator: its setup key (base32), from when the authenticator was added"
-        if (Get-StoredSecret $t) { Add $t "authenticator of $acct ($($r.Name))" 'ok' '' '' 'totp' $r.Vm $r.Name }
-        else { Add $t "authenticator of $acct ($($r.Name))" 'optional' 'none stored: sign-in codes come by email' $how 'totp' $r.Vm $r.Name }
+        if (Get-StoredSecret $t) { Add $t "authenticator of $acct ($($r.Name))" 'ok' '' '' 'totp' $r.Vm $r.Name 'launcher' }
+        else { Add $t "authenticator of $acct ($($r.Name))" 'optional' 'none stored: sign-in codes come by email' $how 'totp' $r.Vm $r.Name 'launcher' }
         # its bank PIN lives in the VM's own Credential Manager (bank_pin.py), not here
         if ($Farm.Local.bank_pin -and $Farm.Local.bank_pin.($r.Name) -eq $false) { }
-        else { Add "wizard-eyes/bank-pin/$acct (in $($r.Vm))" "bank PIN of $acct" 'optional' 'kept in the VM, checked at the bot start' "in the VM: cmdkey /generic:wizard-eyes/bank-pin/$acct /user:$acct /pass" 'bank-pin' $r.Vm $r.Name }
+        else { Add "wizard-eyes/bank-pin/$acct (in $($r.Vm))" "bank PIN of $acct" 'optional' 'kept in the VM, checked at the bot start' "in the VM: cmdkey /generic:wizard-eyes/bank-pin/$acct /user:$acct /pass" 'bank-pin' $r.Vm $r.Name 'launcher' }
     }
 
     # read-only asset storage (R2): the engine's config\assets.local.json, written by the engine step from

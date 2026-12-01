@@ -397,7 +397,10 @@ class LiveCheckTest(TestCase):
         secrets = [{'target': 'wizard-eyes/vm-user', 'kind': 'vm-password', 'state': 'missing'},
                    {'target': 'wizard-eyes/vpn/v', 'kind': 'vpn', 'state': 'missing', 'for': 'VPN of v'},
                    {'target': 'wizard-eyes/r2', 'kind': 'r2', 'state': 'ok', 'for': 'assets'},
-                   {'target': 'wizard-eyes/gmail', 'kind': 'gmail', 'state': 'optional'}]
+                   {'target': 'wizard-eyes/gmail', 'kind': 'gmail', 'state': 'optional'},
+                   # asked for at their own steps: never hold up the run
+                   {'target': 'wizard-eyes/mail/pending-tester', 'kind': 'mail', 'state': 'missing', 'stage': 'mailbox'},
+                   {'target': 'accounts.tester', 'kind': 'account', 'state': 'missing', 'stage': 'launcher'}]
         entries = {'wizard-eyes/r2': (f'{self.HEX}/b/{self.HEX}', 'x')}
         with mock.patch.object(verify, 'check_live', return_value='R2 refused the keys') as live:
             problems = verify.gate(secrets, entries.get, Path(tempfile.gettempdir(), 'no-engine'))
@@ -442,3 +445,14 @@ class TestWizardLiveChecks(WizardCase):
             with mock.patch.object(wz.threading, 'Thread'):
                 self.w.run('tools', [])     # tools need no credentials
         start.assert_called_once()
+
+
+class TestWaitingStep(TestCase):
+
+    def test_a_step_waiting_for_the_person(self):
+        j = wz.Job('all steps', [])
+        j.feed('@@STEP ' + json.dumps({'step': 'mailbox:tester', 'state': 'running'}))
+        j.feed('@@STEP ' + json.dumps({'step': 'mailbox:tester', 'state': 'waiting', 'detail': 'Sign up a NEW mailbox'}))
+        st = j.view()['stages'][-1]
+        self.assertEqual((st['state'], st['detail']), ('waiting', 'Sign up a NEW mailbox'))
+        self.assertIsNotNone(st['ended'])

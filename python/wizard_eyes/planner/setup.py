@@ -221,7 +221,7 @@ class Job:
             st.started = now            # the step's work starts now
         st.state = state
         st.detail = detail or st.detail
-        if state in ('done', 'failed', 'skipped'):
+        if state in ('done', 'failed', 'skipped', 'waiting'):
             st.ended = now
 
     def _close(self, state: str):

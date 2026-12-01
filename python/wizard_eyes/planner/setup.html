@@ -184,7 +184,7 @@ function renderSecrets() {
   if (typing) return;
   box.innerHTML = state.secrets.map(s => `<div class="item">
       <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
-      <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}</div>
+      <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}${s.stage ? ' &middot; asked for at the ' + esc(s.stage) + ' step (you can fill it in now)' : ''}</div>
       ${(['missing','bad'].includes(s.state) || (s.kind === 'totp' && s.state === 'optional')) ? (state.credentials_here || s.kind === 'account' ? secretForm(s)
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
@@ -338,6 +338,7 @@ function renderProgress(j) {
     } else if (s.state === 'done') { icon = 'i-done'; mark = '&#10003;'; label = s.detail || 'done'; time = dur(s.elapsed); }
     else if (s.state === 'failed') { icon = 'i-fail'; mark = '!'; label = s.detail || 'not done'; time = dur(s.elapsed); }
     else if (s.state === 'skipped') { icon = 'i-skip'; label = 'skipped this time'; }
+    else if (s.state === 'waiting') { icon = 'i-wait'; mark = '&#9998;'; label = 'your turn: ' + (s.detail || ''); time = dur(s.elapsed); }
     else if (s.state === 'checking') { icon = 'i-run'; label = 'checking whether it is done'; time = dur(s.elapsed); }
     else {   // running: the step's work
       icon = 'i-run'; label = s.detail ? `doing it (${s.detail})` : 'doing it';
@@ -356,6 +357,7 @@ function renderProgress(j) {
   const total = (j.ended || Date.now() / 1000) - j.started;
   $('progtime').textContent = dur(total);
   const failed = (j.stages || []).find(s => s.state === 'failed');
+  const waiting = (j.stages || []).find(s => s.state === 'waiting');
   if (j.running) {
     const cur = (j.stages || []).filter(s => ['checking', 'running'].includes(s.state)).pop();
     $('progtitle').textContent = j.title === 'all steps' ? 'Running everything' : `Running ${j.title}`;
@@ -367,8 +369,9 @@ function renderProgress(j) {
       : `Working: last output ${dur(j.quiet)} ago`;
     $('progstop').disabled = false;
   } else {
-    $('progtitle').textContent = failed || j.exit ? 'Stopped' : 'Finished';
-    $('progsummary').textContent = failed ? `Stopped at ${failed.name}: ${failed.detail}. Sort that out (see the output below), then run again: finished steps are skipped.`
+    $('progtitle').textContent = waiting ? 'Your turn' : (failed || j.exit ? 'Stopped' : 'Finished');
+    $('progsummary').textContent = waiting ? `${waiting.name}: ${waiting.detail}`
+      : failed ? `Stopped at ${failed.name}: ${failed.detail}. Sort that out (see the output below), then run again: finished steps are skipped.`
       : (j.exit ? `setup.ps1 ended with exit code ${j.exit} (see the output).` : 'Every step is done.');
     $('beat').className = ''; $('beattext').textContent = `Took ${dur(total)}`;
     $('progstop').disabled = true;

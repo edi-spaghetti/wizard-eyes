@@ -96,6 +96,8 @@ function Wait-Enter([string]$What) { [void](Read-Host "   $What, then press Ente
 
 function Done([string]$Detail = '') { [pscustomobject]@{ Ok = $true; Detail = $Detail } }
 function NotDone([string]$Detail) { [pscustomobject]@{ Ok = $false; Detail = $Detail } }
+# from a step's Do: it needs the person (e.g. a sign-up by hand); the run stops there (exit 2), not failed
+function Waiting([string]$What) { [pscustomobject]@{ Waiting = $What } }
 
 # --- state (ticked checklists) ----------------------------------------------
 function Get-SetupState {
@@ -217,11 +219,11 @@ Add-Step 'engine' 'Engine: Python, venv, packages, R2 asset config' {
 Add-Step 'accounts' "Accounts ($(Split-Path $fm.LocalPath -Leaf), not in git)" {
     $playing = @($fm.Roles.Values | Where-Object NeedsAccount | ForEach-Object Name)
     if (-not $playing) { return Done 'no role plays a game account' }
-    $miss = @($playing | Where-Object { -not (Get-Account $fm $_ -Quiet) })
-    if ($miss) { return NotDone "no account for: $($miss -join ', ')" }
     git -C $fm.Repo check-ignore -q $fm.LocalPath
     if ($LASTEXITCODE -ne 0) { return NotDone "$($fm.LocalPath) is NOT git-ignored: add *.local.json to the repo's .gitignore" }
-    Done "$($playing.Count) roles, git-ignored"
+    # (the accounts themselves are made during the setup, at each role's launcher step)
+    $miss = @($playing | Where-Object { -not (Get-Account $fm $_ -Quiet) })
+    Done "$($playing.Count) roles, git-ignored$(if ($miss) { "; made at the launcher step: $($miss -join ', ')" })"
 } {
     if ($Yes) { Write-Action "Game account names go in $($fm.LocalPath) (the planner's setup page asks for them)"; return }
     $local = $fm.Local
@@ -236,12 +238,13 @@ Add-Step 'accounts' "Accounts ($(Split-Path $fm.LocalPath -Leaf), not in git)" {
 }
 
 Add-Step 'secrets' 'Secrets in Credential Manager (secrets.ps1)' {
-    $todo = @(Get-FarmSecrets $fm | Where-Object { $_.state -in 'missing', 'bad' -and $_.target -ne $VmCredential })
+    # (not the ones asked for at a later step: a role's new mailbox, its account)
+    $todo = @(Get-FarmSecrets $fm | Where-Object { $_.state -in 'missing', 'bad' -and $_.target -ne $VmCredential -and -not $_.stage })
     if ($todo) { return NotDone (($todo | ForEach-Object { "$($_.for) ($($_.state))" }) -join '; ') }
     Done 'all needed secrets stored (optional ones: secrets.ps1)'
 } {
     # (typed by the user, in this terminal: nothing shows, nothing is printed back)
-    foreach ($s in @(Get-FarmSecrets $fm | Where-Object { $_.state -in 'missing', 'bad' -and $_.target -ne $VmCredential })) {
+    foreach ($s in @(Get-FarmSecrets $fm | Where-Object { $_.state -in 'missing', 'bad' -and $_.target -ne $VmCredential -and -not $_.stage })) {
         Write-Action "$($s.for): $($s.target) $(if ($s.note) { "($($s.note))" })"
         Write-Info "how: $($s.howto)"
     }
@@ -344,6 +347,22 @@ foreach ($role in @($fm.Roles.Values | Where-Object { $_.Vpn })) {
     } $role
 }
 
+# each account role's NEW mailbox, signed up by hand during the setup (user, 2026-12-01): the account is made with it
+# at the launcher step, and the launcher sign-in reads its codes
+foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
+    Add-Step "mailbox:$($role.Name)" "New mailbox for the $($role.Name)'s account (signed up by you)" {
+        param($role)
+        $t = Get-RoleMailTarget $role.Name (Get-Account $fm $role.Name -Quiet)
+        if (Get-StoredSecret $t) { return Done "$(Get-StoredUser $t)" }
+        NotDone 'not signed up yet'
+    } {
+        param($role)
+        Waiting ("Sign up a NEW mailbox for the $($role.Name)'s game account (e.g. a new Gmail), turn IMAP on and make an " +
+            "app password (Gmail: 2-Step Verification, then myaccount.google.com/apppasswords). Enter the address + app " +
+            "password on the setup page (`"new mailbox for the $($role.Name)'s account`": checked with a real login), then Run again.")
+    } $role
+}
+
 # each account role's Jagex Launcher signed in (M4): typed in from this PC (launcher_signin.py: screenshots + OCR,
 # VirtualBox mouse / keyboard), only behind the VM's VPN. The engine's own login then picks RuneLite, accepts the
 # game terms and sets layout / zoom / brightness at the bot's first start.
@@ -358,8 +377,20 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         NotDone "not signed in yet ($acct)"
     } {
         param($role)
-        $acct = Get-Account $fm $role.Name
+        $acct = Get-Account $fm $role.Name -Quiet
         if (-not (Test-VmRunning $role.Vm)) { throw "$($role.Vm) is not running" }
+        $jagex = if ($acct) { Get-StoredSecret (Get-JagexCredentialTarget $acct) } else { $null }
+        if (-not $jagex) {
+            # the account is made by hand (user, 2026-12-01), in this VM's launcher, behind its VPN
+            $mail = Get-StoredUser (Get-RoleMailTarget $role.Name $acct)
+            Use-VmPassword { Restart-GuestLauncher $role.Vm }
+            Show-VmWindow $role.Vm
+            return Waiting ("Make the $($role.Name)'s Jagex account by hand in the $($role.Vm) window (the Jagex Launcher is open " +
+                "there, behind the VM's VPN): Create account, with the email $mail; Jagex sends its code to that mailbox. Then on " +
+                "the setup page enter the account's display name and its Jagex login (that email + the password you chose; an " +
+                "authenticator key only if you added one), and Run again: the launcher is then signed in from this PC.")
+        }
+        $jagex = $null
         if ($role.Vpn) {
             $s = Use-VmPassword { Get-GuestVpnStatus $role.Vm }
             if (-not $s -or $s.state -ne 'Connected') { throw "no sign-in without the VPN: $($role.Vm)'s VPN is not connected (step vpn:$($role.Name))" }
@@ -589,7 +620,14 @@ foreach ($s in $Steps) {
     if ($Look) { Write-Todo $r.Detail; $todo++; continue }
     Write-Todo $r.Detail
     Write-Mark $s.Name 'running' $r.Detail
-    & $s.Do $s.Arg
+    $did = @(& $s.Do $s.Arg)
+    $wait = $did | Where-Object { $_ -is [pscustomobject] -and $_.PSObject.Properties['Waiting'] } | Select-Object -Last 1
+    if ($wait) {
+        Write-Action $wait.Waiting
+        Write-Mark $s.Name 'waiting' $wait.Waiting
+        Write-Host "`nWaiting for you at '$($s.Name)': run this again once that's done (done steps are skipped)." -ForegroundColor Yellow
+        exit 2
+    }
     $r = @(& $s.Check $s.Arg)[-1]
     if ($r.Ok) { Write-Ok $r.Detail; Write-Mark $s.Name 'done' $r.Detail; continue }
     if ($s.Name -eq 'start' -and $script:StartedBots) { Write-Info $r.Detail; Write-Mark $s.Name 'done' "started ($($r.Detail))"; continue }

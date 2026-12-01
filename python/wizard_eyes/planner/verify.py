@@ -244,6 +244,8 @@ def gate(secrets: Iterable[Dict], read_entry, engine: Path,
     for s in secrets:
         state, kind, target = s.get('state'), s.get('kind'), s.get('target', '')
         label = s.get('for') or target
+        if s.get('stage'):
+            continue            # asked for at its own setup step (a role's new mailbox, its account)
         if state in ('missing', 'bad'):
             if kind == 'vm-password':
                 continue            # made by the first VM build
