@@ -236,7 +236,7 @@ class TestRoutes(WizardCase):
         self.assertEqual(r.getheader('Location'), '/setup')
         cookie = r.getheader('Set-Cookie')
         self.assertIn('HttpOnly', cookie)
-        self.assertIn('samesite=strict', cookie.lower())
+        self.assertIn('samesite=lax', cookie.lower())
         status, page, _ = self.call('GET', '/setup', cookie=cookie.split(';')[0])
         self.assertEqual(status, 200)
         self.assertIn('Farm setup', page if isinstance(page, str) else page.decode())

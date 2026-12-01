@@ -22,7 +22,7 @@ Who may use it (:func:`add_setup_routes`):
 
 - the page KEY (:func:`page_key`, kept in Credential Manager so the link
   stays the same across restarts): ``/setup?k=<key>`` once, which sets an
-  HttpOnly, SameSite=Strict cookie and drops the key from the address bar;
+  HttpOnly, SameSite=Lax cookie and drops the key from the address bar;
   or an ``X-Page-Key`` header
 - the Host header must be one of the planner's own names (this PC's
   127.0.0.1 / localhost, plus any given, e.g. its Tailscale name later), so
@@ -693,7 +693,10 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             if not _secrets.compare_digest(k.encode(), key.encode()):
                 return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
             r = RedirectResponse(request.url.path, 303, headers=headers())
-            r.set_cookie(COOKIE, key, httponly=True, samesite='strict',
+            # Lax, not Strict: a link opened from another app (the phone's QR
+            # scanner) is a cross-site navigation, and Strict would drop the
+            # cookie on the redirect that follows -> "needs its key"
+            r.set_cookie(COOKIE, key, httponly=True, samesite='lax',
                          max_age=400 * 86400, path='/',
                          secure=request.url.scheme == 'https'
                          or not from_this_pc(request.headers))
