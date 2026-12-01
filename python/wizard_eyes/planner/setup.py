@@ -528,8 +528,9 @@ class Wizard:
 PHONE_PORT = 8443
 TAILSCALE_DOWNLOAD = 'https://tailscale.com/download/windows'
 TAILSCALE_ANDROID = 'https://play.google.com/store/apps/details?id=com.tailscale.ipn'
-APP_FILE = ENGINE / 'data' / 'app' / 'planner.apk'
-"""The planner app's APK, served at /app/planner.apk once it's built there."""
+APP_FILE = HOST_DATA / 'app' / 'planner.apk'
+"""The planner app's APK (built from ``command-center\\planner-app``), served at
+/app/planner.apk; kept with this PC's farm files, so a fresh clone serves it too."""
 
 
 def tailscale_exe() -> Optional[str]:
