@@ -54,15 +54,24 @@ param(
     # reboot?), for a run with no one at it. Steps that need a person still stop the run.
     [switch]$Yes,
     # build every VM from the ISO, not as a clone of the farm's template
-    [switch]$Fresh
+    [switch]$Fresh,
+    # only these roles of the farm (e.g. -Roles check: one test role)
+    [string[]]$Roles = @(),
+    # only these steps (names or patterns, e.g. 'vm:*'); the rest are not looked at
+    [string[]]$Only = @(),
+    # with -Look: one line of JSON per step ("STEP {name,title,ok,detail}"), for the setup wizard
+    [switch]$Json,
+    # tick a checklist item ("ROLE:INDEX") as done, then exit (the setup wizard's tick box)
+    [string]$Tick
 )
 
 $ErrorActionPreference = 'Stop'
 # (powershell -File passes 'a','b' as the one string "a,b")
 $Skip = @($Skip | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $Here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 Import-Module (Join-Path $Here 'lib\BotFarm.psm1') -Force
-$fm = Get-Farm $Farm
+$fm = Select-FarmRoles (Get-Farm $Farm) $Roles
 $StateFile = Join-Path $env:LOCALAPPDATA 'wizard-eyes\botfarm-setup.json'
 $HypervisorState = Join-Path $env:LOCALAPPDATA 'wizard-eyes\hypervisor-state.json'
 $RunOnceKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
@@ -188,25 +197,30 @@ Add-Step 'engine' 'Engine: Python, venv, packages, R2 asset config' {
     $code = $LASTEXITCODE; $ErrorActionPreference = $old
     if ($code -ne 0) { NotDone "venv can't import the engine: $out" } else { Done $fm.Python }
 } {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $fm.Engine 'setup.ps1')
+    $engineArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $fm.Engine 'setup.ps1'))
+    if ($Yes) { $engineArgs += '-NonInteractive' }
+    & powershell.exe @engineArgs
 }
 
 Add-Step 'accounts' "Accounts ($(Split-Path $fm.LocalPath -Leaf), not in git)" {
-    $miss = @($fm.Roles.Keys | Where-Object { -not (Get-Account $fm $_ -Quiet) })
+    $playing = @($fm.Roles.Values | Where-Object NeedsAccount | ForEach-Object Name)
+    if (-not $playing) { return Done 'no role plays a game account' }
+    $miss = @($playing | Where-Object { -not (Get-Account $fm $_ -Quiet) })
     if ($miss) { return NotDone "no account for: $($miss -join ', ')" }
     git -C $fm.Repo check-ignore -q $fm.LocalPath
     if ($LASTEXITCODE -ne 0) { return NotDone "$($fm.LocalPath) is NOT git-ignored: add *.local.json to the repo's .gitignore" }
-    Done "$($fm.Roles.Count) roles, git-ignored"
+    Done "$($playing.Count) roles, git-ignored"
 } {
+    if ($Yes) { Write-Action "Game account names go in $($fm.LocalPath) (the setup wizard asks for them)"; return }
     $local = $fm.Local
     if (-not $local.accounts) { $local | Add-Member -NotePropertyName accounts -NotePropertyValue ([pscustomobject]@{}) -Force }
-    foreach ($r in $fm.Roles.Keys) {
+    foreach ($r in @($fm.Roles.Values | Where-Object NeedsAccount | ForEach-Object Name)) {
         if (Get-Account $fm $r -Quiet) { continue }
         $name = (Read-Host "   Game account (display name) for the $r").Trim()
         if ($name) { $local.accounts | Add-Member -NotePropertyName $r -NotePropertyValue $name -Force }
     }
     Write-Utf8 $fm.LocalPath ($local | ConvertTo-Json -Depth 5)
-    $script:fm = Get-Farm $fm.Dir
+    $script:fm = Select-FarmRoles (Get-Farm $fm.Dir) $Roles
 }
 
 Add-Step 'secrets' 'Secrets in Credential Manager (secrets.ps1)' {
@@ -323,7 +337,10 @@ $vmChecklist = @(
     'Jagex Launcher: RuneLite as the Old School client, play once and accept the game terms (provisioning has imported the RuneLite profile; the engine sets layout, zoom and brightness at the bot''s first start in game)'
 )
 foreach ($role in $fm.Roles.Values) {
-    $items = @($vmChecklist) + @($fm.Def.checklist.all) + @($fm.Def.checklist.($role.Name)) | Where-Object { $_ }
+    # the launcher login only for roles that play an account
+    $base = if ($role.NeedsAccount) { @($vmChecklist) } else { @() }
+    $items = @($base) + @($fm.Def.checklist.all) + @($fm.Def.checklist.($role.Name)) | Where-Object { $_ }
+    if (-not $items) { continue }
     Add-Step "checklist:$($role.Name)" "By hand in $($role.Vm) for the $($role.Name) ($($items.Count) items)" {
         param($a); $role = $a.Role; $items = $a.Items
         $t = (Get-SetupState).ticked
@@ -363,7 +380,9 @@ Add-Step 'hypervisor' 'Windows hypervisor + Memory Integrity back on' {
 }
 
 Add-Step 'services' 'Services as scheduled tasks, desktop icon (install.ps1)' {
-    if ((Get-MachineSettings).default -ne $fm.Dir) { return NotDone "this PC's default farm is $((Get-MachineSettings).default)" }
+    # a test farm (farm.json "test": true) never becomes this PC's default farm and gets no tasks / icon
+    if ($fm.Def.test) { return Done 'test farm: no service tasks, not made the default farm' }
+    if ((Get-MachineSettings).default -ne $fm.Dir){ return NotDone "this PC's default farm is $((Get-MachineSettings).default)" }
     $out = & (Join-Path $Here 'install.ps1') -Farm $fm.Dir -Look 6>&1 | Out-String
     $todo = @($out -split "`r?`n" | Where-Object { $_ -match 'would be' } | ForEach-Object { $_.Trim() })
     if ($todo) { NotDone ($todo -join '; ') } else { Done "$(@($fm.Def.services).Count) service tasks + icon up to date" }
@@ -440,19 +459,73 @@ if ($fm.Def.phone) {
     }
 }
 
+# farms run by the new planner (farm.json "planner": {"args": [...]}) instead of "services": its venv,
+# then the planner itself at the farm's coordination address (it answers the bots there)
+$PlannerPython = Join-Path $fm.Engine 'planner-venv\Scripts\python.exe'
+function Test-PlannerUp { try { [void](Invoke-RestMethod "$($fm.Def.coordination)/bots" -TimeoutSec 5); $true } catch { $false } }
+if ($fm.Def.planner) {
+    Add-Step 'planner-venv' 'Planner venv (recent Python from uv, FastAPI)' {
+        if (Test-Path $PlannerPython) { Done $PlannerPython } else { NotDone 'not made yet' }
+    } {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here 'planner-venv.ps1')
+    }
+    Add-Step 'planner' "Planner running ($($fm.Def.coordination))" {
+        if (Test-PlannerUp) { Done "answers at $($fm.Def.coordination)" } else { NotDone 'not running' }
+    } {
+        $port = ([uri]$fm.Def.coordination).Port
+        New-Item -ItemType Directory -Force $fm.LogDir | Out-Null
+        $log = Join-Path $fm.LogDir "planner-$($fm.Name).log"
+        $plannerArgs = @('-m', 'wizard_eyes.planner', 'serve', '--farm', "`"$($fm.Dir)`"", '--port', $port) + @($fm.Def.planner.args)
+        # hidden, outliving this script; PYTHONPATH = the engine (inherited by the child)
+        $env:PYTHONPATH = Join-Path $fm.Engine 'python'
+        Start-Process cmd -ArgumentList '/c', "`"`"$PlannerPython`" $($plannerArgs -join ' ') >> `"$log`" 2>&1`"" -WindowStyle Hidden -WorkingDirectory $fm.Engine
+        $end = (Get-Date).AddSeconds(60)
+        while (-not (Test-PlannerUp) -and (Get-Date) -lt $end) { Start-Sleep 2 }
+        Write-Info "log: $log"
+    }
+}
+
 Add-Step 'start' 'Bots working' {
     $off = @($fm.Roles.Keys | Where-Object { -not (Test-BotWorking $_) })
     if ($off) { NotDone "not working: $($off -join ', ')" } else { Done "all $($fm.Roles.Count) working" }
 } {
-    & (Join-Path $Here 'start-farm.ps1') -Farm $fm.Dir
-    Write-Info 'Started; logging in takes a few minutes. Watch them on the page.'
+    if ($fm.Def.planner) {
+        # each bot that isn't working, through bot-control (starts its VM, VPN, deploys its code pin)
+        foreach ($r in @($fm.Roles.Keys | Where-Object { -not (Test-BotWorking $_) })) {
+            Write-Info "starting the $r"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here 'bot-control.ps1') -Role $r -Action start -Farm $fm.Dir
+        }
+    } else {
+        & (Join-Path $Here 'start-farm.ps1') -Farm $fm.Dir
+        Write-Info 'Started; logging in takes a few minutes. Watch them on the page.'
+    }
     $script:StartedBots = $true
 }
 
 # --- run ---------------------------------------------------------------------
+if ($Tick) { Set-Ticked $Tick; "ticked $Tick"; exit 0 }
+if ($Only) { $Steps = @($Steps | Where-Object { $n = $_.Name; $Only | Where-Object { $n -like $_ } }) }
+if ($Json) {
+    if (-not $Look) { throw '-Json goes with -Look' }
+    $tickedNow = (Get-SetupState).ticked
+    foreach ($s in $Steps) {
+        $isSkipped = [bool]($Skip | Where-Object { $s.Name -like $_ })
+        $r = if ($isSkipped) { NotDone 'skipped' } else { try { @(& $s.Check $s.Arg 6>$null)[-1] } catch { NotDone "check failed: $($_.Exception.Message)" } }
+        $o = [ordered]@{ name = $s.Name; title = $s.Title; ok = [bool]$r.Ok; detail = "$($r.Detail)"; skipped = $isSkipped }
+        if ($s.Name -like 'checklist:*') {
+            $o.items = @(for ($i = 0; $i -lt $s.Arg.Items.Count; $i++) {
+                $key = "$($s.Arg.Role.Name):$i"
+                [ordered]@{ key = $key; text = $s.Arg.Items[$i]; ticked = [bool]$tickedNow.PSObject.Properties[$key] } })
+            $o.vm = $s.Arg.Role.Vm
+        }
+        [Console]::Out.WriteLine('STEP ' + ($o | ConvertTo-Json -Compress -Depth 5))
+    }
+    exit 0
+}
 Write-Host "$($fm.Name) farm setup$(if ($Look) { ' (look only)' })" -ForegroundColor Cyan
 Write-Info "farm $($fm.Dir)"
 Write-Info "engine $($fm.Engine)"
+if ($Roles) { Write-Info "roles $($fm.Roles.Keys -join ', ') (-Roles)" }
 if (-not $Look) { Remove-ItemProperty -Path $RunOnceKey -Name $RunOnceName -ErrorAction SilentlyContinue }
 
 $todo = 0; $skipped = 0

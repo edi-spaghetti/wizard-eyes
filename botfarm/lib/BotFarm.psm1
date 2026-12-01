@@ -90,9 +90,21 @@ function Get-Farm([string]$Farm) {
             Args = @($r.args)
             Log = "$($p.Name).log"
             Account = Get-Account $f $p.Name -Quiet
+            # a role plays a game account only if its args name one ({account:ROLE})
+            NeedsAccount = "$($r.args)" -match '\{account:'
         }
     }
     $f
+}
+
+# Only these roles of a farm (setup.ps1 / secrets.ps1 -Roles; the setup wizard): e.g. one test role.
+function Select-FarmRoles($Farm, [string[]]$Roles) {
+    $Roles = @($Roles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (-not $Roles) { return $Farm }
+    $bad = @($Roles | Where-Object { -not $Farm.Roles.Contains($_) })
+    if ($bad) { throw "no role $($bad -join ', ') in $($Farm.Name) (has: $($Farm.Roles.Keys -join ', '))" }
+    foreach ($k in @($Farm.Roles.Keys)) { if ($k -notin $Roles) { $Farm.Roles.Remove($k) } }
+    $Farm
 }
 
 function Get-Account($Farm, [string]$Role, [switch]$Quiet) {
@@ -908,74 +920,90 @@ function Test-WireGuardConfig([string]$Text) {
     $bad
 }
 
+# Where each kind of secret is made (the setup wizard's "Open" buttons; the howto text says the same)
+$SecretLinks = @{
+    vpn      = 'https://account.protonvpn.com/downloads'
+    telegram = 'https://t.me/BotFather'
+    jagex    = 'https://account.jagex.com/'
+    gmail    = 'https://myaccount.google.com/apppasswords'
+}
+
 # Every secret the farm needs (and the optional ones), checked. -Online also asks Telegram whether its
-# token works. Returns objects: target, for, state (ok / missing / bad / optional), note, howto.
+# token works. Returns objects: target, for, state (ok / missing / bad / optional), note, howto,
+# kind (vm-password / telegram / vpn / account / jagex / bank-pin / gmail / assets), vm, role, link.
 function Get-FarmSecrets($Farm, [switch]$Online) {
     $out = New-Object System.Collections.Generic.List[object]
-    function Add($Target, $For, $State, $Note, $HowTo) {
-        $out.Add([pscustomobject]@{ target = $Target; for = $For; state = $State; note = $Note; howto = $HowTo })
+    function Add($Target, $For, $State, $Note, $HowTo, $Kind, $Vm = $null, $Role = $null) {
+        $out.Add([pscustomobject]@{ target = $Target; for = $For; state = $State; note = $Note; howto = $HowTo
+                kind = $Kind; vm = $Vm; role = $Role; link = $SecretLinks[$Kind] })
     }
     # the VMs' Windows password (made by new-bot-vm when missing)
-    if (Get-StoredSecret $VmCredential) { Add $VmCredential 'VM Windows logins' 'ok' '' '' }
-    else { Add $VmCredential 'VM Windows logins' 'missing' 'made by new-bot-vm.ps1 at the first build' '' }
+    if (Get-StoredSecret $VmCredential) { Add $VmCredential 'VM Windows logins' 'ok' '' '' 'vm-password' }
+    else { Add $VmCredential 'VM Windows logins' 'missing' 'made by new-bot-vm.ps1 at the first build' '' 'vm-password' }
 
     # Telegram
     if ($Farm.Def.alerts -and $Farm.Def.alerts.telegram) {
         $t = if ($Farm.Def.alerts.credential) { $Farm.Def.alerts.credential } else { 'wizard-eyes/telegram' }
         $how = "@BotFather in Telegram, /newbot; then: cmdkey /generic:$t /user:bot /pass (paste the token)"
         $tok = Get-StoredSecret $t
-        if (-not $tok) { Add $t 'alerts (Telegram)' 'missing' '' $how }
-        elseif ($tok.Trim() -notmatch '^\d+:[\w-]{30,}$') { Add $t 'alerts (Telegram)' 'bad' 'not shaped like a bot token' $how }
+        if (-not $tok) { Add $t 'alerts (Telegram)' 'missing' '' $how 'telegram' }
+        elseif ($tok.Trim() -notmatch '^\d+:[\w-]{30,}$') { Add $t 'alerts (Telegram)' 'bad' 'not shaped like a bot token' $how 'telegram' }
         elseif ($Online) {
             $ok = try { (Invoke-RestMethod "https://api.telegram.org/bot$($tok.Trim())/getMe" -TimeoutSec 15).ok } catch { $false }
-            if ($ok) { Add $t 'alerts (Telegram)' 'ok' 'Telegram knows the bot' '' } else { Add $t 'alerts (Telegram)' 'bad' 'Telegram refused the token' $how }
-        } else { Add $t 'alerts (Telegram)' 'ok' '' '' }
+            if ($ok) { Add $t 'alerts (Telegram)' 'ok' 'Telegram knows the bot' '' 'telegram' } else { Add $t 'alerts (Telegram)' 'bad' 'Telegram refused the token' $how 'telegram' }
+        } else { Add $t 'alerts (Telegram)' 'ok' '' '' 'telegram' }
         $tok = $null
     }
 
+    $seenVpn = @{}
     foreach ($r in $Farm.Roles.Values) {
-        # the role's VPN
-        if ($r.Vpn -and $r.Vpn.provider -eq 'proton') {
+        # the role's VPN (one config per VM, shared by the roles on it)
+        if ($r.Vpn -and $r.Vpn.provider -eq 'proton' -and -not $seenVpn[$r.Vm]) {
+            $seenVpn[$r.Vm] = $true
             $t = Get-VpnConfigTarget $r.Vm
             $how = "account.protonvpn.com > Downloads > WireGuard configuration; then: botfarm\vpn-config.ps1 -Vm $($r.Vm) -Path <file.conf>"
             $c = Get-StoredSecret $t
-            if (-not $c) { Add $t "VPN of $($r.Vm) ($($r.Name))" 'missing' '' $how }
+            if (-not $c) { Add $t "VPN of $($r.Vm) ($($r.Name))" 'missing' '' $how 'vpn' $r.Vm $r.Name }
             else {
                 $bad = Test-WireGuardConfig $c
                 $ep = if ($c -match '(?m)^\s*Endpoint\s*=\s*(\S+)') { $Matches[1] } else { '?' }
-                if ($bad) { Add $t "VPN of $($r.Vm) ($($r.Name))" 'bad' ($bad -join ', ') $how }
-                else { Add $t "VPN of $($r.Vm) ($($r.Name))" 'ok' "server $ep" '' }
+                if ($bad) { Add $t "VPN of $($r.Vm) ($($r.Name))" 'bad' ($bad -join ', ') $how 'vpn' $r.Vm $r.Name }
+                else { Add $t "VPN of $($r.Vm) ($($r.Name))" 'ok' "server $ep" '' 'vpn' $r.Vm $r.Name }
             }
             $c = $null
         }
-        # the role's game account
+        # the role's game account (only roles that play one)
+        if (-not $r.NeedsAccount) { continue }
         $acct = Get-Account $Farm $r.Name -Quiet
         if (-not $acct) {
-            Add "accounts.$($r.Name)" "game account of the $($r.Name)" 'missing' "no account name in $($Farm.LocalPath)" "add `"accounts`": {`"$($r.Name)`": `"<account>`"} to farm.local.json"
+            Add "accounts.$($r.Name)" "game account of the $($r.Name)" 'missing' "no account name in $($Farm.LocalPath)" "add `"accounts`": {`"$($r.Name)`": `"<account>`"} to farm.local.json" 'account' $r.Vm $r.Name
             continue
         }
         $t = Get-JagexCredentialTarget $acct
         $how = "cmdkey /generic:$t /user:<the account's email> /pass"
-        if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'missing' '' $how }
-        elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "Jagex login of $acct ($($r.Name))" 'bad' 'the user name is not an email address' $how }
-        else { Add $t "Jagex login of $acct ($($r.Name))" 'ok' '' '' }
+        if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'missing' '' $how 'jagex' $r.Vm $r.Name }
+        elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "Jagex login of $acct ($($r.Name))" 'bad' 'the user name is not an email address' $how 'jagex' $r.Vm $r.Name }
+        else { Add $t "Jagex login of $acct ($($r.Name))" 'ok' '' '' 'jagex' $r.Vm $r.Name }
         # its bank PIN lives in the VM's own Credential Manager (bank_pin.py), not here
         if ($Farm.Local.bank_pin -and $Farm.Local.bank_pin.($r.Name) -eq $false) { }
-        else { Add "wizard-eyes/bank-pin/$acct (in $($r.Vm))" "bank PIN of $acct" 'optional' 'kept in the VM, checked at the bot start' "in the VM: cmdkey /generic:wizard-eyes/bank-pin/$acct /user:$acct /pass" }
+        else { Add "wizard-eyes/bank-pin/$acct (in $($r.Vm))" "bank PIN of $acct" 'optional' 'kept in the VM, checked at the bot start' "in the VM: cmdkey /generic:wizard-eyes/bank-pin/$acct /user:$acct /pass" 'bank-pin' $r.Vm $r.Name }
     }
 
-    # email codes at the Jagex login (optional: without it a code pauses the setup and Telegram says so)
-    $how = "Google: 2-Step Verification on, then myaccount.google.com/apppasswords; cmdkey /generic:$GmailCredential /user:<gmail address> /pass (the 16-letter app password)"
-    $g = Get-StoredSecret $GmailCredential
-    if (-not $g) { Add $GmailCredential 'email codes at the Jagex login' 'optional' 'not stored' $how }
-    elseif ($g -replace '\s' -notmatch '^[a-z]{16}$') { Add $GmailCredential 'email codes at the Jagex login' 'bad' 'not an app password (16 letters): Google refuses normal passwords for IMAP' $how }
-    else { Add $GmailCredential 'email codes at the Jagex login' 'ok' '' '' }
-    $g = $null
+    # email codes at the Jagex login (optional: without it a code pauses the setup and Telegram says so);
+    # only for farms whose roles play accounts
+    if (@($Farm.Roles.Values | Where-Object NeedsAccount).Count) {
+        $how = "Google: 2-Step Verification on, then myaccount.google.com/apppasswords; cmdkey /generic:$GmailCredential /user:<gmail address> /pass (the 16-letter app password)"
+        $g = Get-StoredSecret $GmailCredential
+        if (-not $g) { Add $GmailCredential 'email codes at the Jagex login' 'optional' 'not stored' $how 'gmail' }
+        elseif ($g -replace '\s' -notmatch '^[a-z]{16}$') { Add $GmailCredential 'email codes at the Jagex login' 'bad' 'not an app password (16 letters): Google refuses normal passwords for IMAP' $how 'gmail' }
+        else { Add $GmailCredential 'email codes at the Jagex login' 'ok' '' '' 'gmail' }
+        $g = $null
+    }
 
     # read-only asset storage config (a file, not a secret in Credential Manager)
     $cfg = Join-Path $Farm.Engine 'config\assets.local.json'
-    if (Test-Path $cfg) { Add 'config\assets.local.json' 'assets (R2, read-only into the VMs)' 'ok' '' '' }
-    else { Add 'config\assets.local.json' 'assets (R2, read-only into the VMs)' 'missing' '' 'engine setup.ps1' }
+    if (Test-Path $cfg) { Add 'config\assets.local.json' 'assets (R2, read-only into the VMs)' 'ok' '' '' 'assets' }
+    else { Add 'config\assets.local.json' 'assets (R2, read-only into the VMs)' 'missing' '' 'engine setup.ps1' 'assets' }
     $out
 }
 

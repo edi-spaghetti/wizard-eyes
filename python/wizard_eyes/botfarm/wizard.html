@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Farm setup</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2330; --dim:#5d6878; --line:#e2e6ec;
+          --ok:#1f8a4c; --todo:#b86e00; --bad:#c23b3b; --act:#2f5fd0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1d2128; --ink:#e6e9ee; --dim:#9aa4b2; --line:#2c323b;
+            --ok:#4cc27e; --todo:#e3a43c; --bad:#ec6b6b; --act:#7fa2ff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px 6px; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:20px; margin:0; }
+  header .sub { color:var(--dim); font-size:13px; }
+  main { display:grid; grid-template-columns: minmax(340px, 1fr) minmax(340px, 1fr); gap:16px; padding:12px 24px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  section h2 { font-size:15px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .item { border-top:1px solid var(--line); padding:10px 0; }
+  .item:first-of-type { border-top:0; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .name { font-weight:600; }
+  .detail { color:var(--dim); font-size:13px; overflow-wrap:anywhere; }
+  .chip { font-size:12px; font-weight:600; padding:1px 8px; border-radius:20px; border:1px solid currentColor; white-space:nowrap; }
+  .ok { color:var(--ok); } .todo { color:var(--todo); } .bad { color:var(--bad); } .opt { color:var(--dim); }
+  .form { margin-top:8px; display:grid; gap:6px; }
+  .how { font-size:13px; color:var(--dim); margin:4px 0 0; padding-left:18px; }
+  input[type=text], input[type=password], input[type=email] { font:inherit; padding:6px 8px; border:1px solid var(--line);
+         border-radius:6px; background:var(--bg); color:var(--ink); width:100%; }
+  button, a.btn { font:inherit; font-size:13px; padding:5px 12px; border-radius:6px; border:1px solid var(--act);
+         background:transparent; color:var(--act); cursor:pointer; text-decoration:none; white-space:nowrap; }
+  button.main { background:var(--act); color:var(--card); }
+  button:disabled { opacity:.45; cursor:default; }
+  .msg { font-size:13px; min-height:1em; }
+  pre#log { margin:0; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px;
+            height:420px; overflow:auto; font:12px/1.4 Consolas, monospace; white-space:pre-wrap; }
+  .wide { grid-column: 1 / -1; }
+  label.skip { font-size:12px; color:var(--dim); display:flex; gap:4px; align-items:center; }
+  .conf { margin-top:6px; padding:6px 8px; border:1px dashed var(--act); border-radius:6px; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Farm setup</h1>
+  <span class="sub" id="sub"></span>
+</header>
+<main>
+  <section>
+    <h2>1. Credentials <button id="recheck">Check again</button></h2>
+    <div class="detail">Typed in here, kept in this PC's Credential Manager. Never shown again.</div>
+    <div id="secrets"></div>
+  </section>
+  <section>
+    <h2>2. Steps <button class="main" id="runall">Run everything</button></h2>
+    <div class="detail">Each step checks itself first; "Run everything" stops at the first one that still needs a person.</div>
+    <div id="steps"></div>
+  </section>
+  <section class="wide">
+    <h2><span>Output <span class="detail" id="jobtitle"></span></span> <button id="stop" disabled>Stop</button></h2>
+    <pre id="log">Nothing run yet.</pre>
+  </section>
+</main>
+<script>
+const KEY = new URLSearchParams(location.search).get('k');
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let state = null, jobSeen = 0, jobId = null, skips = new Set(['hypervisor']);
+
+async function api(path, body) {
+  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
+    headers: {'X-Wizard-Key': KEY, 'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+const chip = (s) => {
+  const cls = {ok:'ok', missing:'todo', bad:'bad', optional:'opt'}[s] || 'todo';
+  return `<span class="chip ${cls}">${esc(s)}</span>`;
+};
+
+function secretForm(s) {
+  const t = esc(s.target);
+  const open = s.link ? `<a class="btn" href="${esc(s.link)}" target="_blank" rel="noopener">Open ${esc(new URL(s.link).hostname)}</a>` : '';
+  if (s.kind === 'vpn') {
+    const name = s.machine || s.vm;
+    const files = (state.conf_files || []).map(c => `<div class="conf row">
+        <span>${esc(c.name)} &middot; server ${esc(c.server)}${c.problems.length ? ' &middot; <span class="bad">' + esc(c.problems.join(', ')) + '</span>' : ''}</span>
+        <button data-conf="${esc(c.name)}" data-target="${t}" ${c.problems.length ? 'disabled' : ''}>Use for ${esc(s.vm)}</button></div>`).join('');
+    return `<ol class="how">
+        <li>${open} &rarr; <b>Downloads</b> &rarr; <b>WireGuard configuration</b></li>
+        <li>Platform <b>Windows</b>, device name <b>${esc(name)}</b>, a UK server, then <b>Create</b> and <b>Download</b></li>
+        <li>It shows up below by itself (Downloads folder): click "Use for ${esc(s.vm)}". The file is deleted once stored.</li></ol>
+      ${files || '<div class="detail">No .conf file in Downloads yet (checked every few seconds).</div>'}
+      <div class="row" style="margin-top:6px"><span class="detail">or pick the file:</span>
+        <input type="file" accept=".conf" data-file="${t}"></div>`;
+  }
+  if (s.kind === 'telegram') return `<div class="form">
+      <div class="row">${open}<span class="detail">/newbot, pick a name; paste the token it gives.</span></div>
+      <input type="password" placeholder="bot token" data-secret="${t}" autocomplete="off">
+      <div><button data-save="${t}">Save</button></div></div>`;
+  if (s.kind === 'jagex') return `<div class="form">
+      <input type="email" placeholder="account email" data-user="${t}" autocomplete="off">
+      <input type="password" placeholder="password" data-secret="${t}" autocomplete="new-password">
+      <div class="row"><button data-save="${t}">Save</button>${open}</div></div>`;
+  if (s.kind === 'gmail') return `<div class="form">
+      <div class="row">${open}<span class="detail">2-Step Verification on, then make an app password.</span></div>
+      <input type="email" placeholder="email address" data-user="${t}" autocomplete="off">
+      <input type="password" placeholder="16-letter app password" data-secret="${t}" autocomplete="off">
+      <div><button data-save="${t}">Save</button></div></div>`;
+  if (s.kind === 'account') return `<div class="form">
+      <input type="text" placeholder="game account display name" data-account="${esc(s.role)}" autocomplete="off">
+      <div><button data-saveacct="${esc(s.role)}">Save</button></div></div>`;
+  return s.howto ? `<div class="detail">${esc(s.howto)}</div>` : '';
+}
+
+function renderSecrets() {
+  const box = $('secrets');
+  // keep what's being typed
+  const typing = box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+  if (typing) return;
+  box.innerHTML = state.secrets.map(s => `<div class="item">
+      <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
+      <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}</div>
+      ${['missing','bad'].includes(s.state) ? secretForm(s) : ''}
+      <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
+    || '<div class="detail">Checking&hellip;</div>';
+}
+
+function renderSteps() {
+  const busy = state.job && state.job.running;
+  $('steps').innerHTML = state.steps.map(s => {
+    const items = (s.items || []).map(i => `<div class="row"><label><input type="checkbox" data-tick="${esc(i.key)}" ${i.ticked ? 'checked disabled' : ''}> ${esc(i.text)}</label></div>`).join('');
+    return `<div class="item">
+      <div class="row">${s.ok ? '<span class="chip ok">done</span>' : (s.skipped ? '<span class="chip opt">skipped</span>' : '<span class="chip todo">to do</span>')}
+        <span class="name">${esc(s.name)}</span>
+        ${!s.ok ? `<button data-run="${esc(s.name)}" ${busy ? 'disabled' : ''}>Run</button>
+          <label class="skip"><input type="checkbox" data-skip="${esc(s.name)}" ${skips.has(s.name) ? 'checked' : ''}>skip this time</label>` : ''}
+        ${s.vm ? `<button data-vm="${esc(s.vm)}">Show ${esc(s.vm)}</button>` : ''}</div>
+      <div class="detail">${esc(s.title)}</div>
+      <div class="detail">${esc(s.detail)}</div>${items}</div>`;
+  }).join('') || '<div class="detail">Checking&hellip;</div>';
+  $('runall').disabled = busy;
+}
+
+function render() {
+  $('title').textContent = `${state.farm} setup`;
+  $('sub').textContent = `roles: ${state.roles.join(', ')} · ${state.checking ? 'checking…' : (state.checked ? 'checked ' + new Date(state.checked * 1000).toLocaleTimeString() : '')}`;
+  renderSecrets(); renderSteps();
+}
+
+async function load() { state = await api('/api/state'); render(); }
+
+function say(target, text, cls) {
+  const el = document.querySelector(`[data-msg="${CSS.escape(target)}"]`);
+  if (el) { el.className = 'msg ' + (cls || ''); el.textContent = text; }
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  try {
+    if (b.dataset.save) {
+      const t = b.dataset.save;
+      const u = document.querySelector(`[data-user="${CSS.escape(t)}"]`);
+      const p = document.querySelector(`[data-secret="${CSS.escape(t)}"]`);
+      const r = await api('/api/secret', {target: t, user: u ? u.value : '', secret: p.value});
+      p.value = ''; say(t, r.note, 'ok'); await load();
+    } else if (b.dataset.conf) {
+      const r = await api('/api/conf', {target: b.dataset.target, name: b.dataset.conf});
+      say(b.dataset.target, r.note, 'ok'); await load();
+    } else if (b.dataset.saveacct) {
+      const i = document.querySelector(`[data-account="${CSS.escape(b.dataset.saveacct)}"]`);
+      await api('/api/account', {role: b.dataset.saveacct, name: i.value}); await load();
+    } else if (b.dataset.run) {
+      await startJob(b.dataset.run);
+    } else if (b.dataset.vm) {
+      await api('/api/show-vm', {vm: b.dataset.vm});
+    } else if (b.id === 'runall') {
+      await startJob(null);
+    } else if (b.id === 'recheck') {
+      b.disabled = true; state = await api('/api/refresh', {}); render(); b.disabled = false;
+    } else if (b.id === 'stop') {
+      await api('/api/stop', {});
+    }
+  } catch (err) {
+    const t = b.dataset.save || b.dataset.target;
+    if (t) say(t, err.message, 'bad'); else alert(err.message);
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.dataset.skip) { el.checked ? skips.add(el.dataset.skip) : skips.delete(el.dataset.skip); }
+  if (el.dataset.tick && el.checked) { await api('/api/tick', {key: el.dataset.tick}); await load(); }
+  if (el.dataset.file && el.files.length) {
+    const t = el.dataset.file;
+    try { const r = await api('/api/secret', {target: t, user: 'wizard-eyes', secret: await el.files[0].text()});
+          say(t, r.note + ' (delete the file from where you saved it)', 'ok'); await load(); }
+    catch (err) { say(t, err.message, 'bad'); }
+  }
+});
+
+async function startJob(step) {
+  const j = await api('/api/run', {step, skip: [...skips]});
+  jobId = j.id; jobSeen = 0; $('log').textContent = ''; await load();
+}
+
+async function pollJob() {
+  try {
+    const j = await api('/api/job?since=' + jobSeen);
+    if (j) {
+      if (j.id !== jobId) { jobId = j.id; jobSeen = 0; $('log').textContent = ''; return; }
+      const log = $('log');
+      const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+      if (j.lines.length) { log.textContent += j.lines.join('\n') + '\n'; jobSeen = j.count; }
+      if (atEnd) log.scrollTop = log.scrollHeight;
+      $('jobtitle').textContent = `${j.title} · ${j.running ? 'running' : 'finished, exit ' + j.exit}`;
+      $('stop').disabled = !j.running;
+      if (!j.running && state && state.job && state.job.running) await load();
+    }
+  } catch (err) { $('jobtitle').textContent = 'wizard not answering: ' + err.message; }
+}
+
+load();
+setInterval(pollJob, 1500);
+setInterval(load, 6000);
+</script>
+</body>
+</html>

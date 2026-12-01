@@ -1,0 +1,455 @@
+"""The setup wizard: a page on this PC (localhost only) that walks a person
+through setting a farm up, from the credentials to the bots working.
+
+    python -m wizard_eyes.botfarm.wizard --farm <farm folder> [--roles check]
+
+(``botfarm\\wizard.ps1`` starts it and opens the page.) It is a front for the
+PowerShell side, which stays the one place the work is done:
+
+- what is done and what isn't: ``setup.ps1 -Look -Json`` and
+  ``secrets.ps1 -Json`` (each step's own check, nothing kept here)
+- credentials typed into the page go straight into Windows Credential Manager
+  (:mod:`wizard_eyes.wincred`), checked first; they are never shown again,
+  logged or written anywhere else. Each kind has an "Open" button for the
+  site where it is made (Proton's WireGuard configs, BotFather, ...)
+- a WireGuard config downloaded from Proton is picked up from the Downloads
+  folder by itself: one click stores it for its VM and deletes the file
+- each step (or all of them) runs as ``setup.ps1 -Only <step> -Yes``, its
+  output shown live; checklist items (things only a person can do in a VM)
+  are ticked off here
+
+Only 127.0.0.1 is listened on, every call needs the random key in the page's
+address, and the Host header must be this PC's, so no other web page (or
+other machine) can use it.
+"""
+import argparse
+import json
+import os
+import re
+import secrets as _secrets
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
+
+from .. import wincred
+
+DEFAULT_PORT = 18770
+ENGINE = Path(__file__).resolve().parents[3]
+BOTFARM = ENGINE / 'botfarm'
+HOST_DATA = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'wizard-eyes'
+CONF_MAX_AGE = 6 * 3600      # Downloads\*.conf newer than this are offered
+
+
+# --------------------------------------------------------------------------
+# checks on what's typed in (the PowerShell side checks the same)
+# --------------------------------------------------------------------------
+
+def wireguard_problems(text: str) -> List[str]:
+    """Problems in a WireGuard config (empty: fine); as vpn-config.ps1."""
+    bad = []
+    if not re.search(r'(?m)^\s*\[Interface\]', text):
+        bad.append('no [Interface]')
+    if not re.search(r'(?m)^\s*PrivateKey\s*=\s*\S{40,}', text):
+        bad.append('no PrivateKey')
+    if not re.search(r'(?m)^\s*Address\s*=\s*\d+\.\d+\.\d+\.\d+', text):
+        bad.append('no IPv4 Address')
+    if len(re.findall(r'(?m)^\s*\[Peer\]', text)) != 1:
+        bad.append('not exactly one [Peer]')
+    if not re.search(r'(?m)^\s*Endpoint\s*=\s*\d+\.\d+\.\d+\.\d+:\d+\s*$',
+                     text):
+        bad.append('no Endpoint = IPv4:port')
+    return bad
+
+
+def wireguard_endpoint(text: str) -> str:
+    m = re.search(r'(?m)^\s*Endpoint\s*=\s*(\S+)', text)
+    return m.group(1) if m else '?'
+
+
+def check_secret(kind: str, user: str, secret: str) -> Optional[str]:
+    """Why a typed-in secret can't be right, or None."""
+    if not secret.strip():
+        return 'empty'
+    if kind == 'telegram' and not re.fullmatch(r'\d+:[\w-]{30,}',
+                                               secret.strip()):
+        return 'not shaped like a bot token (digits:letters)'
+    if kind == 'jagex' and '@' not in user:
+        return 'the user must be the account\'s email address'
+    if kind == 'gmail':
+        if '@' not in user:
+            return 'the user must be the email address'
+        if not re.fullmatch(r'[a-z]{16}', re.sub(r'\s', '', secret)):
+            return 'an app password is 16 letters (Google refuses the normal password)'
+    if kind == 'vpn':
+        bad = wireguard_problems(secret)
+        if bad:
+            return 'not a usable WireGuard config: ' + ', '.join(bad)
+    return None
+
+
+# --------------------------------------------------------------------------
+# the PowerShell side
+# --------------------------------------------------------------------------
+
+def powershell(script: str, *args: str, timeout: float = 600) -> subprocess.CompletedProcess:
+    cmd = ['powershell.exe', '-NoProfile', '-NonInteractive',
+           '-ExecutionPolicy', 'Bypass', '-File', str(BOTFARM / script),
+           *args]
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          timeout=timeout, cwd=str(ENGINE),
+                          creationflags=getattr(subprocess,
+                                                'CREATE_NO_WINDOW', 0))
+
+
+class Job:
+    """One setup.ps1 run, its output kept line by line."""
+
+    def __init__(self, title: str, args: List[str]):
+        self.id = _secrets.token_hex(4)
+        self.title = title
+        self.args = args
+        self.lines: List[str] = []
+        self.exit: Optional[int] = None
+        self.started = time.time()
+        self.ended: Optional[float] = None
+        self.proc: Optional[subprocess.Popen] = None
+
+    def start(self):
+        cmd = ['powershell.exe', '-NoProfile', '-NonInteractive',
+               '-ExecutionPolicy', 'Bypass', '-File',
+               str(BOTFARM / 'setup.ps1'), *self.args]
+        self.proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, cwd=str(ENGINE),
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self.proc.stdout:
+            self.lines.append(raw.decode('utf-8', 'replace').rstrip())
+        self.exit = self.proc.wait()
+        self.ended = time.time()
+
+    @property
+    def running(self) -> bool:
+        return self.exit is None
+
+    def stop(self):
+        if self.proc and self.running:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.proc.pid)],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+
+    def view(self, since: int = 0) -> Dict:
+        return {'id': self.id, 'title': self.title, 'running': self.running,
+                'exit': self.exit, 'started': self.started,
+                'ended': self.ended, 'lines': self.lines[since:],
+                'count': len(self.lines)}
+
+
+class Wizard:
+
+    def __init__(self, farm: str, roles: List[str]):
+        self.farm = str(Path(farm).resolve())
+        self.roles = roles
+        self.job: Optional[Job] = None
+        self.lock = threading.Lock()
+        self._steps: List[Dict] = []
+        self._secrets: List[Dict] = []
+        self.checked = 0.0
+        self.checking = False
+        with open(os.path.join(self.farm, 'farm.json'), encoding='utf-8-sig') as f:
+            self.definition = json.load(f)
+
+    # ----------------------------------------------------------- the farm
+    def farm_args(self) -> List[str]:
+        a = ['-Farm', self.farm]
+        if self.roles:
+            a += ['-Roles', ','.join(self.roles)]
+        return a
+
+    def machine_names(self) -> Dict[str, str]:
+        try:
+            with open(HOST_DATA / 'machine-names.json', encoding='utf-8-sig') as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    # ------------------------------------------------------------ checks
+    def refresh(self):
+        """Ask the PowerShell side what's done (a few seconds)."""
+        with self.lock:
+            if self.checking:
+                return
+            self.checking = True
+        try:
+            out = powershell('setup.ps1', *self.farm_args(), '-Look',
+                             '-Json').stdout.decode('utf-8', 'replace')
+            steps = [json.loads(line[5:]) for line in out.splitlines()
+                     if line.startswith('STEP {')]
+            if not steps:
+                steps = [{'name': 'setup', 'title': 'setup.ps1', 'ok': False,
+                          'detail': out.strip()[-800:]}]
+            out = powershell('secrets.ps1', *self.farm_args(),
+                             '-Json').stdout.decode('utf-8', 'replace')
+            start = out.find('[')
+            found = json.loads(out[start:]) if start >= 0 else []
+            names = self.machine_names()
+            for s in found:
+                if s.get('vm'):
+                    s['machine'] = names.get(s['vm'], '')
+            self._steps, self._secrets = steps, found
+            self.checked = time.time()
+        finally:
+            self.checking = False
+
+    def state(self) -> Dict:
+        return {'farm': self.definition.get('name'), 'folder': self.farm,
+                'roles': self.roles or list(self.definition.get('roles', {})),
+                'steps': self._steps, 'secrets': self._secrets,
+                'checked': self.checked, 'checking': self.checking,
+                'job': self.job.view(len(self.job.lines)) if self.job else None,
+                'conf_files': self.conf_files()}
+
+    # ----------------------------------------------------------- secrets
+    def known_secret(self, target: str) -> Optional[Dict]:
+        return next((s for s in self._secrets if s['target'] == target), None)
+
+    def store_secret(self, target: str, user: str, secret: str) -> str:
+        s = self.known_secret(target)
+        if not s or s['kind'] not in ('telegram', 'jagex', 'gmail', 'vpn'):
+            raise ValueError(f'not a secret this wizard stores: {target}')
+        why = check_secret(s['kind'], user, secret)
+        if why:
+            raise ValueError(why)
+        if s['kind'] == 'vpn':
+            wincred.write(target, secret.strip())
+            note = f'stored (server {wireguard_endpoint(secret)})'
+        elif s['kind'] == 'telegram':
+            wincred.write(target, secret.strip(), user='bot')
+            note = 'stored'
+        else:
+            value = re.sub(r'\s', '', secret) if s['kind'] == 'gmail' else secret
+            wincred.write(target, value, user=user.strip())
+            note = 'stored'
+        if not wincred.read(target):
+            raise ValueError('stored, but it could not be read back')
+        return note
+
+    def set_account(self, role: str, name: str) -> str:
+        if role not in self.definition.get('roles', {}):
+            raise ValueError(f'no role {role}')
+        name = name.strip()
+        if not re.fullmatch(r'[\w -]{1,12}', name):
+            raise ValueError('a display name is 1-12 letters, digits, spaces, - or _')
+        path = os.path.join(self.farm, 'farm.local.json')
+        local = {}
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8-sig') as f:
+                local = json.load(f)
+        local.setdefault('accounts', {})[role] = name
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(local, f, indent=2)
+        return 'saved'
+
+    # ----------------------------------------- WireGuard files from Proton
+    def downloads(self) -> Path:
+        return Path.home() / 'Downloads'
+
+    def conf_files(self) -> List[Dict]:
+        """WireGuard configs downloaded lately (names + server only)."""
+        out = []
+        try:
+            for p in self.downloads().glob('*.conf'):
+                st = p.stat()
+                if time.time() - st.st_mtime > CONF_MAX_AGE or st.st_size > 4096:
+                    continue
+                text = p.read_text(encoding='utf-8', errors='replace')
+                out.append({'name': p.name, 'modified': st.st_mtime,
+                            'server': wireguard_endpoint(text),
+                            'problems': wireguard_problems(text)})
+        except OSError:
+            pass
+        return sorted(out, key=lambda c: -c['modified'])
+
+    def store_conf_file(self, target: str, name: str) -> str:
+        p = self.downloads() / name
+        if p.name != name or p.suffix.lower() != '.conf' or not p.is_file():
+            raise ValueError(f'no file {name} in Downloads')
+        note = self.store_secret(target, 'wizard-eyes',
+                                 p.read_text(encoding='utf-8', errors='replace'))
+        p.unlink()
+        return f'{note}; {name} deleted from Downloads'
+
+    # -------------------------------------------------------------- jobs
+    def run(self, only: Optional[str], skip: List[str]) -> Dict:
+        with self.lock:
+            if self.job and self.job.running:
+                raise ValueError(f'busy with: {self.job.title}')
+            args = self.farm_args() + ['-Yes']
+            if only:
+                if not any(s['name'] == only for s in self._steps):
+                    raise ValueError(f'no step {only}')
+                args += ['-Only', only]
+            skip = [s for s in skip if re.fullmatch(r'[\w:.*-]+', s)]
+            if skip:
+                args += ['-Skip', ','.join(skip)]
+            self.job = Job(only or 'all steps', args)
+            self.job.start()
+        threading.Thread(target=self._refresh_after, args=(self.job,),
+                         daemon=True).start()
+        return self.job.view()
+
+    def _refresh_after(self, job: Job):
+        while job.running:
+            time.sleep(2)
+        self.refresh()
+
+    def tick(self, key: str) -> str:
+        if not re.fullmatch(r'[\w-]+:\d+', key):
+            raise ValueError('bad key')
+        r = powershell('setup.ps1', *self.farm_args(), '-Tick', key, timeout=60)
+        self.refresh()
+        return r.stdout.decode('utf-8', 'replace').strip()
+
+    def show_vm(self, vm: str) -> str:
+        if not re.fullmatch(r'[\w.-]+', vm):
+            raise ValueError('bad VM name')
+        cmd = ("Import-Module '{}' -Force; Show-VmWindow '{}'"
+               .format(BOTFARM / 'lib' / 'BotFarm.psm1', vm))
+        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
+                        '-Command', cmd], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=60)
+        return f'{vm} window opened'
+
+
+# --------------------------------------------------------------------------
+# the page
+# --------------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    wizard: Wizard = None
+    key: str = ''
+    port: int = DEFAULT_PORT
+
+    def log_message(self, fmt, *args):
+        pass        # bodies may hold secrets: nothing is logged
+
+    def _send(self, code: int, body, ctype='application/json'):
+        data = body if isinstance(body, bytes) else (
+            json.dumps(body).encode() if ctype == 'application/json'
+            else body.encode())
+        self.send_response(code)
+        self.send_header('Content-Type', ctype + '; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _allowed(self, url) -> bool:
+        if self.headers.get('Host', '') not in (f'127.0.0.1:{self.port}',
+                                                f'localhost:{self.port}'):
+            return False
+        given = self.headers.get('X-Wizard-Key') or parse_qs(url.query).get('k', [''])[0]
+        return _secrets.compare_digest(given, self.key)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if not self._allowed(url):
+            return self._send(403, {'error': 'forbidden'})
+        if url.path == '/':
+            return self._send(200, PAGE, 'text/html')
+        if url.path == '/api/state':
+            return self._send(200, self.wizard.state())
+        if url.path == '/api/job':
+            since = int(parse_qs(url.query).get('since', ['0'])[0])
+            job = self.wizard.job
+            return self._send(200, job.view(since) if job else None)
+        self._send(404, {'error': 'no such page'})
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        if not self._allowed(url):
+            return self._send(403, {'error': 'forbidden'})
+        try:
+            n = int(self.headers.get('Content-Length', '0'))
+            if n > 16384:
+                raise ValueError('too big')
+            body = json.loads(self.rfile.read(n) or b'{}')
+            w = self.wizard
+            if url.path == '/api/refresh':
+                w.refresh()
+                return self._send(200, w.state())
+            if url.path == '/api/secret':
+                note = w.store_secret(body['target'], body.get('user', ''),
+                                      body.get('secret', ''))
+                body = None
+                w.refresh()
+                return self._send(200, {'ok': True, 'note': note})
+            if url.path == '/api/conf':
+                note = w.store_conf_file(body['target'], body['name'])
+                w.refresh()
+                return self._send(200, {'ok': True, 'note': note})
+            if url.path == '/api/account':
+                note = w.set_account(body['role'], body['name'])
+                w.refresh()
+                return self._send(200, {'ok': True, 'note': note})
+            if url.path == '/api/run':
+                return self._send(200, w.run(body.get('step'),
+                                             body.get('skip', [])))
+            if url.path == '/api/stop':
+                if w.job:
+                    w.job.stop()
+                return self._send(200, {'ok': True})
+            if url.path == '/api/tick':
+                return self._send(200, {'ok': True, 'note': w.tick(body['key'])})
+            if url.path == '/api/show-vm':
+                return self._send(200, {'ok': True, 'note': w.show_vm(body['vm'])})
+            self._send(404, {'error': 'no such call'})
+        except (ValueError, KeyError, OSError) as e:
+            self._send(400, {'ok': False, 'error': str(e)})
+
+
+PAGE_PATH = Path(__file__).with_name('wizard.html')
+PAGE = ''
+
+
+def main(argv=None):
+    global PAGE
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('--farm', required=True, help='the farm folder')
+    p.add_argument('--roles', default='',
+                   help='only these roles (comma separated)')
+    p.add_argument('--port', type=int, default=DEFAULT_PORT)
+    p.add_argument('--no-browser', action='store_true')
+    args = p.parse_args(argv)
+
+    PAGE = PAGE_PATH.read_text(encoding='utf-8')
+    wizard = Wizard(args.farm, [r for r in args.roles.split(',') if r])
+    Handler.wizard = wizard
+    Handler.key = _secrets.token_urlsafe(18)
+    Handler.port = args.port
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    threading.Thread(target=wizard.refresh, daemon=True).start()
+    url = f'http://127.0.0.1:{args.port}/?k={Handler.key}'
+    print(f'Setup wizard for {wizard.definition.get("name")}: {url}', flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
