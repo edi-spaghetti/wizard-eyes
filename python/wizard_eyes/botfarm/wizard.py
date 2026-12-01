@@ -584,7 +584,13 @@ def main(argv=None):
     Handler.wizard = wizard
     Handler.key = _secrets.token_urlsafe(18)
     Handler.port = args.port
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    # (address reuse on Windows lets a second wizard bind the same port: a clear error instead)
+    server_class = type('Server', (ThreadingHTTPServer,), {'allow_reuse_address': False})
+    try:
+        server = server_class(('127.0.0.1', args.port), Handler)
+    except OSError as e:
+        print(f'Port {args.port} is in use (another setup wizard?): {e}', file=sys.stderr)
+        return 1
     threading.Thread(target=wizard.refresh, daemon=True).start()
     url = f'http://127.0.0.1:{args.port}/?k={Handler.key}'
     print(f'Setup wizard for {wizard.definition.get("name")}: {url}', flush=True)

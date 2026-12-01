@@ -115,7 +115,7 @@ $farm = Join-Path $dirs[$FarmRepo] $FarmFolder
 if (-not $Look -and -not (Test-Path (Join-Path $farm 'farm.json'))) { throw "No farm.json in $farm (check -FarmFolder)" }
 
 Write-Step '4. Farm setup'
-if ($Wizard -and -not $Look) {
+if ($Wizard -and -not $Look -and -not $NoSetup) {
     $w = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $engine 'botfarm\wizard.ps1'), '-Farm', $farm)
     if ($Roles) { $w += @('-Roles', ($Roles -join ',')) }
     Write-Info 'the setup wizard opens in the browser; keep this window open while you use it'
