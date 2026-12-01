@@ -344,14 +344,47 @@ foreach ($role in @($fm.Roles.Values | Where-Object { $_.Vpn })) {
     } $role
 }
 
-$vmChecklist = @(
-    'Jagex Launcher: log in with the account',
-    'Jagex Launcher: RuneLite as the Old School client, play once and accept the game terms (provisioning has imported the RuneLite profile; the engine sets layout, zoom and brightness at the bot''s first start in game)'
-)
+# each account role's Jagex Launcher signed in (M4): typed in from this PC (launcher_signin.py: screenshots + OCR,
+# VirtualBox mouse / keyboard), only behind the VM's VPN. The engine's own login then picks RuneLite, accepts the
+# game terms and sets layout / zoom / brightness at the bot's first start.
+foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
+    Add-Step "launcher:$($role.Name)" "Jagex Launcher in $($role.Vm) signed in as the $($role.Name)'s account" {
+        param($role)
+        $acct = Get-Account $fm $role.Name -Quiet
+        if (-not $acct) { return NotDone 'no account for the role yet' }
+        $t = (Get-SetupState).ticked
+        if ($t.PSObject.Properties["signedin:$($role.Vm):$acct"]) { return Done "signed in ($($t."signedin:$($role.Vm):$acct"))" }
+        if ((Test-VmRunning $role.Vm) -and (Test-BotWorking $role.Name)) { return Done 'the bot is working' }
+        NotDone "not signed in yet ($acct)"
+    } {
+        param($role)
+        $acct = Get-Account $fm $role.Name
+        if (-not (Test-VmRunning $role.Vm)) { throw "$($role.Vm) is not running" }
+        if ($role.Vpn) {
+            $s = Use-VmPassword { Get-GuestVpnStatus $role.Vm }
+            if (-not $s -or $s.state -ne 'Connected') { throw "no sign-in without the VPN: $($role.Vm)'s VPN is not connected (step vpn:$($role.Name))" }
+        }
+        $layout = Use-VmPassword { Get-GuestKeyboardLayout $role.Vm }
+        for ($try = 1; $try -le 2; $try++) {
+            Write-Info "starting the Jagex Launcher in $($role.Vm)"
+            Use-VmPassword { Restart-GuestLauncher $role.Vm }
+            Start-Sleep 20      # (it loads its page)
+            Write-Info "signing in as $acct (typed from this PC; keyboard layout $layout)"
+            $out = Invoke-FarmModule 'wizard_eyes.botfarm.launcher_signin' @('--vm', $role.Vm, '--account', $acct, '--layout', $layout)
+            $out | Where-Object { $_ -notmatch '^RESULT ' } | ForEach-Object { Write-Info "  $_" }
+            $line = @($out | Where-Object { $_ -match '^RESULT ' }) | Select-Object -Last 1
+            $r = if ($line) { $line.Substring(7) | ConvertFrom-Json } else { $null }
+            if ($r -and $r.ok) { Set-Ticked "signedin:$($role.Vm):$acct"; Write-Ok "signed in as $acct"; return }
+            # one more go only when the launcher itself failed (its error page); never for anything a person must see
+            if ($try -eq 1 -and $r -and $r.state -eq 'launcher-error') { Write-Info 'the launcher failed by itself: restarting it once'; continue }
+            $why = if ($r) { "$($r.reason)$(if ($r.screenshot) { " (screen: $($r.screenshot))" })" } else { "no result: $($out -join ' ')" }
+            throw "launcher sign-in stopped: $why"
+        }
+    } $role
+}
+
 foreach ($role in $fm.Roles.Values) {
-    # the launcher login only for roles that play an account
-    $base = if ($role.NeedsAccount) { @($vmChecklist) } else { @() }
-    $items = @($base) + @($fm.Def.checklist.all) + @($fm.Def.checklist.($role.Name)) | Where-Object { $_ }
+    $items = @($fm.Def.checklist.all) + @($fm.Def.checklist.($role.Name)) | Where-Object { $_ }
     if (-not $items) { continue }
     Add-Step "checklist:$($role.Name)" "By hand in $($role.Vm) for the $($role.Name) ($($items.Count) items)" {
         param($a); $role = $a.Role; $items = $a.Items

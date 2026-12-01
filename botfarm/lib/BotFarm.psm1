@@ -794,6 +794,28 @@ function Install-GuestJagexLauncher([string]$Vm) {
     'installed'
 }
 
+# The guest user's keyboard layout id (e.g. '0809' en-GB): what text typed from the host must be turned into.
+# Inside Use-VmPassword.
+function Get-GuestKeyboardLayout([string]$Vm) {
+    $out = (Invoke-Guest $Vm "'TIP=' + (Get-WinUserLanguageList)[0].InputMethodTips[0]" 60 -AllowFail) -join ' '
+    if ($out -match 'TIP=[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}([0-9A-Fa-f]{4})') { $Matches[1] } else { '0809' }
+}
+
+# (Re)start the Jagex Launcher on the VM's desktop (the signed-in user's session, not guestcontrol's): any
+# running copy is closed first (it may run elevated, e.g. left by its installer). Inside Use-VmPassword.
+function Restart-GuestLauncher([string]$Vm) {
+    $exe = 'C:\Program Files (x86)\Jagex Launcher\JagexLauncher.exe'
+    Invoke-GuestElevated $Vm -Code "Get-Process JagexLauncher -EA 0 | Stop-Process -Force -EA 0" -TimeoutSec 120 | Out-Null
+    Start-Sleep 3
+    $out = Invoke-Guest $Vm ("`$a = New-ScheduledTaskAction -Execute '$exe'; " +
+        "`$p = New-ScheduledTaskPrincipal -UserId `"`$env:USERDOMAIN\`$env:USERNAME`" -LogonType Interactive; " +
+        "`$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; " +
+        "Register-ScheduledTask WizardEyesLauncher -Action `$a -Principal `$p -Settings `$s -Force | Out-Null; " +
+        "Start-ScheduledTask WizardEyesLauncher; Start-Sleep 5; Unregister-ScheduledTask WizardEyesLauncher -Confirm:`$false; " +
+        "'RUNNING=' + [bool](Get-Process JagexLauncher -EA 0)") 120 -AllowFail
+    if (($out -join ' ') -notmatch 'RUNNING=True') { throw "the Jagex Launcher did not start in $Vm" }
+}
+
 # An ISO 9660 + Joliet image of a folder (Windows' own IMAPI2, nothing to install)
 function New-IsoFile([string]$SourceDir, [string]$IsoPath, [string]$Label = 'CLONE') {
     if (-not ('WizardEyes.IsoWriter' -as [type])) {
