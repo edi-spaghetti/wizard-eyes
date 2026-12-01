@@ -89,11 +89,16 @@ def check_secret(kind: str, user: str, secret: str) -> Optional[str]:
         return 'not shaped like a bot token (digits:letters)'
     if kind == 'jagex' and '@' not in user:
         return 'the user must be the account\'s email address'
-    if kind == 'gmail':
+    if kind in ('gmail', 'mail'):
         if '@' not in user:
             return 'the user must be the email address'
-        if not re.fullmatch(r'[a-z]{16}', re.sub(r'\s', '', secret)):
-            return 'an app password is 16 letters (Google refuses the normal password)'
+        if (verify.mail_host(user) == 'imap.gmail.com'
+                and not re.fullmatch(r'[a-z]{16}', re.sub(r'\s', '', secret))):
+            return 'a Google app password is 16 letters (Google refuses the normal password)'
+    if kind == 'totp':
+        key = re.sub(r'[\s-]', '', secret).upper()
+        if not re.fullmatch(r'[A-Z2-7]{16,}=*', key):
+            return 'an authenticator setup key is base32 (letters A-Z, digits 2-7), 16 or more characters'
     if kind == 'r2':
         parts = user.split('/')
         if len(parts) != 3 or not all(re.fullmatch(r'[\w.-]+', p) for p in parts):
@@ -368,7 +373,7 @@ class Wizard:
 
     def store_secret(self, target: str, user: str, secret: str) -> str:
         s = self.known_secret(target)
-        if not s or s['kind'] not in ('telegram', 'jagex', 'gmail', 'vpn', 'r2'):
+        if not s or s['kind'] not in ('telegram', 'jagex', 'gmail', 'mail', 'totp', 'vpn', 'r2'):
             raise ValueError(f'not a secret this wizard stores: {target}')
         why = check_secret(s['kind'], user, secret)
         if why:
@@ -389,7 +394,12 @@ class Wizard:
             wincred.write(target, secret.strip(), user='bot')
             note = 'stored'
         else:
-            value = re.sub(r'\s', '', secret) if s['kind'] == 'gmail' else secret
+            if s['kind'] in ('gmail', 'mail'):
+                value = re.sub(r'\s', '', secret)
+            elif s['kind'] == 'totp':
+                value, user = re.sub(r'[\s-]', '', secret).upper(), 'totp'
+            else:
+                value = secret
             wincred.write(target, value, user=user.strip())
             note = 'stored'
         if not wincred.read(target):

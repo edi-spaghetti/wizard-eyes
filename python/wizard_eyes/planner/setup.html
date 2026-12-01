@@ -153,10 +153,16 @@ function secretForm(s) {
       <input type="email" placeholder="account email" data-user="${t}" autocomplete="off">
       <input type="password" placeholder="password" data-secret="${t}" autocomplete="new-password">
       <div class="row"><button data-save="${t}">Save</button>${open}</div></div>`;
-  if (s.kind === 'gmail') return `<div class="form">
-      <div class="row">${open}<span class="detail">2-Step Verification on, then make an app password.</span></div>
+  if (s.kind === 'gmail' || s.kind === 'mail') return `<div class="form">
+      <div class="row">${open}<span class="detail">The account's own mailbox (the launcher sign-in reads its codes).
+        Gmail: 2-Step Verification on, then make an app password. It's tried with a real mail login before it's kept.</span></div>
       <input type="email" placeholder="email address" data-user="${t}" autocomplete="off">
-      <input type="password" placeholder="16-letter app password" data-secret="${t}" autocomplete="off">
+      <input type="password" placeholder="app password" data-secret="${t}" autocomplete="off">
+      <div><button data-save="${t}">Save</button></div></div>`;
+  if (s.kind === 'totp') return `<div class="form">
+      <div class="row"><span class="detail">Only if the account has an authenticator: its setup key (the text under the
+        QR code when the authenticator was added). Leave it empty otherwise.</span></div>
+      <input type="password" placeholder="setup key (base32)" data-secret="${t}" autocomplete="off">
       <div><button data-save="${t}">Save</button></div></div>`;
   if (s.kind === 'r2') return `<div class="form">
       <div class="row">${open}<span class="detail">R2 &rarr; Manage API tokens: a <b>read-only</b> token for the bucket.</span></div>
@@ -179,7 +185,7 @@ function renderSecrets() {
   box.innerHTML = state.secrets.map(s => `<div class="item">
       <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}</div>
-      ${['missing','bad'].includes(s.state) ? (state.credentials_here || s.kind === 'account' ? secretForm(s)
+      ${(['missing','bad'].includes(s.state) || (s.kind === 'totp' && s.state === 'optional')) ? (state.credentials_here || s.kind === 'account' ? secretForm(s)
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
     || '<div class="detail">Checking&hellip;</div>';

@@ -901,7 +901,10 @@ function New-CloneAnswerIso([string]$Vm, [string]$ComputerName, $Person) {
 # never printed). Get-FarmSecrets lists them for a farm with a state each: ok / missing / bad (+ why).
 # A login to a game account: wizard-eyes/jagex/<account> (user = its email, password = its password).
 function Get-JagexCredentialTarget([string]$Account) { "wizard-eyes/jagex/$Account" }
-$GmailCredential = 'wizard-eyes/gmail'
+# per game account (user, 2026-11-28): the mailbox the Jagex codes go to (user = address, pass = app password)
+# and the authenticator secret (base32, optional: only accounts with an authenticator have one)
+function Get-MailCredentialTarget([string]$Account) { "wizard-eyes/mail/$Account" }
+function Get-TotpCredentialTarget([string]$Account) { "wizard-eyes/totp/$Account" }
 
 # The user name stored with a generic credential (e.g. an account's email), or $null. Not a secret.
 function Get-StoredUser([string]$Target) {
@@ -925,13 +928,14 @@ $SecretLinks = @{
     vpn      = 'https://account.protonvpn.com/downloads'
     telegram = 'https://t.me/BotFather'
     jagex    = 'https://account.jagex.com/'
-    gmail    = 'https://myaccount.google.com/apppasswords'
+    mail     = 'https://myaccount.google.com/apppasswords'
+    totp     = 'https://account.jagex.com/'
     r2       = 'https://dash.cloudflare.com/?to=/:account/r2/api-tokens'
 }
 
 # Every secret the farm needs (and the optional ones), checked. -Online also asks Telegram whether its
 # token works. Returns objects: target, for, state (ok / missing / bad / optional), note, howto,
-# kind (vm-password / telegram / vpn / account / jagex / bank-pin / gmail / assets), vm, role, link.
+# kind (vm-password / telegram / vpn / account / jagex / mail / totp / bank-pin / r2), vm, role, link.
 function Get-FarmSecrets($Farm, [switch]$Online) {
     $out = New-Object System.Collections.Generic.List[object]
     function Add($Target, $For, $State, $Note, $HowTo, $Kind, $Vm = $null, $Role = $null) {
@@ -985,20 +989,20 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
         if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'missing' '' $how 'jagex' $r.Vm $r.Name }
         elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "Jagex login of $acct ($($r.Name))" 'bad' 'the user name is not an email address' $how 'jagex' $r.Vm $r.Name }
         else { Add $t "Jagex login of $acct ($($r.Name))" 'ok' '' '' 'jagex' $r.Vm $r.Name }
+        # its mailbox: the launcher sign-in reads new-device / login codes from it (required)
+        $t = Get-MailCredentialTarget $acct
+        $how = "the mailbox of $acct's email: address + an app password (Gmail: 2-Step Verification on, then myaccount.google.com/apppasswords)"
+        if (-not (Get-StoredSecret $t)) { Add $t "mailbox of $acct ($($r.Name)): Jagex codes" 'missing' '' $how 'mail' $r.Vm $r.Name }
+        elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "mailbox of $acct ($($r.Name)): Jagex codes" 'bad' 'the user name is not an email address' $how 'mail' $r.Vm $r.Name }
+        else { Add $t "mailbox of $acct ($($r.Name)): Jagex codes" 'ok' (Get-StoredUser $t) '' 'mail' $r.Vm $r.Name }
+        # its authenticator (optional)
+        $t = Get-TotpCredentialTarget $acct
+        $how = "only if $acct has an authenticator: its setup key (base32), from when the authenticator was added"
+        if (Get-StoredSecret $t) { Add $t "authenticator of $acct ($($r.Name))" 'ok' '' '' 'totp' $r.Vm $r.Name }
+        else { Add $t "authenticator of $acct ($($r.Name))" 'optional' 'none stored: sign-in codes come by email' $how 'totp' $r.Vm $r.Name }
         # its bank PIN lives in the VM's own Credential Manager (bank_pin.py), not here
         if ($Farm.Local.bank_pin -and $Farm.Local.bank_pin.($r.Name) -eq $false) { }
         else { Add "wizard-eyes/bank-pin/$acct (in $($r.Vm))" "bank PIN of $acct" 'optional' 'kept in the VM, checked at the bot start' "in the VM: cmdkey /generic:wizard-eyes/bank-pin/$acct /user:$acct /pass" 'bank-pin' $r.Vm $r.Name }
-    }
-
-    # email codes at the Jagex login (optional: without it a code pauses the setup and Telegram says so);
-    # only for farms whose roles play accounts
-    if (@($Farm.Roles.Values | Where-Object NeedsAccount).Count) {
-        $how = "Google: 2-Step Verification on, then myaccount.google.com/apppasswords; cmdkey /generic:$GmailCredential /user:<gmail address> /pass (the 16-letter app password)"
-        $g = Get-StoredSecret $GmailCredential
-        if (-not $g) { Add $GmailCredential 'email codes at the Jagex login' 'optional' 'not stored' $how 'gmail' }
-        elseif ($g -replace '\s' -notmatch '^[a-z]{16}$') { Add $GmailCredential 'email codes at the Jagex login' 'bad' 'not an app password (16 letters): Google refuses normal passwords for IMAP' $how 'gmail' }
-        else { Add $GmailCredential 'email codes at the Jagex login' 'ok' '' '' 'gmail' }
-        $g = $null
     }
 
     # read-only asset storage (R2): the engine's config\assets.local.json, written by the engine step from

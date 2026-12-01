@@ -38,7 +38,14 @@ class TestChecks(TestCase):
         self.assertTrue(wz.check_secret('jagex', 'name', 'pw'))
         self.assertIsNone(wz.check_secret('jagex', 'a@b.c', 'pw'))
         self.assertIsNone(wz.check_secret('gmail', 'a@b.c', 'abcd efgh ijkl mnop'))
-        self.assertTrue(wz.check_secret('gmail', 'a@b.c', 'Password1'))
+        self.assertTrue(wz.check_secret('gmail', 'a@gmail.com', 'Password1'))
+        # per-account mailboxes: Google wants an app password, other providers whatever they take
+        self.assertTrue(wz.check_secret('mail', 'a@gmail.com', 'Password1'))
+        self.assertIsNone(wz.check_secret('mail', 'a@gmail.com', 'abcd efgh ijkl mnop'))
+        self.assertIsNone(wz.check_secret('mail', 'a@example.org', 'Password1'))
+        self.assertTrue(wz.check_secret('mail', 'not-an-address', 'Password1'))
+        self.assertIsNone(wz.check_secret('totp', '', 'jbsw y3dp ehpk 3pxp'))
+        self.assertTrue(wz.check_secret('totp', '', '123456'))
         self.assertTrue(wz.check_secret('vpn', '', '[Interface]'))
         self.assertTrue(wz.check_secret('vpn', '', '  '))
 

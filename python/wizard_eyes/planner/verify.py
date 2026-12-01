@@ -12,7 +12,8 @@ What can be checked live:
 - ``r2``: a signed read of the bucket's ``manifest.json`` (what the engine and
   the VMs read), stdlib SigV4, so the planner venv needs no boto3
 - ``telegram``: ``getMe``
-- ``gmail``: an IMAP login with the app password
+- ``mail`` (a game account's mailbox, for the Jagex codes; ``gmail`` is the
+  old single one): an IMAP login with the (app) password
 
 Not checked live: Jagex logins (a scripted login attempt is exactly what the
 farm must not do; the launcher sign-in checks them), WireGuard configs (only
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 TIMEOUT = 15
-LIVE_KINDS = ('r2', 'telegram', 'gmail')
+LIVE_KINDS = ('r2', 'telegram', 'gmail', 'mail')
 R2_PROBE = 'manifest.json'
 EMPTY_SHA256 = hashlib.sha256(b'').hexdigest()
 
@@ -125,8 +126,26 @@ def check_telegram(token: str) -> Optional[str]:
         return f'could not check with Telegram ({e.__class__.__name__})'
 
 
+IMAP_HOSTS = {
+    'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com',
+    'outlook.com': 'outlook.office365.com', 'hotmail.com': 'outlook.office365.com',
+    'hotmail.co.uk': 'outlook.office365.com', 'live.com': 'outlook.office365.com',
+    'live.co.uk': 'outlook.office365.com',
+    'yahoo.com': 'imap.mail.yahoo.com', 'yahoo.co.uk': 'imap.mail.yahoo.com',
+    'gmx.com': 'imap.gmx.com', 'gmx.co.uk': 'imap.gmx.com',
+    'icloud.com': 'imap.mail.me.com', 'me.com': 'imap.mail.me.com',
+    'aol.com': 'imap.aol.com', 'zoho.com': 'imap.zoho.com',
+}
+
+
+def mail_host(address: str) -> str:
+    """The IMAP server of an address (well-known providers, else imap.<domain>)."""
+    domain = address.strip().rsplit('@', 1)[-1].lower()
+    return IMAP_HOSTS.get(domain, f'imap.{domain}')
+
+
 def check_mail(address: str, app_password: str) -> Optional[str]:
-    host = 'imap.gmail.com'
+    host = mail_host(address)
     try:
         m = imaplib.IMAP4_SSL(host, timeout=TIMEOUT)
     except (OSError, imaplib.IMAP4.error) as e:
@@ -135,7 +154,8 @@ def check_mail(address: str, app_password: str) -> Optional[str]:
         m.login(address.strip(), re.sub(r'\s', '', app_password))
         return None
     except imaplib.IMAP4.error:
-        return f'{host} refused the address / app password (IMAP on, and an app password, not the normal one?)'
+        return (f'{host} refused the address / password (IMAP on? Gmail / Outlook / Yahoo need an '
+                'app password, not the normal one)')
     except OSError as e:
         return f'could not check with {host} ({e.__class__.__name__})'
     finally:
@@ -156,7 +176,7 @@ def check_live(kind: str, user: str, secret: str) -> Optional[str]:
         return check_r2(account_id, bucket, key_id, secret)
     if kind == 'telegram':
         return check_telegram(secret)
-    if kind == 'gmail':
+    if kind in ('gmail', 'mail'):
         return check_mail(user, secret)
     return None
 
