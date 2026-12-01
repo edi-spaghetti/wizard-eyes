@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .. import wincred
+from . import verify
 
 ENGINE = Path(__file__).resolve().parents[3]
 BOTFARM = ENGINE / 'botfarm'
@@ -278,6 +279,7 @@ class Wizard:
         self._others: List[Dict] = []
         self.checked = 0.0
         self.checking = False
+        self.verified = verify.Cache()
         with open(os.path.join(self.farm, 'farm.json'), encoding='utf-8-sig') as f:
             self.definition = json.load(f)
 
@@ -318,6 +320,7 @@ class Wizard:
             for s in found:
                 if s.get('vm'):
                     s['machine'] = names.get(s['vm'], '')
+            self._mark_bad(found)
             self._steps, self._secrets = steps, found
             self._others = self.other_runs()
             self.phone_check()
@@ -336,6 +339,30 @@ class Wizard:
                 'conf_files': self.conf_files()}
 
     # ----------------------------------------------------------- secrets
+    def _mark_bad(self, found: List[Dict]):
+        """Stored credentials that don't work when tried show as 'bad' (with
+        the reason), so the page asks for them again."""
+        for s in found:
+            if s.get('kind') not in verify.LIVE_KINDS or s.get('state') != 'ok':
+                continue
+            problems = verify.gate([s], self._read_entry, ENGINE, self.verified)
+            if problems:
+                s['state'] = 'bad'
+                s['note'] = problems[0].split(': ', 1)[-1]
+
+    @staticmethod
+    def _read_entry(target: str):
+        try:
+            return wincred.read_entry(target)
+        except OSError:
+            return None
+
+    def blockers(self) -> List[str]:
+        """Why a setup run may not start: needed credentials missing, bad,
+        or not working when tried (checked again now, not from the page's
+        last look)."""
+        return verify.gate(self._secrets, self._read_entry, ENGINE, self.verified)
+
     def known_secret(self, target: str) -> Optional[Dict]:
         return next((s for s in self._secrets if s['target'] == target), None)
 
@@ -346,12 +373,18 @@ class Wizard:
         why = check_secret(s['kind'], user, secret)
         if why:
             raise ValueError(why)
+        # tried for real before it's kept: a wrong one never gets in
+        why = verify.check_live(s['kind'], 'bot' if s['kind'] == 'telegram' else user, secret)
+        if why:
+            raise ValueError(f'not stored: {why}')
         if s['kind'] == 'vpn':
             wincred.write(target, secret.strip())
             note = f'stored (server {wireguard_endpoint(secret)})'
         elif s['kind'] == 'r2':
             wincred.write(target, secret.strip(), user=user.strip())
-            note = 'stored (the engine step writes config\\assets.local.json from it)'
+            note = 'R2 read works; stored (the engine step writes config\\assets.local.json from it)'
+            if verify.write_engine_r2(ENGINE, *user.strip().split('/'), secret):
+                note = 'R2 read works; stored, and config\\assets.local.json updated'
         elif s['kind'] == 'telegram':
             wincred.write(target, secret.strip(), user='bot')
             note = 'stored'
@@ -439,6 +472,10 @@ class Wizard:
             raise ValueError('a setup run is already going on this PC (process {}, '
                              'started {}): wait for it to end'.format(
                                  others[0]['pid'], others[0]['started']))
+        if only != 'tools':
+            blocked = self.blockers()
+            if blocked:
+                raise ValueError('credentials first (nothing was started): ' + '; '.join(blocked))
         with self.lock:
             if self.job and self.job.running:
                 raise ValueError(f'busy with: {self.job.title}')

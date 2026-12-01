@@ -343,3 +343,95 @@ class R2CredentialShapeTest(TestCase):
         problem = wz.check_secret(
             'r2', f'{self.HEX}/wizard-eyes-assets/nope', self.HEX * 2)
         self.assertIn('access key ID', problem)
+
+
+class LiveCheckTest(TestCase):
+    """Credentials are tried for real before they're kept, and a setup run
+    doesn't start while one is missing or doesn't work (user, 2026-12-01)."""
+
+    HEX = '0123456789abcdef' * 2
+
+    @staticmethod
+    def http_error(code, s3_code):
+        import io
+        import urllib.error
+        body = f'<Error><Code>{s3_code}</Code></Error>'.encode()
+        return urllib.error.HTTPError('https://x', code, s3_code, {}, io.BytesIO(body))
+
+    def r2(self, side_effect):
+        from wizard_eyes.planner import verify
+        with mock.patch.object(verify.urllib.request, 'urlopen', side_effect=side_effect):
+            return verify.check_r2(self.HEX, 'b', self.HEX, self.HEX * 2)
+
+    def test_r2_answers(self):
+        import ssl
+        import urllib.error
+        ok = mock.MagicMock()
+        ok.__enter__.return_value = ok
+        self.assertIsNone(self.r2([ok]))
+        self.assertIsNone(self.r2(self.http_error(404, 'NoSuchKey')))
+        self.assertIn('refused the keys', self.r2(self.http_error(403, 'SignatureDoesNotMatch')))
+        self.assertIn('no bucket', self.r2(self.http_error(404, 'NoSuchBucket')))
+        self.assertIn('no R2 account', self.r2(urllib.error.URLError(ssl.SSLError('handshake'))))
+        self.assertIn('could not check', self.r2(urllib.error.URLError(TimeoutError('slow'))))
+
+    def test_r2_request_is_signed(self):
+        from wizard_eyes.planner import verify
+        import datetime
+        req = verify.r2_request(self.HEX, 'bucket', 'KEY', 'secret',
+                                now=datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc))
+        self.assertEqual(req.full_url, f'https://{self.HEX}.r2.cloudflarestorage.com/bucket/manifest.json')
+        auth = req.get_header('Authorization')
+        self.assertTrue(auth.startswith('AWS4-HMAC-SHA256 Credential=KEY/20261201/auto/s3/aws4_request'))
+        self.assertNotIn('secret', auth)
+
+    def test_gate(self):
+        from wizard_eyes.planner import verify
+        secrets = [{'target': 'wizard-eyes/vm-user', 'kind': 'vm-password', 'state': 'missing'},
+                   {'target': 'wizard-eyes/vpn/v', 'kind': 'vpn', 'state': 'missing', 'for': 'VPN of v'},
+                   {'target': 'wizard-eyes/r2', 'kind': 'r2', 'state': 'ok', 'for': 'assets'},
+                   {'target': 'wizard-eyes/gmail', 'kind': 'gmail', 'state': 'optional'}]
+        entries = {'wizard-eyes/r2': (f'{self.HEX}/b/{self.HEX}', 'x')}
+        with mock.patch.object(verify, 'check_live', return_value='R2 refused the keys') as live:
+            problems = verify.gate(secrets, entries.get, Path(tempfile.gettempdir(), 'no-engine'))
+        self.assertEqual(problems, ['VPN of v: missing', 'assets: R2 refused the keys'])
+        live.assert_called_once_with('r2', f'{self.HEX}/b/{self.HEX}', 'x')
+
+    def test_engine_config_rewritten_keeping_publish_keys(self):
+        from wizard_eyes.planner import verify
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertFalse(verify.write_engine_r2(d, 'a', 'b', 'c', 'd'))
+        (d / 'config').mkdir()
+        (d / 'config' / 'assets.local.json').write_text(json.dumps(
+            {'backend': 'r2', 'r2': {'account_id': 'WE-coldstart'}, 'r2_publish': {'k': 1}}))
+        self.assertTrue(verify.write_engine_r2(d, 'a', 'b', 'c', ' d '))
+        cfg = json.loads((d / 'config' / 'assets.local.json').read_text())
+        self.assertEqual(cfg['r2'], {'account_id': 'a', 'bucket': 'b',
+                                     'access_key_id': 'c', 'secret_access_key': 'd'})
+        self.assertEqual(cfg['r2_publish'], {'k': 1})
+
+
+class TestWizardLiveChecks(WizardCase):
+
+    def test_a_credential_that_does_not_work_is_not_stored(self):
+        self.w._secrets.append({'target': 'wizard-eyes/r2', 'kind': 'r2', 'state': 'missing'})
+        user = f'{LiveCheckTest.HEX}/b/{LiveCheckTest.HEX}'
+        with mock.patch.object(wz.verify, 'check_live', return_value='no R2 account') as live:
+            with self.assertRaises(ValueError) as e:
+                self.w.store_secret('wizard-eyes/r2', user, LiveCheckTest.HEX * 2)
+        self.assertIn('not stored', str(e.exception))
+        self.assertNotIn('wizard-eyes/r2', self.stored)
+        live.assert_called_once()
+
+    def test_run_refused_until_credentials_work(self):
+        with mock.patch.object(wz.Wizard, 'other_runs', return_value=[]), \
+                mock.patch.object(wz.Wizard, 'blockers', return_value=['VPN of vmx: missing']), \
+                mock.patch.object(wz.Job, 'start') as start:
+            with self.assertRaises(ValueError) as e:
+                self.w.run(None, [])
+            self.assertIn('VPN of vmx: missing', str(e.exception))
+            self.w._steps = [{'name': 'tools', 'ok': False}]
+            with mock.patch.object(wz.threading, 'Thread'):
+                self.w.run('tools', [])     # tools need no credentials
+        start.assert_called_once()
