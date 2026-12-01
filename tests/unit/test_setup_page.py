@@ -280,6 +280,39 @@ class TestRoutes(WizardCase):
                                  key='sekrit')
         self.assertEqual(status, 400)
 
+    def test_whole_planner_needs_the_key_through_tailscale(self):
+        ts = {'host': 'planner.example.ts.net',
+              'Tailscale-User-Login': 'me@example.com'}
+        h = dict(ts)
+        h.pop('host')
+        self.assertEqual(self.call('GET', '/', host=ts['host'], **h)[0], 403)
+        self.assertEqual(self.call('GET', '/api/overview', host=ts['host'], **h)[0], 403)
+        # with the key: no bot token needed either
+        self.assertEqual(self.call('GET', '/api/overview', host=ts['host'], key='sekrit', **h)[0], 200)
+        status, _, r = self.call('GET', '/?k=sekrit', host=ts['host'], **h)
+        self.assertEqual((status, r.getheader('Location')), (303, '/'))
+        self.assertIn('Secure', r.getheader('Set-Cookie'))
+        # bots (VMs reach this PC as 10.0.2.2) still only need their token
+        self.assertEqual(self.call('GET', '/bots', host='10.0.2.2:1')[0], 403)
+        self.assertEqual(self.call('GET', '/bots', host='10.0.2.2:1',
+                                   **{'X-Token': 'bot-token'})[0], 200)
+
+    def test_phone_qr_and_serving(self):
+        self.w.phone = {'url': 'https://pc.example.ts.net:8443/'}
+        status, svg, r = self.call('GET', '/api/setup/phone-qr', key='sekrit')
+        self.assertEqual(status, 200)
+        self.assertEqual(r.getheader('Content-Type'), 'image/svg+xml')
+        self.assertEqual(self.call('GET', '/api/setup/phone-qr', key='sekrit',
+                                   host='planner.example.ts.net',
+                                   **{'Tailscale-User-Login': 'x'})[0], 403)
+        status, link, _ = self.call('GET', '/api/setup/app-link', key='sekrit')
+        self.assertTrue(link['link'].startswith('wizardeyes://connect?u=https'))
+        serve = {'Web': {'pc.example.ts.net:8443': {'Handlers': {'/': {
+            'Proxy': 'http://127.0.0.1:18765'}}}}}
+        self.assertTrue(wz.serving(serve, 'pc.example.ts.net', 18765))
+        self.assertFalse(wz.serving(serve, 'pc.example.ts.net', 18766))
+        self.assertFalse(wz.serving({}, 'pc.example.ts.net', 18765))
+
     def test_other_calls_from_the_phone(self):
         status, r, _ = self.call('POST', '/api/setup/account',
                                  {'role': 'check', 'name': 'Some Name'}, key='sekrit',

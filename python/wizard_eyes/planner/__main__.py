@@ -101,7 +101,8 @@ def main(argv=None):
     app = create_app(store, args.token, watcher)
     if not args.no_setup:
         from . import setup
-        wizard = setup.Wizard(folders[0], [r for r in args.setup_roles.split(',') if r])
+        wizard = setup.Wizard(folders[0], [r for r in args.setup_roles.split(',') if r],
+                              planner_port=args.port)
         key = setup.page_key()
         setup.add_setup_routes(app, wizard, key)
 

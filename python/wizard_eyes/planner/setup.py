@@ -258,9 +258,13 @@ class Job:
 
 class Wizard:
 
-    def __init__(self, farm: str, roles: List[str]):
+    def __init__(self, farm: str, roles: List[str],
+                 planner_port: Optional[int] = None):
         self.farm = str(Path(farm).resolve())
         self.roles = roles
+        self.planner_port = planner_port
+        self.public_hosts = set()       # names the planner is reached at besides this PC's
+        self.phone: Dict = {}
         self.job: Optional[Job] = None
         self.lock = threading.Lock()
         self._steps: List[Dict] = []
@@ -310,6 +314,7 @@ class Wizard:
                     s['machine'] = names.get(s['vm'], '')
             self._steps, self._secrets = steps, found
             self._others = self.other_runs()
+            self.phone_check()
             self.checked = time.time()
         finally:
             self.checking = False
@@ -320,6 +325,7 @@ class Wizard:
                 'steps': self._steps, 'secrets': self._secrets,
                 'checked': self.checked, 'checking': self.checking,
                 'other_runs': self._others,
+                'phone': self.phone,
                 'job': self.job.view(len(self.job.lines)) if self.job else None,
                 'conf_files': self.conf_files()}
 
@@ -470,6 +476,118 @@ class Wizard:
                        timeout=60)
         return f'{vm} window opened'
 
+    # ---------------------------------------------- the phone (Tailscale)
+    def phone_check(self) -> Dict:
+        """Tailscale on this PC and whether it serves the planner to the
+        phone (``https://<this PC>.<tailnet>.ts.net:8443``, tailnet only)."""
+        info = tailscale_info()
+        url = ''
+        if info.get('dns'):
+            self.public_hosts.add(info['dns'])
+            url = f"https://{info['dns']}:{PHONE_PORT}/"
+            served = serving(tailscale_serve_status(), info['dns'],
+                             self.planner_port)
+        else:
+            served = False
+        self.phone = {**info, 'served': served, 'url': url,
+                      'port': PHONE_PORT, 'app': APP_FILE.is_file(),
+                      'links': {'tailscale': TAILSCALE_DOWNLOAD,
+                                'android': TAILSCALE_ANDROID}}
+        return self.phone
+
+    def phone_serve(self) -> Dict:
+        """``tailscale serve`` the planner on port 8443 (leaves 443 alone:
+        the live farm's herb page may be there)."""
+        exe = tailscale_exe()
+        if not exe:
+            raise ValueError('Tailscale is not installed on this PC')
+        if not self.planner_port:
+            raise ValueError('the planner\'s port is not known')
+        r = subprocess.run([exe, 'serve', '--bg', f'--https={PHONE_PORT}',
+                            f'http://127.0.0.1:{self.planner_port}'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=60,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        out = r.stdout.decode('utf-8', 'replace').strip()
+        state = self.phone_check()
+        if not state['served']:
+            raise ValueError(f'tailscale serve did not take: {out[-300:]}')
+        return {'ok': True, 'note': f"the planner is at {state['url']} (your devices only)"}
+
+    def phone_link(self, key: str) -> str:
+        """The address the phone opens (with the key: the QR code)."""
+        if not self.phone.get('url'):
+            raise ValueError('not served to the phone yet')
+        return f"{self.phone['url']}?k={key}"
+
+
+# --------------------------------------------------------------------------
+# Tailscale
+# --------------------------------------------------------------------------
+
+PHONE_PORT = 8443
+TAILSCALE_DOWNLOAD = 'https://tailscale.com/download/windows'
+TAILSCALE_ANDROID = 'https://play.google.com/store/apps/details?id=com.tailscale.ipn'
+APP_FILE = ENGINE / 'data' / 'app' / 'planner.apk'
+"""The planner app's APK, served at /app/planner.apk once it's built there."""
+
+
+def tailscale_exe() -> Optional[str]:
+    import shutil
+    found = shutil.which('tailscale')
+    if found:
+        return found
+    p = Path(os.environ.get('PROGRAMFILES', r'C:\Program Files'), 'Tailscale', 'tailscale.exe')
+    return str(p) if p.is_file() else None
+
+
+def _tailscale_json(*args: str) -> Optional[Dict]:
+    exe = tailscale_exe()
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, *args], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=20,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return json.loads(r.stdout or b'null')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def tailscale_info() -> Dict:
+    """{installed, state (Running / NeedsLogin / Stopped ...), dns, auth_url}"""
+    if not tailscale_exe():
+        return {'installed': False, 'state': 'not installed', 'dns': ''}
+    st = _tailscale_json('status', '--json') or {}
+    return {'installed': True, 'state': st.get('BackendState') or 'not running',
+            'dns': ((st.get('Self') or {}).get('DNSName') or '').rstrip('.').lower()
+            if st.get('BackendState') == 'Running' else '',
+            'auth_url': st.get('AuthURL') or ''}
+
+
+def tailscale_serve_status() -> Dict:
+    return _tailscale_json('serve', 'status', '--json') or {}
+
+
+def serving(serve: Dict, dns: str, planner_port: Optional[int]) -> bool:
+    """Does ``tailscale serve`` send https://<dns>:8443/ to the planner?"""
+    if not planner_port:
+        return False
+    site = ((serve or {}).get('Web') or {}).get(f'{dns}:{PHONE_PORT}') or {}
+    proxy = ((site.get('Handlers') or {}).get('/') or {}).get('Proxy', '')
+    return proxy.rstrip('/') in (f'http://127.0.0.1:{planner_port}',
+                                 f'http://localhost:{planner_port}')
+
+
+def qr_svg(text: str) -> str:
+    import io
+    import segno
+    buf = io.BytesIO()
+    segno.make(text, error='m').save(buf, kind='svg', scale=6, border=2,
+                                     xmldecl=False, dark='#000', light='#fff')
+    return buf.getvalue().decode()
+
 
 # --------------------------------------------------------------------------
 # who may use the page
@@ -534,25 +652,65 @@ with the key.</p></body>"""
 # the page's routes on the planner (FastAPI)
 # --------------------------------------------------------------------------
 
+APP_SCHEME = 'wizardeyes'
+"""The planner app's link scheme: ``wizardeyes://connect?u=<planner>&k=<key>``."""
+
+
 def add_setup_routes(app, wizard: Wizard, key: str,
                      hosts: Iterable[str] = ()):
-    """``/setup`` and ``/api/setup/...`` on the planner's app.
+    """``/setup`` and ``/api/setup/...`` on the planner's app, and the page
+    key for the whole planner when it's reached through Tailscale.
 
-    *hosts*: names besides this PC's the page may be reached at (e.g. the
-    planner's Tailscale name); sensitive calls stay on this PC only."""
+    *hosts*: names besides this PC's the planner may be reached at (the
+    planner's Tailscale name is added by itself once known); sensitive calls
+    stay on this PC only."""
     from fastapi import Request
-    from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+    from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                                   RedirectResponse, Response)
     from starlette.concurrency import run_in_threadpool
 
-    allowed = set(LOCAL_NAMES) | {h.lower() for h in hosts}
+    extra = {h.lower() for h in hosts}
 
-    def refused(request: Request, sensitive: bool = False,
-                post: bool = False) -> Optional[JSONResponse]:
-        if host_name(request.headers.get('host', '')) not in allowed:
-            return JSONResponse({'ok': False, 'error': 'forbidden'}, 403)
+    def public() -> set:
+        return extra | wizard.public_hosts
+
+    def has_key(request: Request) -> bool:
         given = (request.headers.get('x-page-key')
                  or request.cookies.get(COOKIE) or '')
-        if not _secrets.compare_digest(given.encode(), key.encode()):
+        return _secrets.compare_digest(given.encode(), key.encode())
+
+    def headers() -> Dict[str, str]:
+        return {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
+                'Referrer-Policy': 'no-referrer'}
+
+    @app.middleware('http')
+    async def page_key_gate(request: Request, call_next):
+        """Through Tailscale (the phone) every page and call needs the key;
+        ``?k=<key>`` on any page puts it in the cookie."""
+        k = request.query_params.get('k')
+        if request.method == 'GET' and k:
+            if not _secrets.compare_digest(k.encode(), key.encode()):
+                return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
+            r = RedirectResponse(request.url.path, 303, headers=headers())
+            r.set_cookie(COOKIE, key, httponly=True, samesite='strict',
+                         max_age=400 * 86400, path='/',
+                         secure=request.url.scheme == 'https'
+                         or not from_this_pc(request.headers))
+            return r
+        ok = has_key(request)
+        request.state.page_key_ok = ok
+        name = host_name(request.headers.get('host', ''))
+        if (name in public() and not request.url.path.startswith('/api/agent/')
+                and not ok):
+            return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
+        return await call_next(request)
+
+    def refused(request: Request, sensitive: bool = False,
+                post: bool = False) -> Optional[Response]:
+        if host_name(request.headers.get('host', '')) not in (
+                set(LOCAL_NAMES) | public()):
+            return JSONResponse({'ok': False, 'error': 'forbidden'}, 403)
+        if not has_key(request):
             return JSONResponse({'ok': False, 'error': 'forbidden'}, 403)
         if post and not request.headers.get('content-type', '').startswith(
                 'application/json'):
@@ -562,35 +720,19 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                                  'entered on the farm PC itself'}, 403)
         return None
 
-    def headers() -> Dict[str, str]:
-        return {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
-                'Referrer-Policy': 'no-referrer'}
-
     @app.get('/setup', response_class=HTMLResponse)
-    async def setup_page(request: Request, k: str = ''):
-        if host_name(request.headers.get('host', '')) not in allowed:
-            return JSONResponse({'error': 'forbidden'}, 403)
-        if k:
-            if not _secrets.compare_digest(k.encode(), key.encode()):
-                return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
-            # the key goes into a cookie and out of the address bar
-            r = RedirectResponse('/setup', 303, headers=headers())
-            r.set_cookie(COOKIE, key, httponly=True, samesite='strict',
-                         max_age=400 * 86400, path='/')
-            return r
+    async def setup_page(request: Request):
         if refused(request):
             return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
         return HTMLResponse(PAGE.read_text('utf-8'), headers=headers())
 
-    def answer(fn, *args):
-        async def go():
-            try:
-                return JSONResponse(await run_in_threadpool(fn, *args),
-                                    headers=headers())
-            except (ValueError, KeyError, OSError) as e:
-                return JSONResponse({'ok': False, 'error': str(e)}, 400,
-                                    headers=headers())
-        return go()
+    async def answer(fn, *args):
+        try:
+            return JSONResponse(await run_in_threadpool(fn, *args),
+                                headers=headers())
+        except (ValueError, KeyError, OSError) as e:
+            return JSONResponse({'ok': False, 'error': str(e)}, 400,
+                                headers=headers())
 
     async def body(request: Request) -> Dict:
         raw = await request.body()
@@ -607,7 +749,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         if bad:
             return bad
         s = await run_in_threadpool(wizard.state)
-        # the page shows credential forms only where they can be used
+        # the page shows credential forms (and the phone's QR code) only
+        # where they can be used
         s['credentials_here'] = from_this_pc(request.headers)
         return JSONResponse(s, headers=headers())
 
@@ -620,7 +763,43 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         return JSONResponse(job.view(since) if job else None,
                             headers=headers())
 
-    # (name, needs this PC, what it does with the body)
+    @app.get('/api/setup/phone-qr')
+    async def phone_qr(request: Request):
+        # (it holds the key: shown on this PC only)
+        bad = refused(request, sensitive=True)
+        if bad:
+            return bad
+        try:
+            svg = qr_svg(wizard.phone_link(key))
+        except ValueError as e:
+            return JSONResponse({'ok': False, 'error': str(e)}, 400)
+        return Response(svg, media_type='image/svg+xml', headers=headers())
+
+    @app.get('/api/setup/app-link')
+    async def app_link(request: Request):
+        """The link that hands the planner's address + key to the app (for a
+        caller that has the key already, e.g. the phone's browser)."""
+        bad = refused(request)
+        if bad:
+            return bad
+        from urllib.parse import urlencode
+        base = wizard.phone.get('url') or ''
+        if not base:
+            return JSONResponse({'ok': False, 'error': 'not served to the phone yet'}, 400)
+        return JSONResponse({'link': f'{APP_SCHEME}://connect?' + urlencode(
+            {'u': base, 'k': key})}, headers=headers())
+
+    @app.get('/app/planner.apk')
+    async def app_file(request: Request):
+        bad = refused(request)
+        if bad:
+            return bad
+        if not APP_FILE.is_file():
+            return JSONResponse({'ok': False, 'error': 'the app is not built yet'}, 404)
+        return FileResponse(str(APP_FILE), media_type='application/vnd.android.package-archive',
+                            filename='planner.apk')
+
+    # (name, this PC only, what it does with the body)
     calls = {
         'refresh': (False, lambda b: (wizard.refresh(), wizard.state())[1]),
         'secret': (True, lambda b: _stored(wizard, wizard.store_secret(
@@ -636,6 +815,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         'tick': (False, lambda b: {'ok': True, 'note': wizard.tick(b['key'])}),
         'show-vm': (False, lambda b: {'ok': True,
                                       'note': wizard.show_vm(b['vm'])}),
+        'phone-check': (False, lambda b: wizard.phone_check()),
+        'phone-serve': (True, lambda b: wizard.phone_serve()),
     }
 
     @app.post('/api/setup/{name}')
@@ -658,4 +839,3 @@ def add_setup_routes(app, wizard: Wizard, key: str,
 def _stored(wizard: Wizard, note: str) -> Dict:
     wizard.refresh()
     return {'ok': True, 'note': note}
-

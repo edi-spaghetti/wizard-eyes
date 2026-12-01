@@ -33,7 +33,10 @@ function Find-Uv {
 $have = $null
 if (Test-Path $python) {
     $have = & $python -c "import sys; print('%d.%d' % sys.version_info[:2])"
-    $ok = & $python -c "import fastapi, uvicorn; print('ok')" 2>$null
+    # (PS 5.1: a native command's stderr is a terminating error under 'Stop', even with 2>$null)
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $ok = & $python -c "import fastapi, uvicorn, segno; print('ok')" 2>$null
+    $ErrorActionPreference = $old
     Write-Host "Planner venv: $venv (Python $have, packages $(if ($ok -eq 'ok') { 'installed' } else { 'missing' }))"
 } else {
     Write-Host "No planner venv yet ($venv)"
