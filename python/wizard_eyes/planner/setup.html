@@ -160,7 +160,7 @@ function secretForm(s) {
       <div><button data-save="${t}">Save</button></div></div>`;
   if (s.kind === 'r2') return `<div class="form">
       <div class="row">${open}<span class="detail">R2 &rarr; Manage API tokens: a <b>read-only</b> token for the bucket.</span></div>
-      <input type="text" placeholder="account ID" data-part="${t}" autocomplete="off">
+      <input type="text" placeholder="account ID (32 hex characters, not the token's name)" data-part="${t}" autocomplete="off">
       <input type="text" placeholder="bucket" value="wizard-eyes-assets" data-part="${t}" autocomplete="off">
       <input type="text" placeholder="access key ID" data-part="${t}" autocomplete="off">
       <input type="password" placeholder="secret access key" data-secret="${t}" autocomplete="off">

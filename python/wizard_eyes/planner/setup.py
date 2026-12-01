@@ -97,6 +97,12 @@ def check_secret(kind: str, user: str, secret: str) -> Optional[str]:
         parts = user.split('/')
         if len(parts) != 3 or not all(re.fullmatch(r'[\w.-]+', p) for p in parts):
             return 'account ID, bucket and access key ID are all needed (letters, digits, - . _)'
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', parts[0]):
+            return ('the account ID is 32 hex characters (Cloudflare dashboard > R2 > '
+                    'Account details, or the S3 endpoint https://<account ID>.r2.cloudflarestorage.com), '
+                    "not the token's name")
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', parts[2]):
+            return 'the access key ID is 32 hex characters (shown once when the token is made)'
         if not re.fullmatch(r'[0-9a-fA-F]{32,128}', secret.strip()):
             return 'the secret access key is a long hex string (R2 > Manage API tokens)'
     if kind == 'vpn':

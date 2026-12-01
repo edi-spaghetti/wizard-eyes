@@ -321,3 +321,25 @@ class TestRoutes(WizardCase):
         self.assertEqual(status, 200, r)
         self.assertEqual(self.call('POST', '/api/setup/nope', {}, key='sekrit')[0], 404)
 
+
+
+class R2CredentialShapeTest(TestCase):
+    """The account ID is the 32-hex Cloudflare account, not the token's name
+    (cold start 2026-12-01: 'WE-coldstart' went in, R2 then failed its TLS
+    handshake at https://WE-coldstart.r2.cloudflarestorage.com)."""
+
+    HEX = '0123456789abcdef' * 2
+
+    def test_good(self):
+        self.assertIsNone(wz.check_secret(
+            'r2', f'{self.HEX}/wizard-eyes-assets/{self.HEX}', self.HEX * 2))
+
+    def test_token_name_as_account_id(self):
+        problem = wz.check_secret(
+            'r2', f'WE-coldstart/wizard-eyes-assets/{self.HEX}', self.HEX * 2)
+        self.assertIn('account ID', problem)
+
+    def test_bad_access_key_id(self):
+        problem = wz.check_secret(
+            'r2', f'{self.HEX}/wizard-eyes-assets/nope', self.HEX * 2)
+        self.assertIn('access key ID', problem)
