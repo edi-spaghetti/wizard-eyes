@@ -201,7 +201,17 @@ Add-Step 'engine' 'Engine: Python, venv, packages, R2 asset config' {
 } {
     $engineArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $fm.Engine 'setup.ps1'))
     if ($Yes) { $engineArgs += '-NonInteractive' }
-    & powershell.exe @engineArgs
+    # R2 read access stored by the setup wizard: the engine setup writes config\assets.local.json from it
+    $r2 = Get-R2Credential
+    if ($r2) {
+        $env:WIZARD_ASSETS_R2_ACCOUNT_ID = $r2.account_id; $env:WIZARD_ASSETS_R2_BUCKET = $r2.bucket
+        $env:WIZARD_ASSETS_R2_ACCESS_KEY_ID = $r2.access_key_id; $env:WIZARD_ASSETS_R2_SECRET_ACCESS_KEY = $r2.secret_access_key
+    }
+    try { & powershell.exe @engineArgs }
+    finally {
+        Remove-Item Env:WIZARD_ASSETS_R2_ACCOUNT_ID, Env:WIZARD_ASSETS_R2_BUCKET, Env:WIZARD_ASSETS_R2_ACCESS_KEY_ID, Env:WIZARD_ASSETS_R2_SECRET_ACCESS_KEY -ErrorAction SilentlyContinue
+        $r2 = $null
+    }
 }
 
 Add-Step 'accounts' "Accounts ($(Split-Path $fm.LocalPath -Leaf), not in git)" {

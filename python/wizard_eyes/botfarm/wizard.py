@@ -86,6 +86,12 @@ def check_secret(kind: str, user: str, secret: str) -> Optional[str]:
             return 'the user must be the email address'
         if not re.fullmatch(r'[a-z]{16}', re.sub(r'\s', '', secret)):
             return 'an app password is 16 letters (Google refuses the normal password)'
+    if kind == 'r2':
+        parts = user.split('/')
+        if len(parts) != 3 or not all(re.fullmatch(r'[\w.-]+', p) for p in parts):
+            return 'account ID, bucket and access key ID are all needed (letters, digits, - . _)'
+        if not re.fullmatch(r'[0-9a-fA-F]{32,128}', secret.strip()):
+            return 'the secret access key is a long hex string (R2 > Manage API tokens)'
     if kind == 'vpn':
         bad = wireguard_problems(secret)
         if bad:
@@ -317,7 +323,7 @@ class Wizard:
 
     def store_secret(self, target: str, user: str, secret: str) -> str:
         s = self.known_secret(target)
-        if not s or s['kind'] not in ('telegram', 'jagex', 'gmail', 'vpn'):
+        if not s or s['kind'] not in ('telegram', 'jagex', 'gmail', 'vpn', 'r2'):
             raise ValueError(f'not a secret this wizard stores: {target}')
         why = check_secret(s['kind'], user, secret)
         if why:
@@ -325,6 +331,9 @@ class Wizard:
         if s['kind'] == 'vpn':
             wincred.write(target, secret.strip())
             note = f'stored (server {wireguard_endpoint(secret)})'
+        elif s['kind'] == 'r2':
+            wincred.write(target, secret.strip(), user=user.strip())
+            note = 'stored (the engine step writes config\\assets.local.json from it)'
         elif s['kind'] == 'telegram':
             wincred.write(target, secret.strip(), user='bot')
             note = 'stored'
@@ -544,6 +553,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {'ok': False, 'error': str(e)})
 
 
+def open_page(url: str):
+    """Chrome if it's installed (Windows' default browser may be another),
+    else the default browser."""
+    for base in (os.environ.get('PROGRAMFILES', ''), os.environ.get('PROGRAMFILES(X86)', ''),
+                 os.environ.get('LOCALAPPDATA', '')):
+        chrome = Path(base, 'Google', 'Chrome', 'Application', 'chrome.exe')
+        if base and chrome.is_file():
+            subprocess.Popen([str(chrome), url])
+            return
+    webbrowser.open(url)
+
+
 PAGE_PATH = Path(__file__).with_name('wizard.html')
 PAGE = ''
 
@@ -568,7 +589,7 @@ def main(argv=None):
     url = f'http://127.0.0.1:{args.port}/?k={Handler.key}'
     print(f'Setup wizard for {wizard.definition.get("name")}: {url}', flush=True)
     if not args.no_browser:
-        webbrowser.open(url)
+        open_page(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

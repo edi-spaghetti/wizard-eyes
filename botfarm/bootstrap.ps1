@@ -34,7 +34,13 @@ param(
     # only check and report
     [switch]$Look,
     # stop after cloning
-    [switch]$NoSetup
+    [switch]$NoSetup,
+    # the branch to clone of both repos (default: each repo's default branch)
+    [string]$Branch,
+    # open the setup wizard (a page) instead of running setup.ps1 in this window
+    [switch]$Wizard,
+    # only these roles of the farm (with -Wizard)
+    [string[]]$Roles = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -100,7 +106,7 @@ foreach ($url in $EngineRepo, $FarmRepo) {
     if (Test-Path (Join-Path $dir '.git')) { Write-Ok "$name at $dir"; continue }
     if ($Look) { Write-Todo "$name would be cloned to $dir"; continue }
     New-Item -ItemType Directory -Force $Root | Out-Null
-    git clone -q $url $dir
+    if ($Branch) { git clone -q -b $Branch $url $dir } else { git clone -q $url $dir }
     if ($LASTEXITCODE -ne 0) { throw "git clone $url failed" }
     Write-Ok "$name cloned to $dir"
 }
@@ -109,6 +115,13 @@ $farm = Join-Path $dirs[$FarmRepo] $FarmFolder
 if (-not $Look -and -not (Test-Path (Join-Path $farm 'farm.json'))) { throw "No farm.json in $farm (check -FarmFolder)" }
 
 Write-Step '4. Farm setup'
+if ($Wizard -and -not $Look) {
+    $w = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $engine 'botfarm\wizard.ps1'), '-Farm', $farm)
+    if ($Roles) { $w += @('-Roles', ($Roles -join ',')) }
+    Write-Info 'the setup wizard opens in the browser; keep this window open while you use it'
+    & powershell.exe @w
+    exit $LASTEXITCODE
+}
 $setup = Join-Path $engine 'botfarm\setup.ps1'
 if ($NoSetup) { Write-Info "skipped (-NoSetup); next: powershell -ExecutionPolicy Bypass -File `"$setup`" -Farm `"$farm`""; return }
 $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $setup, '-Farm', $farm)

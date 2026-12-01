@@ -926,6 +926,7 @@ $SecretLinks = @{
     telegram = 'https://t.me/BotFather'
     jagex    = 'https://account.jagex.com/'
     gmail    = 'https://myaccount.google.com/apppasswords'
+    r2       = 'https://dash.cloudflare.com/?to=/:account/r2/api-tokens'
 }
 
 # Every secret the farm needs (and the optional ones), checked. -Online also asks Telegram whether its
@@ -1000,11 +1001,25 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
         $g = $null
     }
 
-    # read-only asset storage config (a file, not a secret in Credential Manager)
+    # read-only asset storage (R2): the engine's config\assets.local.json, written by the engine step from
+    # the Credential Manager entry wizard-eyes/r2 (the setup wizard's form) or typed into engine setup.ps1
     $cfg = Join-Path $Farm.Engine 'config\assets.local.json'
-    if (Test-Path $cfg) { Add 'config\assets.local.json' 'assets (R2, read-only into the VMs)' 'ok' '' '' 'assets' }
-    else { Add 'config\assets.local.json' 'assets (R2, read-only into the VMs)' 'missing' '' 'engine setup.ps1' 'assets' }
+    $how = "Cloudflare dashboard > R2 > Manage API tokens: a READ-ONLY token for the bucket; then the setup wizard, or engine setup.ps1"
+    if (Test-Path $cfg) { Add $R2Credential 'assets (R2, read-only into the VMs)' 'ok' 'config\assets.local.json' '' 'r2' }
+    elseif (Get-R2Credential) { Add $R2Credential 'assets (R2, read-only into the VMs)' 'ok' 'stored; written to config\assets.local.json by the engine step' '' 'r2' }
+    else { Add $R2Credential 'assets (R2, read-only into the VMs)' 'missing' '' $how 'r2' }
     $out
+}
+
+# R2 read-only access for the asset store: user = "<account id>/<bucket>/<access key id>", secret = the
+# secret access key. Returns a hashtable or $null.
+$R2Credential = 'wizard-eyes/r2'
+function Get-R2Credential {
+    $secret = Get-StoredSecret $R2Credential
+    if (-not $secret) { return $null }
+    $parts = "$(Get-StoredUser $R2Credential)" -split '/'
+    if ($parts.Count -ne 3) { return $null }
+    @{ account_id = $parts[0]; bucket = $parts[1]; access_key_id = $parts[2]; secret_access_key = $secret }
 }
 
 Export-ModuleMember -Function * -Variable GuestDrop, VmCredential

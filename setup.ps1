@@ -354,6 +354,20 @@ function Step-AssetConfig {
         Set-Result 'Asset config' 'ok' 'existing file'
         return
     }
+    if ($fromEnv -and $NonInteractive) {
+        # (the setup wizard passes them from Credential Manager): kept as the file, which the bot farm
+        # also copies into its VMs (read-only token)
+        $bucket = if ($env:WIZARD_ASSETS_R2_BUCKET) { $env:WIZARD_ASSETS_R2_BUCKET } else { 'wizard-eyes-assets' }
+        $data = [ordered]@{
+            backend = 'r2'; local_dir = ''
+            r2 = [ordered]@{ account_id = $env:WIZARD_ASSETS_R2_ACCOUNT_ID; bucket = $bucket
+                             access_key_id = $env:WIZARD_ASSETS_R2_ACCESS_KEY_ID; secret_access_key = $env:WIZARD_ASSETS_R2_SECRET_ACCESS_KEY }
+        }
+        Write-Utf8NoBom $config ($data | ConvertTo-Json -Depth 4)
+        Write-Ok "Wrote $config from WIZARD_ASSETS_* (gitignored)"
+        Set-Result 'Asset config' 'ok' 'written from environment'
+        return
+    }
     if ($fromEnv -and -not $Reconfigure) {
         Write-Ok 'Using WIZARD_ASSETS_* environment variables'
         Set-Result 'Asset config' 'ok' 'environment'

@@ -154,6 +154,13 @@ function secretForm(s) {
       <input type="email" placeholder="email address" data-user="${t}" autocomplete="off">
       <input type="password" placeholder="16-letter app password" data-secret="${t}" autocomplete="off">
       <div><button data-save="${t}">Save</button></div></div>`;
+  if (s.kind === 'r2') return `<div class="form">
+      <div class="row">${open}<span class="detail">R2 &rarr; Manage API tokens: a <b>read-only</b> token for the bucket.</span></div>
+      <input type="text" placeholder="account ID" data-part="${t}" autocomplete="off">
+      <input type="text" placeholder="bucket" value="wizard-eyes-assets" data-part="${t}" autocomplete="off">
+      <input type="text" placeholder="access key ID" data-part="${t}" autocomplete="off">
+      <input type="password" placeholder="secret access key" data-secret="${t}" autocomplete="off">
+      <div><button data-save="${t}">Save</button></div></div>`;
   if (s.kind === 'account') return `<div class="form">
       <input type="text" placeholder="game account display name" data-account="${esc(s.role)}" autocomplete="off">
       <div><button data-saveacct="${esc(s.role)}">Save</button></div></div>`;
@@ -212,7 +219,9 @@ document.addEventListener('click', async (e) => {
       const t = b.dataset.save;
       const u = document.querySelector(`[data-user="${CSS.escape(t)}"]`);
       const p = document.querySelector(`[data-secret="${CSS.escape(t)}"]`);
-      const r = await api('/api/secret', {target: t, user: u ? u.value : '', secret: p.value});
+      const parts = [...document.querySelectorAll(`[data-part="${CSS.escape(t)}"]`)].map(i => i.value.trim());
+      const user = parts.length ? parts.join('/') : (u ? u.value : '');
+      const r = await api('/api/secret', {target: t, user, secret: p.value});
       p.value = ''; say(t, r.note, 'ok'); await load();
     } else if (b.dataset.conf) {
       const r = await api('/api/conf', {target: b.dataset.target, name: b.dataset.conf});
