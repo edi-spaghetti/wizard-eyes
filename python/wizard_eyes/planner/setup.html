@@ -70,6 +70,16 @@
   #pill { position:fixed; right:18px; bottom:18px; z-index:9; display:none; background:var(--act); color:var(--card);
           border:0; border-radius:20px; padding:8px 14px; box-shadow:0 4px 14px rgba(0,0,0,.25); font-size:13px; }
   #pill.show { display:block; }
+  /* help popup */
+  dialog#help { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink);
+                width:min(640px, calc(100% - 32px)); max-height:86vh; padding:16px 20px; box-shadow:0 12px 40px rgba(0,0,0,.25); }
+  dialog#help::backdrop { background:rgba(10,14,20,.45); }
+  #help h3 { margin:0 0 8px; font-size:17px; }
+  #help h4 { margin:14px 0 4px; font-size:14px; }
+  #help ol, #help ul { margin:4px 0; padding-left:20px; }
+  #help li { margin:3px 0; }
+  #help code { background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:13px; }
+  #help .warn { border-left:3px solid var(--todo); padding:4px 10px; margin-top:10px; font-size:13px; }
 </style>
 </head>
 <body>
@@ -99,6 +109,10 @@
     <pre id="log">Nothing run yet.</pre>
   </section>
 </main>
+<dialog id="help" aria-labelledby="helptitle">
+  <div class="row" style="justify-content:space-between"><h3 id="helptitle"></h3><button id="helpclose">Close</button></div>
+  <div id="helpbody"></div>
+</dialog>
 <div id="shade"><div id="prog" role="dialog" aria-labelledby="progtitle">
   <div class="row" style="justify-content:space-between">
     <h3 id="progtitle">Running</h3>
@@ -106,6 +120,7 @@
       <button id="progstop">Stop</button><button id="proghide">Hide</button></div>
   </div>
   <div class="detail" id="progsummary" style="margin:4px 0 8px"></div>
+  <div><button id="proghelp" data-help="mail" style="display:none;margin-bottom:8px">How do I get an app password?</button></div>
   <div id="stages"></div>
   <div id="beat"><span class="dot"></span><span id="beattext"></span></div>
 </div></div>
@@ -154,7 +169,7 @@ function secretForm(s) {
       <input type="password" placeholder="password" data-secret="${t}" autocomplete="new-password">
       <div class="row"><button data-save="${t}">Save</button>${open}</div></div>`;
   if (s.kind === 'gmail' || s.kind === 'mail') return `<div class="form">
-      <div class="row">${open}<span class="detail">The account's own mailbox (the launcher sign-in reads its codes).
+      <div class="row"><button data-help="mail">How do I get an app password?</button>${open}<span class="detail">The account's own mailbox (the launcher sign-in reads its codes).
         Gmail: 2-Step Verification on, then make an app password. It's tried with a real mail login before it's kept.</span></div>
       <input type="email" placeholder="email address" data-user="${t}" autocomplete="off">
       <input type="password" placeholder="app password" data-secret="${t}" autocomplete="off">
@@ -200,7 +215,8 @@ function renderSteps() {
         <span class="name">${esc(s.name)}</span>
         ${!s.ok ? `<button data-run="${esc(s.name)}" ${busy ? 'disabled' : ''}>Run</button>
           <label class="skip"><input type="checkbox" data-skip="${esc(s.name)}" ${skips.has(s.name) ? 'checked' : ''}>skip this time</label>` : ''}
-        ${s.vm ? `<button data-vm="${esc(s.vm)}">Show ${esc(s.vm)}</button>` : ''}</div>
+        ${s.vm ? `<button data-vm="${esc(s.vm)}">Show ${esc(s.vm)}</button>` : ''}
+        ${!s.ok && s.name.startsWith('mailbox:') ? '<button data-help="mail">How?</button>' : ''}</div>
       <div class="detail">${esc(s.title)}</div>
       <div class="detail">${esc(s.detail)}</div>${items}</div>`;
   }).join('') || '<div class="detail">Checking&hellip;</div>';
@@ -258,8 +274,50 @@ function say(target, text, cls) {
   if (el) { el.className = 'msg ' + (cls || ''); el.textContent = text; }
 }
 
+const HELP = {
+  mail: ['A Gmail app password', `
+    <div class="detail">An app password is a separate 16-letter password Google gives you so a program (here, the farm PC)
+      can read the mailbox. Google only offers it once 2-Step Verification is on, so that comes first. Do this in a browser
+      on this PC, signed in to the <b>new</b> Gmail account.</div>
+    <h4>1. Turn on 2-Step Verification</h4>
+    <ol>
+      <li>Open <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">myaccount.google.com/security</a>.</li>
+      <li>Check the picture at the top right is the <b>new</b> account (click it to switch if not).</li>
+      <li>Under <i>How you sign in to Google</i>: <b>2-Step Verification</b> &rarr; <b>Turn on</b>. Google texts a code to a
+        phone number; type it in.</li>
+    </ol>
+    <h4>2. Make the app password</h4>
+    <ol>
+      <li>Open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>
+        (still the new account).</li>
+      <li>App name: anything, e.g. <code>farm</code> &rarr; <b>Create</b>.</li>
+      <li>Google shows 16 letters in four groups (like <code>abcd efgh ijkl mnop</code>). Copy them: they're shown only once
+        (lost? make another the same way).</li>
+    </ol>
+    <h4>3. Enter it here</h4>
+    <ol>
+      <li>In <i>new mailbox for the &hellip; account</i>: the new Gmail address, and the 16 letters as the app password
+        (spaces don't matter).</li>
+      <li><b>Save</b>: the page logs in to the mailbox to check it, and says it's stored.</li>
+      <li>Then <b>Run</b> again: setup goes on to the launcher, where you make the Jagex account with this address.</li>
+    </ol>
+    <div class="warn"><b>"The setting you are looking for is not available"</b> on the app passwords page: 2-Step
+      Verification isn't on yet, or the page is open on another Google account. Finish step 1 on the new account, then try again.</div>
+    <div class="warn"><b>Google refused the address / password</b> when saving: use the app password, not the account's
+      normal one. If Gmail shows an IMAP setting (Settings &rarr; See all settings &rarr; Forwarding and POP/IMAP), it must be
+      on; newer accounts have IMAP always on and may not show it.</div>`],
+};
+function showHelp(topic) {
+  const h = HELP[topic]; if (!h) return;
+  $('helptitle').textContent = h[0];
+  $('helpbody').innerHTML = h[1];
+  $('help').showModal();
+}
+
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.help) { showHelp(b.dataset.help); return; }
+  if (b.id === 'helpclose') { $('help').close(); return; }
   try {
     if (b.dataset.save) {
       const t = b.dataset.save;
@@ -376,6 +434,7 @@ function renderProgress(j) {
     $('beat').className = ''; $('beattext').textContent = `Took ${dur(total)}`;
     $('progstop').disabled = true;
   }
+  $('proghelp').style.display = (!j.running && waiting && waiting.name.startsWith('mailbox:')) ? '' : 'none';
   $('shade').classList.toggle('show', !progHidden && progShownFor === j.id);
   const cur = (j.stages || []).filter(s => ['checking', 'running'].includes(s.state)).pop();
   $('pill').textContent = j.running ? `Running: ${cur ? cur.name : '…'} · ${dur(total)} — show` : `${$('progtitle').textContent} — show`;
