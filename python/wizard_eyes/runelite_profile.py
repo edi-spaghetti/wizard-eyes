@@ -8,6 +8,7 @@ The settings the engine cares about are listed in
 ``config/runelite_required.json``. Only those keys are compared, so the rest of
 your profile (bank tags, menu swaps, other plugins) can be whatever you like.
 """
+import hashlib
 import json
 import logging
 import os
@@ -176,6 +177,10 @@ def import_profile(properties_path: str, name: str = 'naughty',
                  'active': False, 'rev': -1}
         profiles.append(entry)
     path = os.path.join(profiles_dir, f"{name}-{entry['id']}.properties")
+    if os.path.isfile(path) and _sha256(path) != _sha256(properties_path):
+        # keep what was there (e.g. settings changed by hand in this VM)
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        shutil.copyfile(path, f'{path}.bak-{stamp}')
     shutil.copyfile(properties_path, path)
     if activate:
         for p in profiles:
@@ -184,9 +189,60 @@ def import_profile(properties_path: str, name: str = 'naughty',
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, separators=(',', ':'))
     os.replace(tmp, index)
+    _write_reference_marker(profiles_dir, name, _sha256(properties_path))
     logger.info(f'RuneLite profile "{name}" imported'
                 f'{" and activated" if activate else ""}')
     return Profile(name=name, id=entry['id'], path=path)
+
+
+REFERENCE_MARKER = 'wizard-eyes-reference.json'
+"""Written next to profiles.json at each import: which reference file (by
+hash) each profile name was last imported from, so a changed reference is
+imported again and an unchanged one is not."""
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read_reference_marker(profiles_dir: str) -> Dict[str, str]:
+    try:
+        with open(os.path.join(profiles_dir, REFERENCE_MARKER), 'r',
+                  encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_reference_marker(profiles_dir: str, name: str, sha: str):
+    data = _read_reference_marker(profiles_dir)
+    data[name] = sha
+    with open(os.path.join(profiles_dir, REFERENCE_MARKER), 'w',
+              encoding='utf-8') as f:
+        json.dump(data, f, indent=1)
+
+
+def reference_is_current(properties_path: str, name: str = 'naughty',
+                         runelite_dir: Optional[str] = None) -> bool:
+    """Was profile ``name`` last imported from this very file (same content)?
+    Also true when the profile file is byte-identical to it (and then
+    recorded, so a later RuneLite rewrite doesn't count as a change)."""
+    runelite_dir = runelite_dir or default_runelite_dir()
+    profiles_dir = os.path.join(runelite_dir, 'profiles2')
+    sha = _sha256(properties_path)
+    if _read_reference_marker(profiles_dir).get(name) == sha:
+        return True
+    current = active_profile(runelite_dir)
+    if (current and current.name == name and os.path.isfile(current.path)
+            and _sha256(current.path) == sha):
+        _write_reference_marker(profiles_dir, name, sha)
+        return True
+    return False
 
 
 def fix_profile(path: str, rules: List['Rule']) -> List[str]:

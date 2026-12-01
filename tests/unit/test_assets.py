@@ -114,6 +114,32 @@ class TestPublish(AssetTestCase):
         # old blob kept for rollback
         self.assertTrue(self.storage.exists(blob_key(hash_bytes(b'frame'))))
 
+    def test_publish_only_keeps_other_entries(self):
+        self.publish()
+        partial = os.path.join(self.tmp, 'partial')
+        write(partial, 'tabs/inventory/frame.npy', b'frame v3')
+
+        result = AssetManager(partial, self.storage).publish(
+            RULES, only=['tabs/inventory/frame.npy'])
+
+        self.assertEqual(result.changed, ['tabs/inventory/frame.npy'])
+        self.assertEqual(result.removed, [])
+        self.assertEqual(result.total_files, 6)
+        manifest = json.loads(read(os.path.join(self.remote, MANIFEST_KEY)))
+        self.assertEqual(len(manifest['files']), 6)
+        self.assertEqual(manifest['files']['tabs/inventory/frame.npy']
+                         ['sha256'], hash_bytes(b'frame v3'))
+        self.assertEqual(manifest['files']['bank/dup_a.npy']['sha256'],
+                         hash_bytes(b'same'))
+
+    def test_publish_only_refuses_missing_or_excluded(self):
+        for key in ('bank/nope.npy', 'tabs/old/frame.npy'):
+            if key.startswith('tabs/old'):
+                write(self.source, key, b'x')
+            with self.assertRaises(ValueError):
+                AssetManager(self.source, self.storage).publish(
+                    RULES, only=[key])
+
     def test_dry_run_writes_nothing(self):
         before = sorted(os.walk(self.source))
         result = AssetManager(self.source, self.storage).publish(

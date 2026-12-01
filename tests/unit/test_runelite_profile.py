@@ -157,6 +157,40 @@ class TestImportProfile(TestCase):
         self.assertEqual(len(self.index()['profiles']), 1)
         self.assertEqual(open(second.path, encoding='utf-8').read(), 'a=b')
 
+    def test_replaced_profile_backed_up_and_reference_tracked(self):
+        p = import_profile(self.src, 'naughty', self.rl)
+        self.assertTrue(runelite_profile.reference_is_current(
+            self.src, 'naughty', self.rl))
+        # RuneLite rewrites the file: still the same reference
+        with open(p.path, 'a', encoding='utf-8') as f:
+            f.write('\nwindow.x=5\n')
+        self.assertTrue(runelite_profile.reference_is_current(
+            self.src, 'naughty', self.rl))
+        # a new reference: not current; importing it keeps a backup
+        with open(self.src, 'w', encoding='utf-8') as f:
+            f.write('banktags.new=1')
+        self.assertFalse(runelite_profile.reference_is_current(
+            self.src, 'naughty', self.rl))
+        import_profile(self.src, 'naughty', self.rl)
+        backups = [n for n in os.listdir(os.path.dirname(p.path))
+                   if '.bak-' in n]
+        self.assertEqual(len(backups), 1)
+        self.assertTrue(runelite_profile.reference_is_current(
+            self.src, 'naughty', self.rl))
+
+    def test_identical_profile_without_marker_counts_as_current(self):
+        p = import_profile(self.src, 'naughty', self.rl)
+        os.remove(os.path.join(self.rl, 'profiles2',
+                               runelite_profile.REFERENCE_MARKER))
+        self.assertTrue(runelite_profile.reference_is_current(
+            self.src, 'naughty', self.rl))
+        with open(p.path, 'a', encoding='utf-8') as f:
+            f.write('\nx=1\n')
+        os.remove(os.path.join(self.rl, 'profiles2',
+                               runelite_profile.REFERENCE_MARKER))
+        self.assertFalse(runelite_profile.reference_is_current(
+            self.src, 'naughty', self.rl))
+
     def test_not_while_runelite_runs(self):
         with mock.patch.object(runelite_profile, 'runelite_running',
                                return_value=True):

@@ -305,12 +305,17 @@ class AssetManager:
                 if k not in manifest.files]
         return result
 
-    def publish(self, rules: IncludeRules,
-                dry_run: bool = False) -> PublishResult:
+    def publish(self, rules: IncludeRules, dry_run: bool = False,
+                only: Optional[List[str]] = None) -> PublishResult:
         """Hash local files, upload new blobs and a new manifest.
 
         Blobs are never deleted, so old manifests stay restorable.
         In dry-run mode nothing is written locally or remotely.
+
+        :param only: publish just these keys (data-relative paths): every
+            other entry of the remote manifest is kept as it is, so this is
+            safe from a data directory that holds only some of the assets.
+            Each key must exist locally and pass ``rules``.
         """
         result = PublishResult()
         if self.storage is None and not dry_run:
@@ -326,8 +331,21 @@ class AssetManager:
         known_blobs = {e['sha256'] for e in previous.files.values()}
 
         manifest = Manifest(generated_at=Manifest.now())
+        if only is not None:
+            keys = []
+            for key in only:
+                key = to_key(key, self.data_dir)
+                if key is None or not os.path.isfile(self.local_path(key)):
+                    raise ValueError(f'Not a file in the data directory: {key}')
+                if not rules.matches(key):
+                    raise ValueError(f'Not a published asset (rules): {key}')
+                keys.append(key)
+            manifest.files = {k: dict(v) for k, v in previous.files.items()}
+            result.unchanged = len(set(previous.files) - set(keys))
+        else:
+            keys = rules.scan(self.data_dir)
         with self._bulk():
-            for key in rules.scan(self.data_dir):
+            for key in keys:
                 path = self.local_path(key)
                 size = os.path.getsize(path)
                 sha = self.local_sha(key, update_index=not dry_run)
@@ -355,6 +373,10 @@ class AssetManager:
                 result.uploaded_bytes += size
 
         result.removed = sorted(set(previous.files) - set(manifest.files))
+        if only is not None:
+            result.total_files = len(manifest.files)
+            result.total_bytes = sum(e.get('size', 0)
+                                     for e in manifest.files.values())
         result.manifest = manifest
 
         if not dry_run:

@@ -1,6 +1,6 @@
 """Manage remote assets for the data directory.
 
-    python utility/assets.py publish [--dry-run]
+    python utility/assets.py publish [--dry-run] [--only KEY ...]
     python utility/assets.py sync [--prefix tabs/]
     python utility/assets.py status
 
@@ -49,6 +49,10 @@ def main(argv=None):
     p = sub.add_parser('publish', help='Upload changed assets and manifest')
     p.add_argument('--dry-run', action='store_true',
                    help='Show what would happen without writing anything')
+    p.add_argument('--only', nargs='+', metavar='KEY',
+                   help='Publish just these files (data-relative, e.g. '
+                        'runelite/naughty.properties) and keep every other '
+                        'manifest entry: safe from a partial data dir')
     p = sub.add_parser('sync', help='Download all (or some) assets')
     p.add_argument('--prefix', default='',
                    help='Only sync keys starting with this, e.g. tabs/')
@@ -72,7 +76,7 @@ def main(argv=None):
     print(f'Storage:  {storage!r}')
 
     if args.command == 'publish':
-        r = manager.publish(rules, dry_run=args.dry_run)
+        r = manager.publish(rules, dry_run=args.dry_run, only=args.only)
         print_list('New', r.new, args.limit)
         print_list('Changed', r.changed, args.limit)
         print_list('Removed', r.removed, args.limit)

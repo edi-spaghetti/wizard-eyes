@@ -6,7 +6,9 @@ Usage:
     python utility/runelite_profile.py --import-profile [X] [--name N]
         # import X (default: the published reference profile, data/runelite/
         # naughty.properties) as the active profile N (default naughty), unless
-        # it already is the active one and passes (RuneLite must be closed)
+        # it already is the active one, was imported from this same reference
+        # (by content) and passes. A changed reference is imported again; the
+        # profile it replaces is kept as .bak-<time>. (RuneLite must be closed)
 
 Exit code is 0 if all required settings match, 1 otherwise.
 """
@@ -18,7 +20,7 @@ from wizard_eyes.file_path_utils import ensure_local, get_root
 from wizard_eyes.runelite_profile import (
     CheckResult, Profile, RuneLiteRunning, active_profile,
     check_active_profile, check_properties, fix_profile, import_profile,
-    load_properties, load_rules, runelite_running,
+    load_properties, load_rules, reference_is_current, runelite_running,
 )
 
 
@@ -37,18 +39,24 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.import_profile is not None:
-        current = active_profile(args.runelite_dir)
-        if current and current.name == args.name and os.path.isfile(current.path):
-            if check_active_profile(args.runelite_dir, args.rules).ok:
-                print(f'Profile {args.name} is already active and passes')
-                changed = [] if runelite_running() else fix_profile(
-                    current.path, load_rules(args.rules))
-                if changed:
-                    print('Set to the expected values: ' + ', '.join(changed))
-                return 0
         source = args.import_profile or os.path.join(
             get_root(), 'data', 'runelite', 'naughty.properties')
         ensure_local(source)
+        if not os.path.isfile(source):
+            print(f'ERROR: reference profile not found: {source}')
+            return 1
+        current = active_profile(args.runelite_dir)
+        if (current and current.name == args.name
+                and os.path.isfile(current.path)
+                and reference_is_current(source, args.name, args.runelite_dir)
+                and check_active_profile(args.runelite_dir, args.rules).ok):
+            print(f'Profile {args.name} is already active, up to date with '
+                  f'the reference and passes')
+            changed = [] if runelite_running() else fix_profile(
+                current.path, load_rules(args.rules))
+            if changed:
+                print('Set to the expected values: ' + ', '.join(changed))
+            return 0
         try:
             profile = import_profile(source, args.name, args.runelite_dir)
         except (RuneLiteRunning, FileNotFoundError) as e:
