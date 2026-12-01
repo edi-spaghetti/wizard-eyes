@@ -40,12 +40,43 @@
   .wide { grid-column: 1 / -1; }
   label.skip { font-size:12px; color:var(--dim); display:flex; gap:4px; align-items:center; }
   .conf { margin-top:6px; padding:6px 8px; border:1px dashed var(--act); border-radius:6px; font-size:13px; }
+  /* progress dialog */
+  #shade { position:fixed; inset:0; background:rgba(10,14,20,.45); display:none; align-items:flex-start; justify-content:center; padding:5vh 16px; z-index:10; }
+  #shade.show { display:flex; }
+  #prog { background:var(--card); border:1px solid var(--line); border-radius:12px; width:min(720px, 100%); max-height:88vh;
+          overflow:auto; padding:16px 18px; box-shadow:0 12px 40px rgba(0,0,0,.25); }
+  #prog h3 { margin:0; font-size:17px; }
+  .stage { display:grid; grid-template-columns: 26px 1fr auto; gap:4px 10px; padding:9px 0; border-top:1px solid var(--line); align-items:center; }
+  .stage:first-child { border-top:0; }
+  .icon { width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; }
+  .i-wait { border:2px solid var(--line); }
+  .i-done { background:var(--ok); color:var(--card); }
+  .i-fail { background:var(--bad); color:var(--card); }
+  .i-skip { border:2px dashed var(--dim); }
+  .i-run { border:3px solid var(--line); border-top-color:var(--act); animation:spin 0.9s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .stage .t { font-weight:600; font-size:14px; }
+  .stage .time { font-size:12px; color:var(--dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .stage .sub { grid-column:2 / 4; font-size:12px; color:var(--dim); overflow-wrap:anywhere; }
+  .bar { grid-column:2 / 4; height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+  .bar > div { height:100%; background:var(--act); transition:width .8s; }
+  .bar.over > div { background:var(--todo); }
+  .live { font-family:Consolas, monospace; font-size:12px; color:var(--ink); grid-column:2 / 4; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  #beat { margin-top:10px; padding:8px 10px; border-radius:6px; font-size:13px; background:var(--bg); display:flex; gap:8px; align-items:center; }
+  #beat .dot { width:9px; height:9px; border-radius:50%; background:var(--ok); }
+  #beat.fresh .dot { animation:pulse 1.5s ease-out infinite; }
+  #beat.quiet .dot { background:var(--todo); }
+  @keyframes pulse { 0% { box-shadow:0 0 0 0 rgba(31,138,76,.6); } 100% { box-shadow:0 0 0 9px rgba(31,138,76,0); } }
+  #pill { position:fixed; right:18px; bottom:18px; z-index:9; display:none; background:var(--act); color:var(--card);
+          border:0; border-radius:20px; padding:8px 14px; box-shadow:0 4px 14px rgba(0,0,0,.25); font-size:13px; }
+  #pill.show { display:block; }
 </style>
 </head>
 <body>
 <header>
   <h1 id="title">Farm setup</h1>
   <span class="sub" id="sub"></span>
+  <span class="chip todo" id="other" style="display:none"></span>
 </header>
 <main>
   <section>
@@ -63,6 +94,17 @@
     <pre id="log">Nothing run yet.</pre>
   </section>
 </main>
+<div id="shade"><div id="prog" role="dialog" aria-labelledby="progtitle">
+  <div class="row" style="justify-content:space-between">
+    <h3 id="progtitle">Running</h3>
+    <div class="row"><span class="time" id="progtime"></span>
+      <button id="progstop">Stop</button><button id="proghide">Hide</button></div>
+  </div>
+  <div class="detail" id="progsummary" style="margin:4px 0 8px"></div>
+  <div id="stages"></div>
+  <div id="beat"><span class="dot"></span><span id="beattext"></span></div>
+</div></div>
+<button id="pill"></button>
 <script>
 const KEY = new URLSearchParams(location.search).get('k');
 const $ = (id) => document.getElementById(id);
@@ -132,7 +174,7 @@ function renderSecrets() {
 }
 
 function renderSteps() {
-  const busy = state.job && state.job.running;
+  const busy = (state.job && state.job.running) || (state.other_runs || []).length > 0;
   $('steps').innerHTML = state.steps.map(s => {
     const items = (s.items || []).map(i => `<div class="row"><label><input type="checkbox" data-tick="${esc(i.key)}" ${i.ticked ? 'checked disabled' : ''}> ${esc(i.text)}</label></div>`).join('');
     return `<div class="item">
@@ -150,6 +192,9 @@ function renderSteps() {
 function render() {
   $('title').textContent = `${state.farm} setup`;
   $('sub').textContent = `roles: ${state.roles.join(', ')} · ${state.checking ? 'checking…' : (state.checked ? 'checked ' + new Date(state.checked * 1000).toLocaleTimeString() : '')}`;
+  const o = state.other_runs || [];
+  $('other').style.display = o.length ? '' : 'none';
+  $('other').textContent = o.length ? `Another setup run is going on this PC (process ${o[0].pid}, started ${o[0].started.replace('T', ' ')}): Run is off until it ends` : '';
   renderSecrets(); renderSteps();
 }
 
@@ -206,14 +251,89 @@ document.addEventListener('change', async (e) => {
 
 async function startJob(step) {
   const j = await api('/api/run', {step, skip: [...skips]});
-  jobId = j.id; jobSeen = 0; $('log').textContent = ''; await load();
+  jobId = j.id; jobSeen = 0; $('log').textContent = ''; progHidden = false; progShownFor = j.id;
+  renderProgress(j); await load();
 }
+
+// --- the progress dialog ---------------------------------------------------
+let progHidden = false, progShownFor = null;
+const dur = (s) => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : (m ? `${m}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`); };
+const about = (s) => s >= 3600 ? `~${Math.round(s / 360) / 10} h` : (s >= 60 ? `~${Math.round(s / 60)} min` : `~${s}s`);
+
+function renderProgress(j) {
+  if (!j) return;
+  const byName = Object.fromEntries((j.stages || []).map(s => [s.name, s]));
+  const names = (j.planned || []).map(p => p.name);
+  for (const s of j.stages || []) if (!names.includes(s.name)) names.push(s.name);
+  const planned = Object.fromEntries((j.planned || []).map(p => [p.name, p]));
+  const skipping = skips;
+  const rows = names.map(n => {
+    const s = byName[n], p = planned[n] || {};
+    let icon = 'i-wait', mark = '', label, time = '', bar = '', live = '';
+    if (!s) {
+      label = !j.running && j.exit !== null ? 'not reached'
+            : skipping.has(n) ? 'will be skipped' : (p.ok ? 'done before; checked again' : 'waiting');
+    } else if (s.state === 'done') { icon = 'i-done'; mark = '&#10003;'; label = s.detail || 'done'; time = dur(s.elapsed); }
+    else if (s.state === 'failed') { icon = 'i-fail'; mark = '!'; label = s.detail || 'not done'; time = dur(s.elapsed); }
+    else if (s.state === 'skipped') { icon = 'i-skip'; label = 'skipped this time'; }
+    else if (s.state === 'checking') { icon = 'i-run'; label = 'checking whether it is done'; time = dur(s.elapsed); }
+    else {   // running: the step's work
+      icon = 'i-run'; label = s.detail ? `doing it (${s.detail})` : 'doing it';
+      const frac = s.elapsed / s.expected, over = frac > 1;
+      time = `${dur(s.elapsed)} of ${about(s.expected)}`;
+      bar = `<div class="bar ${over ? 'over' : ''}"><div style="width:${Math.min(97, Math.max(3, frac * 100))}%"></div></div>`;
+      if (over) label += ' · taking longer than usual';
+      live = s.last_line ? `<div class="live" title="${esc(s.last_line)}">&rsaquo; ${esc(s.last_line)}</div>` : '';
+    }
+    return `<div class="stage"><div class="icon ${icon}">${mark}</div>
+      <div class="t">${esc(n)} <span class="detail" style="font-weight:400">${esc((s && s.title) || p.title || '')}</span></div>
+      <div class="time">${time}</div><div class="sub">${esc(label)}</div>${bar}${live}</div>`;
+  }).join('');
+  $('stages').innerHTML = rows;
+
+  const total = (j.ended || Date.now() / 1000) - j.started;
+  $('progtime').textContent = dur(total);
+  const failed = (j.stages || []).find(s => s.state === 'failed');
+  if (j.running) {
+    const cur = (j.stages || []).filter(s => ['checking', 'running'].includes(s.state)).pop();
+    $('progtitle').textContent = j.title === 'all steps' ? 'Running everything' : `Running ${j.title}`;
+    $('progsummary').textContent = cur ? `Now: ${cur.name}` : 'Starting…';
+    const quiet = j.quiet >= j.quiet_warn;
+    $('beat').className = quiet ? 'quiet' : 'fresh';
+    $('beattext').textContent = quiet
+      ? `No output for ${dur(j.quiet)}. It may be stuck, or it's a quiet part (Windows starting in a VM can take a few minutes). The Stop button ends the run.`
+      : `Working: last output ${dur(j.quiet)} ago`;
+    $('progstop').disabled = false;
+  } else {
+    $('progtitle').textContent = failed || j.exit ? 'Stopped' : 'Finished';
+    $('progsummary').textContent = failed ? `Stopped at ${failed.name}: ${failed.detail}. Sort that out (see the output below), then run again: finished steps are skipped.`
+      : (j.exit ? `setup.ps1 ended with exit code ${j.exit} (see the output).` : 'Every step is done.');
+    $('beat').className = ''; $('beattext').textContent = `Took ${dur(total)}`;
+    $('progstop').disabled = true;
+  }
+  $('shade').classList.toggle('show', !progHidden && progShownFor === j.id);
+  const cur = (j.stages || []).filter(s => ['checking', 'running'].includes(s.state)).pop();
+  $('pill').textContent = j.running ? `Running: ${cur ? cur.name : '…'} · ${dur(total)} — show` : `${$('progtitle').textContent} — show`;
+  $('pill').classList.toggle('show', progHidden && progShownFor === j.id);
+}
+
+$('proghide').onclick = () => { progHidden = true; $('shade').classList.remove('show'); $('pill').classList.add('show'); };
+$('pill').onclick = () => { progHidden = false; $('pill').classList.remove('show'); $('shade').classList.add('show'); };
+$('progstop').onclick = async () => { if (confirm('Stop the run? The step it is on is cut off where it is.')) await api('/api/stop', {}); };
+$('shade').onclick = (e) => { if (e.target.id === 'shade') $('proghide').onclick(); };
 
 async function pollJob() {
   try {
     const j = await api('/api/job?since=' + jobSeen);
     if (j) {
-      if (j.id !== jobId) { jobId = j.id; jobSeen = 0; $('log').textContent = ''; return; }
+      if (j.id !== jobId) {
+        // a run started elsewhere (another tab, or before this page loaded): show its progress if it's going
+        jobId = j.id; jobSeen = 0; $('log').textContent = '';
+        if (j.running) { progShownFor = j.id; progHidden = false; }
+        return;
+      }
+      renderProgress(j);
       const log = $('log');
       const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
       if (j.lines.length) { log.textContent += j.lines.join('\n') + '\n'; jobSeen = j.count; }

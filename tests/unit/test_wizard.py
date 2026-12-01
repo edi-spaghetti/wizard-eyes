@@ -42,6 +42,51 @@ class TestChecks(TestCase):
         self.assertTrue(wz.check_secret('vpn', '', '  '))
 
 
+class TestStages(TestCase):
+
+    @staticmethod
+    def mark(step, state, detail=''):
+        return '@@STEP ' + json.dumps({'step': step, 'state': state,
+                                       'detail': detail})
+
+    def test_steps_followed_from_the_markers(self):
+        m = self.mark
+        j = wz.Job('all steps', [], [{'name': 'tools', 'title': 'Tools'}])
+        for line in ['VMTest farm setup', '== tools: Tools',
+                     m('tools', 'checking'), '   OK   git',
+                     m('tools', 'done', 'git'),
+                     '== vm:wizard-eyes-vm5: VM', m('vm:wizard-eyes-vm5', 'checking'),
+                     '   TODO not built yet',
+                     m('vm:wizard-eyes-vm5', 'running', 'not built yet'),
+                     '== 3. Create',          # new-bot-vm's own lines: just output
+                     '   OK   clone made',
+                     m('vm:wizard-eyes-vm5', 'done', 'provisioned'),
+                     m('hypervisor', 'skipped'),
+                     m('vpn:check', 'checking'),
+                     m('vpn:check', 'running', 'not connected'),
+                     'connecting',
+                     m('vpn:check', 'failed', 'no handshake')]:
+            j.feed(line)
+        stages = {s.name: s for s in j.stages}
+        self.assertEqual(stages['tools'].state, 'done')
+        self.assertEqual(stages['tools'].title, 'Tools')
+        self.assertEqual(stages['vm:wizard-eyes-vm5'].state, 'done')
+        self.assertEqual(stages['vm:wizard-eyes-vm5'].expected, 1200)
+        self.assertEqual(stages['hypervisor'].state, 'skipped')
+        self.assertEqual(stages['vpn:check'].state, 'failed')
+        self.assertEqual(stages['vpn:check'].detail, 'no handshake')
+        self.assertFalse(any(l.startswith('@@STEP') for l in j.lines))
+
+    def test_running_step_shows_its_last_line(self):
+        j = wz.Job('all steps', [])
+        j.feed(self.mark('vm:x', 'checking'))
+        j.feed(self.mark('vm:x', 'running', 'not built yet'))
+        j.feed('waiting for Windows to be logged in')
+        v = j.view()['stages'][0]
+        self.assertEqual(v['state'], 'running')
+        self.assertEqual(v['last_line'], 'waiting for Windows to be logged in')
+
+
 class WizardCase(TestCase):
 
     def setUp(self):

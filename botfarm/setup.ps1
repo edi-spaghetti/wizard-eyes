@@ -62,7 +62,9 @@ param(
     # with -Look: one line of JSON per step ("STEP {name,title,ok,detail}"), for the setup wizard
     [switch]$Json,
     # tick a checklist item ("ROLE:INDEX") as done, then exit (the setup wizard's tick box)
-    [string]$Tick
+    [string]$Tick,
+    # progress lines for the setup wizard (see Write-Mark)
+    [switch]$Markers
 )
 
 $ErrorActionPreference = 'Stop'
@@ -528,19 +530,27 @@ Write-Info "engine $($fm.Engine)"
 if ($Roles) { Write-Info "roles $($fm.Roles.Keys -join ', ') (-Roles)" }
 if (-not $Look) { Remove-ItemProperty -Path $RunOnceKey -Name $RunOnceName -ErrorAction SilentlyContinue }
 
+# -Markers: a line "@@STEP {step, state, detail}" at each change (checking / running / done / failed /
+# skipped), for the setup wizard's progress view; the other output is unchanged
+function Write-Mark([string]$Name, [string]$State, [string]$Detail = '') {
+    if ($Markers) { [Console]::Out.WriteLine('@@STEP ' + (@{ step = $Name; state = $State; detail = $Detail } | ConvertTo-Json -Compress)) }
+}
 $todo = 0; $skipped = 0
 foreach ($s in $Steps) {
     Write-Step "$($s.Name): $($s.Title)"
-    if ($Skip | Where-Object { $s.Name -like $_ }) { Write-Info 'skipped (-Skip)'; $skipped++; continue }
+    if ($Skip | Where-Object { $s.Name -like $_ }) { Write-Info 'skipped (-Skip)'; Write-Mark $s.Name 'skipped'; $skipped++; continue }
+    Write-Mark $s.Name 'checking'
     $r = @(& $s.Check $s.Arg)[-1]
-    if ($r.Ok) { Write-Ok $r.Detail; continue }
+    if ($r.Ok) { Write-Ok $r.Detail; Write-Mark $s.Name 'done' $r.Detail; continue }
     if ($Look) { Write-Todo $r.Detail; $todo++; continue }
     Write-Todo $r.Detail
+    Write-Mark $s.Name 'running' $r.Detail
     & $s.Do $s.Arg
     $r = @(& $s.Check $s.Arg)[-1]
-    if ($r.Ok) { Write-Ok $r.Detail; continue }
-    if ($s.Name -eq 'start' -and $script:StartedBots) { Write-Info $r.Detail; continue }
+    if ($r.Ok) { Write-Ok $r.Detail; Write-Mark $s.Name 'done' $r.Detail; continue }
+    if ($s.Name -eq 'start' -and $script:StartedBots) { Write-Info $r.Detail; Write-Mark $s.Name 'done' "started ($($r.Detail))"; continue }
     Write-Todo $r.Detail
+    Write-Mark $s.Name 'failed' $r.Detail
     Write-Host "`nStopped at '$($s.Name)': run this again once it's sorted (done steps are skipped)." -ForegroundColor Yellow
     exit 1
 }

@@ -108,18 +108,102 @@ def powershell(script: str, *args: str, timeout: float = 600) -> subprocess.Comp
                                                 'CREATE_NO_WINDOW', 0))
 
 
-class Job:
-    """One setup.ps1 run, its output kept line by line."""
+# About how long a step takes when it has work to do (seconds), for the progress bars
+EXPECTED = [('tools', 300), ('engine', 600), ('accounts', 10), ('secrets', 10),
+            ('template', 4200), ('vm:*', 1200), ('vpn:*', 120),
+            ('checklist:*', 10), ('hypervisor', 60), ('services', 60),
+            ('planner-venv', 300), ('planner', 60), ('alerts', 60),
+            ('phone', 60), ('start', 300)]
+QUIET_WARN = 180    # no output for this long: the page says it may be stuck
 
-    def __init__(self, title: str, args: List[str]):
+MARK = '@@STEP '
+
+
+def expected_seconds(step: str) -> int:
+    import fnmatch
+    return next((s for p, s in EXPECTED if fnmatch.fnmatchcase(step, p)), 120)
+
+
+class Stage:
+    """One setup.ps1 step as a run goes through it, from its output:
+    "== name: title", then "OK ..." (done), or "TODO ..." (doing it), then
+    "OK ..." / "TODO ..." again (done / still not done)."""
+
+    def __init__(self, name: str, title: str):
+        self.name = name
+        self.title = title
+        self.state = 'checking'     # -> running -> done / failed; skipped
+        self.detail = ''
+        self.started = time.time()
+        self.ended: Optional[float] = None
+        self.last_line = ''
+        self.expected = expected_seconds(name)
+
+    def view(self) -> Dict:
+        end = self.ended or time.time()
+        return {'name': self.name, 'title': self.title, 'state': self.state,
+                'detail': self.detail, 'started': self.started,
+                'ended': self.ended, 'elapsed': round(end - self.started),
+                'expected': self.expected, 'last_line': self.last_line}
+
+
+class Job:
+    """One setup.ps1 run, its output kept line by line, and the steps it has
+    been through (:class:`Stage`)."""
+
+    def __init__(self, title: str, args: List[str],
+                 planned: Optional[List[Dict]] = None):
         self.id = _secrets.token_hex(4)
         self.title = title
         self.args = args
+        self.planned = planned or []     # [{name, title, ok}] before it starts
         self.lines: List[str] = []
+        self.stages: List[Stage] = []
+        self.last_output = time.time()
         self.exit: Optional[int] = None
         self.started = time.time()
         self.ended: Optional[float] = None
         self.proc: Optional[subprocess.Popen] = None
+
+    def feed(self, line: str):
+        """Note a line of output. setup.ps1 -Markers says where it is with
+        "@@STEP {step, state, detail}" lines (kept out of the log); any other
+        line is the current step's latest output."""
+        now = time.time()
+        self.last_output = now
+        if line.startswith(MARK):
+            try:
+                m = json.loads(line[len(MARK):])
+            except ValueError:
+                m = None
+            if m:
+                self._mark(m.get('step', '?'), m.get('state', ''),
+                           m.get('detail', ''), now)
+                return
+        self.lines.append(line)
+        text = line.strip()
+        if text and self.stages and self.stages[-1].state in ('checking', 'running'):
+            self.stages[-1].last_line = text[:300]
+
+    def _mark(self, name: str, state: str, detail: str, now: float):
+        st = self.stages[-1] if self.stages and self.stages[-1].name == name else None
+        if st is None:
+            self._close('done')
+            title = next((p.get('title', '') for p in self.planned
+                          if p.get('name') == name), '')
+            st = Stage(name, title)
+            self.stages.append(st)
+        if state == 'running':
+            st.started = now            # the step's work starts now
+        st.state = state
+        st.detail = detail or st.detail
+        if state in ('done', 'failed', 'skipped'):
+            st.ended = now
+
+    def _close(self, state: str):
+        if self.stages and self.stages[-1].state in ('checking', 'running'):
+            self.stages[-1].state = state
+            self.stages[-1].ended = time.time()
 
     def start(self):
         cmd = ['powershell.exe', '-NoProfile', '-NonInteractive',
@@ -133,8 +217,10 @@ class Job:
 
     def _read(self):
         for raw in self.proc.stdout:
-            self.lines.append(raw.decode('utf-8', 'replace').rstrip())
+            self.feed(raw.decode('utf-8', 'replace').rstrip())
         self.exit = self.proc.wait()
+        # a step still open at the end: done if the run ended well
+        self._close('done' if self.exit == 0 else 'failed')
         self.ended = time.time()
 
     @property
@@ -151,7 +237,11 @@ class Job:
         return {'id': self.id, 'title': self.title, 'running': self.running,
                 'exit': self.exit, 'started': self.started,
                 'ended': self.ended, 'lines': self.lines[since:],
-                'count': len(self.lines)}
+                'count': len(self.lines),
+                'stages': [s.view() for s in self.stages],
+                'quiet': round(time.time() - self.last_output),
+                'quiet_warn': QUIET_WARN,
+                'planned': self.planned}
 
 
 class Wizard:
@@ -163,6 +253,7 @@ class Wizard:
         self.lock = threading.Lock()
         self._steps: List[Dict] = []
         self._secrets: List[Dict] = []
+        self._others: List[Dict] = []
         self.checked = 0.0
         self.checking = False
         with open(os.path.join(self.farm, 'farm.json'), encoding='utf-8-sig') as f:
@@ -206,6 +297,7 @@ class Wizard:
                 if s.get('vm'):
                     s['machine'] = names.get(s['vm'], '')
             self._steps, self._secrets = steps, found
+            self._others = self.other_runs()
             self.checked = time.time()
         finally:
             self.checking = False
@@ -215,6 +307,7 @@ class Wizard:
                 'roles': self.roles or list(self.definition.get('roles', {})),
                 'steps': self._steps, 'secrets': self._secrets,
                 'checked': self.checked, 'checking': self.checking,
+                'other_runs': self._others,
                 'job': self.job.view(len(self.job.lines)) if self.job else None,
                 'conf_files': self.conf_files()}
 
@@ -289,11 +382,40 @@ class Wizard:
         return f'{note}; {name} deleted from Downloads'
 
     # -------------------------------------------------------------- jobs
+    def other_runs(self) -> List[Dict]:
+        """setup.ps1 runs (not -Look) going on this PC that aren't this
+        wizard's own job: e.g. one started before the wizard was restarted,
+        or in a terminal. Two at once would fight over the same VM."""
+        mine = self.job.proc.pid if self.job and self.job.running and self.job.proc else -1
+        cmd = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
+               "Where-Object { $_.CommandLine -match 'setup\\.ps1' -and $_.CommandLine -notmatch ' -Look' "
+               "-and $_.CommandLine -notmatch ' -Tick ' } | "
+               "ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.CreationDate.ToString('s') }")
+        try:
+            out = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', cmd],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=30,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                                 ).stdout.decode('utf-8', 'replace')
+        except (OSError, subprocess.SubprocessError):
+            return []
+        runs = []
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) != mine:
+                runs.append({'pid': int(parts[0]), 'started': parts[1]})
+        return runs
+
     def run(self, only: Optional[str], skip: List[str]) -> Dict:
+        others = self.other_runs()
+        if others:
+            raise ValueError('a setup run is already going on this PC (process {}, '
+                             'started {}): wait for it to end'.format(
+                                 others[0]['pid'], others[0]['started']))
         with self.lock:
             if self.job and self.job.running:
                 raise ValueError(f'busy with: {self.job.title}')
-            args = self.farm_args() + ['-Yes']
+            args = self.farm_args() + ['-Yes', '-Markers']
             if only:
                 if not any(s['name'] == only for s in self._steps):
                     raise ValueError(f'no step {only}')
@@ -301,7 +423,10 @@ class Wizard:
             skip = [s for s in skip if re.fullmatch(r'[\w:.*-]+', s)]
             if skip:
                 args += ['-Skip', ','.join(skip)]
-            self.job = Job(only or 'all steps', args)
+            planned = [{'name': s['name'], 'title': s.get('title', ''),
+                        'ok': bool(s.get('ok'))}
+                       for s in self._steps if not only or s['name'] == only]
+            self.job = Job(only or 'all steps', args, planned)
             self.job.start()
         threading.Thread(target=self._refresh_after, args=(self.job,),
                          daemon=True).start()
