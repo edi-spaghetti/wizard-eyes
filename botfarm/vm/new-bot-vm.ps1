@@ -381,11 +381,16 @@ if ($svc) { 'running services: ' + ($svc -join ', ') }
     # -q and no 2>&1: PS 5.1 turns redirected native stderr into a terminating error
     foreach ($r in @(@{ Dir = $Engine; Code = $code.engine }, @{ Dir = $fm.Repo; Code = $code.farm })) {
         $leaf = Split-Path $r.Dir -Leaf
-        # main, plus a branch at the chosen commit (a bundle carries refs, not bare commits)
+        # a branch at the chosen commit (a bundle carries refs, not bare commits), HEAD (so the clone in the
+        # VM has a HEAD), and main when this clone has it (older VMs' remotes.json follow main; a fresh
+        # single-branch clone, e.g. the cold start's on command-center, has no local main)
         $tmp = "botfarm-provision-$PID"
         git -C $r.Dir branch -f -q $tmp $r.Code.commit
+        $refs = @($tmp, 'HEAD')
+        git -C $r.Dir show-ref -q --verify refs/heads/main
+        if ($LASTEXITCODE -eq 0) { $refs += 'main' }
         try {
-            git -C $r.Dir bundle create -q (Join-Path $stage "$leaf.bundle") main $tmp
+            git -C $r.Dir bundle create -q (Join-Path $stage "$leaf.bundle") @refs
             if ($LASTEXITCODE -ne 0) { throw "git bundle of $leaf failed" }
         } finally { git -C $r.Dir branch -D -q $tmp }
         $remotes[$leaf] = [ordered]@{ url = (git -C $r.Dir remote get-url origin); code = $r.Code }
