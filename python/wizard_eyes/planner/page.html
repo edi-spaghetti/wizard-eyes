@@ -22,6 +22,28 @@
   form.add { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin: .5rem 0; }
   .ph-new { color: var(--muted); } .ph-hand { color: var(--warn); } .ph-bot { color: var(--ok); }
   .ph-retired { color: var(--muted); text-decoration: line-through; } .ph-banned { color: var(--bad); }
+  /* the schedule (Gantt): a row per bot, the selected day 00:00-24:00 */
+  .tabs { display: flex; gap: .3rem; flex-wrap: wrap; margin: .3rem 0 .6rem; align-items: center; }
+  .tabs button { border: 1px solid #8886; background: none; border-radius: 4px; padding: .15rem .55rem; cursor: pointer; }
+  .tabs button.on { background: #2e7d3233; border-color: var(--ok); }
+  .gantt { display: grid; grid-template-columns: 11rem 1fr; row-gap: 6px; user-select: none; }
+  .gantt .who { font-size: .85rem; padding-right: .5rem; overflow: hidden; }
+  .track { position: relative; height: 34px; border-radius: 4px; touch-action: none; cursor: copy;
+    background: repeating-linear-gradient(to right, #8883 0 1px, transparent 1px calc(100% / 24)), #8881; }
+  .hours { position: relative; height: 1.1rem; font-size: .7rem; color: var(--muted); }
+  .hours span { position: absolute; transform: translateX(-50%); }
+  .blk { position: absolute; top: 3px; height: 20px; border-radius: 4px; background: #2e7d32cc; color: #fff;
+    font-size: .7rem; line-height: 20px; padding: 0 4px; box-sizing: border-box; overflow: hidden; white-space: nowrap; cursor: grab; }
+  .blk.sel { outline: 2px solid var(--warn); }
+  .blk.sleep { background: #2e7d3277; }
+  .blk .edge { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+  .blk .edge.l { left: 0; } .blk .edge.r { right: 0; }
+  .jit { position: absolute; top: 3px; height: 20px; background: #2e7d3226; border-radius: 4px; pointer-events: none; }
+  .real { position: absolute; bottom: 2px; height: 4px; background: var(--ok); border-radius: 2px; pointer-events: none; }
+  .bo { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, #8886 0 4px, transparent 4px 8px); pointer-events: none; }
+  .nowline { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--bad); pointer-events: none; }
+  .anytime { position: absolute; left: .5rem; top: 8px; font-size: .75rem; color: var(--muted); pointer-events: none; }
+  #blockedit { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .6rem 0; min-height: 1.8rem; }
   #msg { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; max-width: 40rem; padding: .6rem .8rem; border-radius: 6px; background: #c62828; color: #fff; display: none; }
 </style>
 </head>
@@ -40,6 +62,11 @@
   <select name="group"></select> <input name="notes" placeholder="notes">
   <label><input type="checkbox" name="build" checked> build its VM now</label> <button>Add</button></form>
 <div class="sub">Building runs this PC's setup steps for the new bot (its VM, its VPN, then the email and Jagex account you make by hand in it); its VPN config is entered on the setup page, on this PC. A Linux VM is a clone of the Linux template (Debian, Bolt instead of the Jagex Launcher; the first one builds the template, about 30 min) and runs bot scripts as Windows ones do (new: the engine's Linux port). Other machines: in the plan, not built yet.</div>
+<h2>Schedule</h2>
+<div class="sub">Play hours per bot; between its blocks it rests. Drag on an empty stretch to add a block, drag a block to move it, drag its ends to resize; click it to set its days and jitter (± minutes, so it doesn't log in at the same minute every day) or delete it. The thin line under the blocks is when it really plays that day (jitter applied); hatched: game blackouts. Times are this PC's.</div>
+<div class="tabs" id="days"></div>
+<div class="gantt" id="gantt"></div>
+<div id="blockedit"></div>
 <h2>Groups</h2>
 <table id="groups"><thead><tr><th>Group</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addgroup"><b>Add a group</b> <span class="farmpick"></span><input name="name" placeholder="name" required> <button>Add</button></form>
@@ -178,7 +205,157 @@ for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']])
     load();
   });
 }
-async function load() {
+// ------------------------------------------------------------ schedule
+const SNAP = 15, DAY = 1440, WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const hm = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const weekday = d => (d.getDay() + 6) % 7;
+const applies = (b, wd) => b.days === 'daily' || b.days.includes(wd);
+let S = {offset: 0, bots: [], sel: null, drag: null, last: null, newDaily: true};
+function dayStart() { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + S.offset); return d; }
+function drawSchedule(o) {
+  S.last = o;
+  S.bots = o.bots.filter(b => !['retired', 'banned'].includes(b.phase)).map(b => ({
+    vm: b.vm, farm: b.farm, account: b.account, source: b.schedule_source, play: b.play_now, plan: b.plan || [],
+    blocks: b.schedule ? JSON.parse(JSON.stringify(b.schedule)) : null}));
+  if (S.sel && S.sel.key) {        // (saved: the planner sorts the blocks)
+    const b = S.bots.find(x => x.vm === S.sel.vm);
+    const i = b && b.blocks ? b.blocks.findIndex(k => `${k.from}-${k.to}` === S.sel.key) : -1;
+    S.sel = i >= 0 ? {vm: S.sel.vm, i} : null;
+  }
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  document.getElementById('days').innerHTML = [...Array(7).keys()].map(i => {
+    const d = new Date(today); d.setDate(d.getDate() + i);
+    return `<button data-day="${i}" class="${i === S.offset ? 'on' : ''}">${i === 0 ? 'Today' : WD[weekday(d)] + ' ' + d.getDate()}</button>`;
+  }).join('') + `<label class="muted" style="margin-left:1rem"><input type="checkbox" id="newdaily"${S.newDaily ? ' checked' : ''}> new blocks every day</label>`;
+  const d0 = dayStart(), t0 = d0.getTime() / 1000, wd = weekday(d0), now = o.now;
+  const pct = m => `${(Math.max(0, Math.min(DAY, m)) / DAY * 100).toFixed(3)}%`;
+  const span = (s, e) => `left:${pct((s - t0) / 60)};width:${pct((Math.min(e, t0 + 86400) - Math.max(s, t0)) / 60)}`;
+  const inDay = (s, e) => e > t0 && s < t0 + 86400;
+  let html = '<div></div><div class="hours">' + [...Array(13).keys()].map(i => `<span style="left:${i * 100 / 12}%">${String(i * 2).padStart(2, '0')}</span>`).join('') + '</div>';
+  for (const b of S.bots) {
+    const st = b.play ? (b.play.playing ? `<span class="ok">play time</span>` : `<span class="muted">rest time</span>`) +
+      (b.play.until ? ` till ${new Date(b.play.until * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'})}` : '') : '<span class="muted">any time</span>';
+    html += `<div class="who"><b>${esc(b.vm.replace(/^wizard-eyes-/, ''))}</b> ${esc(b.account || '')}<br>${st}` +
+      (b.source === 'sleep' ? '<br><span class="muted">from its --sleep</span>' : '') +
+      (b.source === 'page' ? ` <a href="#" data-reset="${esc(b.vm)}" title="drop its schedule">reset</a>` : '') + '</div>';
+    let t = `<div class="track" data-vm="${esc(b.vm)}">`;
+    for (const x of o.blackouts || []) { const e = x.ends || now + 3600; if (inDay(x.starts, e)) t += `<div class="bo" style="${span(x.starts, e)}" title="${esc(x.reason)}"></div>`; }
+    if (!b.blocks) t += '<span class="anytime">no schedule: plays any time (drag to add play hours)</span>';
+    (b.blocks || []).forEach((k, i) => {
+      if (!applies(k, wd)) return;
+      const f = mins(k.from), to = mins(k.to);
+      if (k.jitter) t += `<div class="jit" style="left:${pct(f - k.jitter)};width:${pct(to - f + 2 * k.jitter)}"></div>`;
+      const sel = S.sel && S.sel.vm === b.vm && S.sel.i === i;
+      t += `<div class="blk${sel ? ' sel' : ''}${b.source === 'sleep' ? ' sleep' : ''}" data-i="${i}" style="left:${pct(f)};width:${pct(to - f)}" title="${k.from}-${k.to}${k.days === 'daily' ? ' every day' : ' ' + k.days.map(x => WD[x]).join(' ')}${k.jitter ? ' ±' + k.jitter + ' min' : ''}"><span class="edge l"></span>${k.from}-${k.to}<span class="edge r"></span></div>`;
+    });
+    for (const w of b.plan) if (inDay(w.start, w.end)) t += `<div class="real" style="${span(w.start, w.end)}"></div>`;
+    if (now >= t0 && now < t0 + 86400) t += `<div class="nowline" style="left:${pct((now - t0) / 60)}"></div>`;
+    html += t + '</div>';
+  }
+  document.getElementById('gantt').innerHTML = S.bots.length ? html : '<span class="muted">no bots</span>';
+  drawEditor();
+}
+function drawEditor() {
+  const el = document.getElementById('blockedit');
+  const b = S.sel && S.bots.find(x => x.vm === S.sel.vm), k = b && b.blocks && b.blocks[S.sel.i];
+  if (!k) { el.innerHTML = ''; S.sel = null; return; }
+  const daily = k.days === 'daily';
+  el.innerHTML = `<b>${esc(b.vm)}</b> <input type="time" step="900" id="ed-from" value="${k.from}"> - <input type="time" step="900" id="ed-to" value="${k.to === '24:00' ? '23:59' : k.to}">
+    <label><input type="checkbox" id="ed-daily"${daily ? ' checked' : ''}> every day</label>` +
+    WD.map((n, i) => `<label class="${daily ? 'muted' : ''}"><input type="checkbox" data-wd="${i}"${daily || k.days.includes(i) ? ' checked' : ''}${daily ? ' disabled' : ''}>${n}</label>`).join('') +
+    ` <label>jitter ± <input type="number" id="ed-jit" min="0" max="120" step="5" value="${k.jitter || 0}" style="width:4rem"> min</label>
+    <button id="ed-del">Delete</button> <button id="ed-close">Close</button>`;
+}
+async function saveSchedule(b, blocks) {
+  if (blocks && !blocks.length) blocks = null;       // (the last block gone: no schedule)
+  try { await api('PUT', `/api/bots/${encodeURIComponent(b.vm)}/schedule`, {farm: b.farm, blocks}); }
+  catch (_) { S.sel = null; }
+  load(true);
+}
+function editBlock(change) {
+  const b = S.bots.find(x => x.vm === S.sel.vm);
+  const blocks = b.blocks.map(x => ({...x}));
+  const k = blocks[S.sel.i];
+  change(k);
+  S.sel = {vm: b.vm, key: `${k.from}-${k.to}`};
+  saveSchedule(b, blocks);
+}
+document.getElementById('blockedit').addEventListener('change', e => {
+  const id = e.target.id;
+  if (id === 'ed-from' || id === 'ed-to') editBlock(k => { const v = e.target.value; k[id === 'ed-from' ? 'from' : 'to'] = v === '23:59' ? '24:00' : v; });
+  else if (id === 'ed-jit') editBlock(k => { k.jitter = Math.max(0, Math.min(120, parseInt(e.target.value) || 0)); });
+  else if (id === 'ed-daily') editBlock(k => { k.days = e.target.checked ? 'daily' : [weekday(dayStart())]; });
+  else if (e.target.dataset.wd !== undefined) editBlock(k => {
+    k.days = [...document.querySelectorAll('#blockedit [data-wd]')].filter(c => c.checked).map(c => +c.dataset.wd);
+    if (!k.days.length) k.days = [weekday(dayStart())];
+  });
+});
+document.getElementById('blockedit').addEventListener('click', e => {
+  if (e.target.id === 'ed-close') { S.sel = null; drawEditor(); drawSchedule(S.last); }
+  if (e.target.id === 'ed-del') { const b = S.bots.find(x => x.vm === S.sel.vm), i = S.sel.i; S.sel = null; saveSchedule(b, b.blocks.filter((_, j) => j !== i)); }
+});
+document.getElementById('days').addEventListener('click', e => {
+  if (e.target.dataset.day !== undefined) { S.offset = +e.target.dataset.day; S.sel = null; drawSchedule(S.last); }
+});
+document.getElementById('days').addEventListener('change', e => { if (e.target.id === 'newdaily') S.newDaily = e.target.checked; });
+document.getElementById('gantt').addEventListener('click', e => {
+  const r = e.target.dataset.reset;
+  if (r && confirm(`Drop ${r}'s play hours? (It then plays any time, or as its --sleep says.)`)) {
+    e.preventDefault(); saveSchedule(S.bots.find(x => x.vm === r), null);
+  } else if (r) e.preventDefault();
+});
+// dragging: a block (move), its ends (resize), an empty stretch (a new block)
+const gantt = document.getElementById('gantt');
+gantt.addEventListener('pointerdown', e => {
+  const track = e.target.closest('.track');
+  if (!track || e.button !== 0) return;
+  const b = S.bots.find(x => x.vm === track.dataset.vm), rect = track.getBoundingClientRect();
+  const at = ev => Math.round(Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) * DAY / SNAP) * SNAP;
+  const blk = e.target.closest('.blk');
+  let d;
+  if (blk) {
+    const i = +blk.dataset.i, k = b.blocks[i];
+    d = {b, i, el: blk, mode: e.target.classList.contains('l') ? 'l' : e.target.classList.contains('r') ? 'r' : 'move',
+         f: mins(k.from), t: mins(k.to), start: at(e), moved: false};
+  } else {
+    const m = at(e), el = document.createElement('div');
+    el.className = 'blk'; track.appendChild(el);
+    d = {b, i: null, el, mode: 'new', f: m, t: m, anchor: m, start: m, moved: false};
+  }
+  d.nf = d.f; d.nt = d.t; S.drag = d;
+  track.setPointerCapture(e.pointerId);
+  const move = ev => {
+    const m = at(ev), dm = m - d.start;
+    if (dm) d.moved = true;
+    if (d.mode === 'move') { const len = d.t - d.f; d.nf = Math.max(0, Math.min(DAY - len, d.f + dm)); d.nt = d.nf + len; }
+    else if (d.mode === 'l') d.nf = Math.min(m, d.t - SNAP);
+    else if (d.mode === 'r') d.nt = Math.max(m, d.f + SNAP);
+    else { d.nf = Math.min(m, d.anchor); d.nt = Math.max(m, d.anchor); }
+    d.el.style.left = `${d.nf / DAY * 100}%`; d.el.style.width = `${(d.nt - d.nf) / DAY * 100}%`;
+    d.el.textContent = `${hm(d.nf)}-${hm(d.nt)}`;
+  };
+  const up = () => {
+    track.removeEventListener('pointermove', move); track.removeEventListener('pointerup', up); track.removeEventListener('pointercancel', up);
+    S.drag = null;
+    if (!d.moved) {                                   // a click: select it
+      if (d.mode === 'new') d.el.remove(); else { S.sel = {vm: d.b.vm, i: d.i}; drawSchedule(S.last); }
+      return;
+    }
+    const blocks = (d.b.blocks || []).map(x => ({...x}));
+    if (d.mode === 'new') {
+      if (d.nt - d.nf < SNAP) { d.el.remove(); return; }
+      blocks.push({from: hm(d.nf), to: hm(d.nt), days: S.newDaily ? 'daily' : [weekday(dayStart())], jitter: 0});
+      S.sel = null;
+    } else {
+      blocks[d.i] = {...blocks[d.i], from: hm(d.nf), to: hm(d.nt)};
+      S.sel = {vm: d.b.vm, key: `${hm(d.nf)}-${hm(d.nt)}`};
+    }
+    saveSchedule(d.b, blocks);
+  };
+  track.addEventListener('pointermove', move); track.addEventListener('pointerup', up); track.addEventListener('pointercancel', up);
+});
+async function load(force) {
   let o;
   try { o = await (await fetch('/api/overview')).json(); }
   catch (e) { document.getElementById('updated').textContent = 'planner unreachable'; return; }
@@ -190,6 +367,7 @@ async function load() {
   document.getElementById('problems').innerHTML = Object.entries(o.problems).flatMap(([f, ps]) =>
     ps.map(p => `<div class="banner">${esc(f)}: ${esc(p)}</div>`)).join('');
   if (!busy('bots') && !busy('groups')) drawBots(o);
+  if (force === true || (!S.drag && !busy('blockedit'))) drawSchedule(o);
   rows('roles', o.roles, r => {
     const st = r.state ? `<span class="${stateClass(r.state.state)}">${esc(r.state.state)}</span>` +
       (r.state.reason ? ` <span class="muted">${esc(r.state.reason)}</span>` : '') : '<span class="muted">-</span>';

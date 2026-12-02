@@ -71,6 +71,7 @@ from typing import Dict, List, Optional, Union
 
 from ..coordination import CoordinationError
 from ..file_path_utils import get_root
+from . import schedule as schedule_mod
 from .store import PlannerStore
 
 GROUP_DEFAULTS = {'start': 'any', 'if_one_stops': 'carry_on', 'rests': 'own',
@@ -278,6 +279,19 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
         b['notes'] = lb.get('notes')
         b['role'] = roles[vm]['kind'] if vm in roles and \
             roles[vm]['kind'] != vm else None
+        # its play hours: the page's, else what its roles' --sleep leaves
+        b['schedule'], b['schedule_source'] = None, None
+        if lb.get('schedule') is not None:
+            try:
+                b['schedule'] = schedule_mod.check(lb['schedule'])
+                b['schedule_source'] = 'page'
+            except schedule_mod.BadSchedule as e:
+                problems.append(f"{vm}'s schedule: {e}")
+        if b['schedule'] is None:
+            rs = [x for n in b['roles'] for x in roles[n]['rests']]
+            if rs:
+                b['schedule'] = schedule_mod.from_rests(rs)
+                b['schedule_source'] = 'sleep'
         if b['role']:
             for why in unfit(d, b['role'], b):
                 problems.append(f'{vm}: {why}')
@@ -508,6 +522,31 @@ def set_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
                      if k != 'notes')
     if said:
         store.event('bot', vm, said)
+    return _reload(store, f)['bots'][vm]
+
+
+def set_schedule(store: PlannerStore, vm: str, blocks,
+                 farm: Optional[str] = None) -> dict:
+    """A bot's play hours (:mod:`.schedule`); ``None``: back to none (or
+    what its roles' --sleep leaves)."""
+    f = _farm_row(store, farm)
+    b = load(f['folder'])['bots'].get(vm)
+    if not b:
+        raise FarmEditRefused(f'no bot lives in {vm}')
+    try:
+        blocks = None if blocks is None else schedule_mod.check(blocks)
+    except schedule_mod.BadSchedule as e:
+        raise FarmEditRefused(str(e))
+
+    def change(local):
+        entry = local.setdefault('bots', {}).setdefault(vm, {})
+        if blocks is None:
+            entry.pop('schedule', None)
+        else:
+            entry['schedule'] = blocks
+    _edit_local(f['folder'], change)
+    store.event('bot', vm, 'play hours: ' + (
+        schedule_mod.describe(blocks) if blocks is not None else 'reset'))
     return _reload(store, f)['bots'][vm]
 
 

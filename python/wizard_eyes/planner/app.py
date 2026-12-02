@@ -30,6 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..coordination import CoordinationError
 from . import farms as farms_mod
 from . import code as code_mod
+from . import schedule as schedule_mod
 from .jobs import Jobs
 from .store import PlannerStore
 from .watch import SILENT_AFTER
@@ -109,6 +110,13 @@ def overview(store: PlannerStore) -> dict:
         h['role_options'] = [] if h['source'] == 'farm' else [
             {'name': n, 'why': farms_mod.unfit(d, n, h)}
             for n in sorted(d.get('roles') or {})]
+        # its play hours: the real windows (jitter applied) for the week,
+        # and whether it should be playing now
+        blocks = h.get('schedule')
+        h['plan'] = schedule_mod.windows(blocks, h['vm'], now) \
+            if blocks else []
+        h['play_now'] = schedule_mod.state_at(blocks, h['vm'], now) \
+            if blocks is not None else None
         h['runs'] = [{'role': n, 'label': by_name[n]['label'],
                       'heard': by_name[n]['heard'],
                       'state': (by_name[n]['state'] or {}).get('state')}
@@ -345,6 +353,13 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         return await call(lambda: farms_mod.set_bot(
             store, vm, b.get('farm'),
             **{k: b[k] for k in BOT_FIELDS if k in b}))
+
+    @app.put('/api/bots/{vm}/schedule')
+    async def api_set_schedule(vm: str, request: Request):
+        """{farm?, blocks: [{from, to, days, jitter}] or null (reset)}"""
+        b = await _body(request) or {}
+        return await call(lambda: farms_mod.set_schedule(
+            store, vm, b.get('blocks'), b.get('farm')))
 
     @app.delete('/api/bots/{vm}')
     async def api_remove_bot(vm: str, farm: Optional[str] = None):

@@ -92,9 +92,10 @@ create index if not exists events_at on events(at);
 """
 
 JSON_COLUMNS = {'definition', 'rules', 'args', 'rests', 'info', 'data',
-                'result', 'problems', 'roles', 'edited'}
+                'result', 'problems', 'roles', 'edited', 'schedule'}
 ADDED_COLUMNS = {'farms': {'problems': 'text'}, 'groups': {'source': 'text'},
-                 'homes': {'vm_type': 'text', 'host': 'text', 'role': 'text'},
+                 'homes': {'vm_type': 'text', 'host': 'text', 'role': 'text',
+                           'schedule': 'text', 'schedule_source': 'text'},
                  'roles': {'kind': 'text'}}
 """columns added since a table was first made (added to old files)"""
 JOB_STATES = ('queued', 'running', 'cancelling', 'done', 'failed',
@@ -284,15 +285,18 @@ class PlannerStore(Store):
                     self.db.execute(
                         'insert into homes(vm, farm, account, phase, '
                         'hand_until, grp, notes, roles, source, edited, '
-                        'vm_type, host, role) values '
-                        '(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        'vm_type, host, role, schedule, schedule_source) '
+                        'values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                         (vm, name, b.get('account'), b.get('phase'),
                          b.get('hand_until'), b.get('group'), b.get('notes'),
                          self._j(b.get('roles') or []),
                          b.get('source') or 'farm',
                          self._j(b.get('edited') or []),
                          b.get('vm_type') or 'windows', b.get('host'),
-                         b.get('role')))
+                         b.get('role'),
+                         None if b.get('schedule') is None
+                         else self._j(b['schedule']),
+                         b.get('schedule_source')))
                 for r, rd in roles.items():
                     self.db.execute(
                         'insert into roles(name, farm, grp, account, vm, '

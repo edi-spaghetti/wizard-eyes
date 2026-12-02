@@ -99,6 +99,11 @@ Roles are also a catalog. A role's optional ``requires`` (``{"members": true, "v
 runs under its VM's name (task, log, heartbeat), ``{account:<its role>}`` is its own account and
 ``{account:<other role>}`` the account of the bot in its group with that role.
 
+A bot's play hours are ``farm.local.json`` ``bots.<vm>.schedule``, edited on the planner page's
+Schedule (a Gantt chart): blocks ``{"from": "07:00", "to": "12:30", "days": "daily" or [0-6],
+"jitter": minutes}`` in the planner PC's local time; between them the bot rests. With none, a role's
+``--sleep HH:MM-HH:MM`` gives the first one. See ``wizard_eyes.planner.schedule``.
+
 A role's bot runs in its VM as a scheduled task running ``C:\wizard-eyes-provision\ROLE.cmd``,
 which ``bot-control.ps1`` writes from ``script`` and ``args`` at every start. Its log:
 ``C:\wizard-eyes-provision\ROLE.log``.

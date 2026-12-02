@@ -190,6 +190,82 @@ class TestFarms(unittest.TestCase):
         self.assertIsNone(farms.wanted(self.root, 'cleaner'))
 
 
+class TestSchedule(unittest.TestCase):
+    """A bot's play hours: blocks, jitter, --sleep as the first schedule."""
+
+    def test_check(self):
+        from wizard_eyes.planner import schedule as s
+        ok = s.check([{'from': '13:00', 'to': '24:00', 'days': [6, 5, 5]},
+                      {'from': '07:00', 'to': '12:00', 'jitter': 20}])
+        self.assertEqual(ok, [
+            {'from': '07:00', 'to': '12:00', 'days': 'daily', 'jitter': 20},
+            {'from': '13:00', 'to': '24:00', 'days': [5, 6], 'jitter': 0}])
+        self.assertEqual(s.check([{'from': '01:00', 'to': '02:00',
+                                   'days': list(range(7))}])[0]['days'],
+                         'daily')
+        for bad in ([{'from': '22:00', 'to': '02:00'}],
+                    [{'from': '7:00', 'to': '08:00'}],
+                    [{'from': '24:00', 'to': '24:00'}],
+                    [{'from': '07:00', 'to': '08:00', 'jitter': 500}],
+                    [{'from': '07:00', 'to': '08:00', 'days': [7]}],
+                    [{'from': '07:00', 'to': '08:00', 'colour': 1}],
+                    [{'from': '07:00', 'to': '09:00'},
+                     {'from': '08:00', 'to': '10:00', 'days': [2]}],
+                    'daily'):
+            with self.assertRaises(s.BadSchedule, msg=str(bad)):
+                s.check(bad)
+        # touching blocks are fine
+        s.check([{'from': '07:00', 'to': '09:00'},
+                 {'from': '09:00', 'to': '10:00'}])
+
+    def test_from_rests(self):
+        from wizard_eyes.planner import schedule as s
+        self.assertEqual(
+            s.from_rests([{'kind': 'sleep', 'from': '23:00', 'to': '07:00'}]),
+            [{'from': '07:00', 'to': '23:00', 'days': 'daily', 'jitter': 0}])
+        self.assertEqual(
+            [(b['from'], b['to']) for b in s.from_rests(
+                [{'kind': 'sleep', 'from': '12:00', 'to': '13:00'}])],
+            [('00:00', '12:00'), ('13:00', '24:00')])
+        self.assertEqual(s.from_rests([]), [])
+
+    def test_windows_and_state(self):
+        import datetime as dt
+        from wizard_eyes.planner import schedule as s
+        monday = dt.datetime(2026, 12, 7)            # a Monday
+        t = lambda h, m=0, day=0: (monday + dt.timedelta(
+            days=day, hours=h, minutes=m)).timestamp()
+        blocks = s.check([{'from': '07:00', 'to': '12:00'},
+                          {'from': '12:00', 'to': '15:00', 'days': [0]},
+                          {'from': '20:00', 'to': '24:00', 'days': [0]},
+                          {'from': '00:00', 'to': '01:00', 'days': [1]}])
+        ws = s.windows(blocks, 'vm9', t(10), days=2)
+        # touching blocks and the play across midnight are joined
+        self.assertIn({'start': t(7), 'end': t(15)}, ws)
+        self.assertIn({'start': t(20), 'end': t(1, day=1)}, ws)
+        self.assertEqual(s.state_at(blocks, 'vm9', t(10)),
+                         {'playing': True, 'until': t(15)})
+        self.assertEqual(s.state_at(blocks, 'vm9', t(16)),
+                         {'playing': False, 'until': t(20)})
+        self.assertEqual(s.state_at(blocks, 'vm9', t(23, 30)),
+                         {'playing': True, 'until': t(1, day=1)})
+        self.assertEqual(s.state_at([], 'vm9', t(3)),
+                         {'playing': True, 'until': None})
+        # jitter: within ± its minutes, the same every time, not the same
+        # every day or for every bot
+        j = s.check([{'from': '07:00', 'to': '23:00', 'jitter': 30}])
+        a = s.windows(j, 'vm9', t(12), days=7)
+        self.assertEqual(a, s.windows(j, 'vm9', t(12), days=7))
+        starts = []
+        for w in a:
+            day = dt.datetime.fromtimestamp(w['start']).replace(
+                hour=7, minute=0, second=0).timestamp()
+            self.assertLessEqual(abs(w['start'] - day), 30 * 60)
+            starts.append(w['start'] - day)
+        self.assertGreater(len(set(starts)), 1)
+        self.assertNotEqual(a, s.windows(j, 'vm10', t(12), days=7))
+
+
 class TestBots(unittest.TestCase):
     """One bot per VM, the VM its home; phases; groups edited into
     farm.local.json."""
@@ -321,6 +397,37 @@ class TestBots(unittest.TestCase):
         self.assertIsNone(self.store.role('vm9'))
         with self.assertRaises(Refused):
             Jobs(self.store).bot('vm9', 'start')
+
+    def test_play_hours(self):
+        """Per bot, kept in farm.local.json; --sleep is the first one."""
+        h = self.homes()
+        self.assertEqual((h['vm1']['schedule'], h['vm1']['schedule_source']),
+                         ([{'from': '07:00', 'to': '23:00', 'days': 'daily',
+                            'jitter': 0}], 'sleep'))
+        self.assertIsNone(h['vm2']['schedule'])
+        blocks = [{'from': '08:00', 'to': '12:00', 'jitter': 15},
+                  {'from': '13:00', 'to': '22:00', 'days': [5, 6]}]
+        b = farms.set_schedule(self.store, 'vm2', blocks)
+        self.assertEqual(b['schedule_source'], 'page')
+        self.assertEqual(self.local()['bots']['vm2']['schedule'][0],
+                         {'from': '08:00', 'to': '12:00', 'days': 'daily',
+                          'jitter': 15})
+        self.assertEqual(self.homes()['vm2']['schedule'][1]['days'], [5, 6])
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.set_schedule(self.store, 'vm2', [{'from': '09:00',
+                                                    'to': '08:00'}])
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.set_schedule(self.store, 'nowhere', [])
+        # the page: the real windows, and whether it plays now
+        from wizard_eyes.planner.app import overview
+        (o,) = [x for x in overview(self.store)['bots'] if x['vm'] == 'vm2']
+        self.assertTrue(o['plan'])
+        self.assertIn('playing', o['play_now'])
+        # reset: back to none (vm1: back to its --sleep)
+        farms.set_schedule(self.store, 'vm1', [])
+        self.assertEqual(self.homes()['vm1']['schedule'], [])
+        farms.set_schedule(self.store, 'vm1', None)
+        self.assertEqual(self.homes()['vm1']['schedule_source'], 'sleep')
 
     def test_phases_gate_the_scripts(self):
         from wizard_eyes.planner.jobs import Jobs, Refused
