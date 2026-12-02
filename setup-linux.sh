@@ -34,7 +34,7 @@ if ! command -v uv >/dev/null; then
     curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || fail 'uv install failed'
 fi
 uv python install -q 3.9 || fail 'uv python install 3.9 failed'
-echo "   OK   $(uv --version), Python $(uv python find 3.9 2>/dev/null | xargs -r -I{} {} -V 2>&1 | cut -d' ' -f2)"
+echo "   OK   $(uv --version), $("$(uv python find 3.9)" -V 2>&1)"
 
 echo '== 3. venv, requirements, engine'
 if [ ! -x "$venv/bin/python" ]; then

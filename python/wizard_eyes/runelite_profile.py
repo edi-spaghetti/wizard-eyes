@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -26,10 +27,23 @@ REQUIRED = 'required'
 RECOMMENDED = 'recommended'
 
 
+BOLT_RUNELITE_DIR = os.path.join(
+    '~', '.var', 'app', 'com.adamcake.Bolt', 'data', 'bolt-launcher',
+    '.runelite')
+"""Where RuneLite started from the Bolt launcher (Linux, a flatpak) keeps
+its files: Bolt gives it its own home."""
+
+
 def default_runelite_dir() -> str:
-    return os.environ.get(
-        'WIZARD_RUNELITE_DIR',
-        os.path.join(os.path.expanduser('~'), '.runelite'))
+    """RuneLite's folder: $WIZARD_RUNELITE_DIR, else Bolt's (Linux, when
+    there is one), else ~/.runelite."""
+    if os.environ.get('WIZARD_RUNELITE_DIR'):
+        return os.environ['WIZARD_RUNELITE_DIR']
+    if not sys.platform.startswith('win'):
+        bolt = os.path.expanduser(BOLT_RUNELITE_DIR)
+        if os.path.isdir(bolt):
+            return bolt
+    return os.path.join(os.path.expanduser('~'), '.runelite')
 
 
 def default_rules_path() -> str:

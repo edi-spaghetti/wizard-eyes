@@ -195,6 +195,7 @@ function Get-AccountTeleports($Farm, [string]$Role) {
 
 # the batch file a role's scheduled task runs in its VM (sent at every start)
 function Get-RoleCmd($Farm, $Role) {
+    if (Test-LinuxVm $Role.Vm) { return Get-RoleSh $Farm $Role }
     $engine = "$(Get-GuestRoot $Role.Vm)\wizard-eyes"
     $repo = "$(Get-GuestRoot $Role.Vm)\$($Farm.RepoName)"
     $argText = ($Role.Args | ForEach-Object {
@@ -216,6 +217,88 @@ function Get-RoleCmd($Farm, $Role) {
         "$engine\venv\Scripts\python.exe -u $($Role.Script) $argText > $log 2>&1"
         "echo exit %errorlevel% >> $log"
     ) -join "`r`n"
+}
+
+# Linux: the role's start script (bash), as Get-RoleCmd's .cmd: the bot on the VM's desktop (DISPLAY :0), its log in
+# the drop folder, 'exit N' at its end. Run by its own systemd user unit (Start-GuestBot).
+function Get-RoleSh($Farm, $Role) {
+    $root = Get-GuestRoot $Role.Vm
+    $engine = "$root/wizard-eyes"
+    $repo = "$root/$($Farm.RepoName)"
+    $q = { param($s) "'" + ($s -replace "'", "'\''") + "'" }
+    $argText = ($Role.Args | ForEach-Object {
+        if ($_ -eq '{teleports}') { Get-AccountTeleports $Farm $Role.Name; return }
+        & $q (Expand-FarmText $Farm $_)
+    }) -join ' '
+    $log = "$(Get-GuestDrop $Role.Vm)/$($Role.Log)"
+    @(
+        '#!/bin/bash'
+        "export PYTHONPATH=$(& $q "$engine/python:$repo") PYTHONUNBUFFERED=1"
+        '# the engine sends a heartbeat as this role (wizard_eyes.heartbeat)'
+        "export WIZARD_EYES_ROLE=$(& $q $Role.Name) WIZARD_EYES_COORDINATOR=$(& $q (Get-GuestCoordination $Farm))"
+        'export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"'
+        "cd $(& $q $repo) || exit 1"
+        '# bots only run while Num Lock (or Caps Lock) is on'
+        "$(& $q "$engine/venv/bin/python") -m wizard_eyes.desktop numlock-on > $(& $q $log) 2>&1"
+        "$(& $q "$engine/venv/bin/python") -u $(& $q ($Role.Script -replace '\\', '/')) $argText >> $(& $q $log) 2>&1"
+        "echo `"exit `$?`" >> $(& $q $log)"
+    ) -join "`n"
+}
+
+# Linux: the bot's systemd user unit (one per role; gone once it stops)
+function Get-BotUnit($Role) { 'wizardeyes-bot-' + ($Role.Name -replace '[^\w-]', '-') }
+$UserBus = 'uid=$(id -u); export XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus; '
+
+# The bot's state in its VM: 'Running', 'Ready' (can start) or '' (not set up). Windows: its scheduled task's state.
+# Inside Use-VmPassword.
+function Get-GuestBotState($Role) {
+    $n = $Role.Vm
+    if (Test-LinuxVm $n) {
+        $sh = "$(Get-GuestDrop $n)/$($Role.Name).sh"
+        $out = (Invoke-Guest $n ($UserBus + "[ -f '$sh' ] && r=Ready || r=; systemctl --user is-active -q '$(Get-BotUnit $Role)' && r=Running; echo state=`$r") 60 -AllowFail) -join ' '
+    } else {
+        $out = (Invoke-Guest $n "'state=' + (Get-ScheduledTask '$($Role.Task)' -EA 0).State" 60 -AllowFail) -join ' '
+    }
+    if ($out -match 'state=(\w*)') { $Matches[1] } else { $null }
+}
+
+# Stops the bot in its VM (and any python left running its script). Inside Use-VmPassword.
+function Stop-GuestBot($Role) {
+    $n = $Role.Vm
+    $leaf = [regex]::Escape((Split-Path $Role.Script -Leaf))
+    if (Test-LinuxVm $n) {
+        Invoke-Guest $n ($UserBus + "systemctl --user stop '$(Get-BotUnit $Role)' 2>/dev/null; sleep 1; pkill -f -- '$($leaf -replace "'", '')' ; true") 60 -AllowFail | Out-Null
+        return
+    }
+    Invoke-Guest $n "Stop-ScheduledTask '$($Role.Task)'; Start-Sleep 1; Get-CimInstance Win32_Process -Filter `"Name='python.exe'`" | ? { `$_.CommandLine -match '$leaf' } | % { Stop-Process -Id `$_.ProcessId -Force -EA 0 }" 60 -AllowFail | Out-Null
+}
+
+# Sends the role's start script (and makes its task, Windows) and starts the bot, its old log deleted.
+# Inside Use-VmPassword.
+function Start-GuestBot($Farm, $Role) {
+    $n = $Role.Vm
+    if (Test-LinuxVm $n) {
+        $drop = Get-GuestDrop $n
+        $sh = "$drop/$($Role.Name).sh"
+        Set-GuestText $n $sh (Get-RoleSh $Farm $Role)
+        $out = (Invoke-Guest $n ($UserBus + "rm -f '$drop/$($Role.Log)'; systemctl --user reset-failed '$(Get-BotUnit $Role)' 2>/dev/null; " +
+            "systemd-run --user --collect --quiet --unit='$(Get-BotUnit $Role)' bash '$sh' && echo STARTED") 60 -AllowFail) -join ' '
+        if ($out -notmatch 'STARTED') { throw "the bot did not start in ${n}: $out" }
+        return
+    }
+    Set-GuestText $n "$GuestDrop\$($Role.Name).cmd" (Get-RoleCmd $Farm $Role)
+    [void](Install-RoleTask $Farm $Role)
+    Invoke-Guest $n "Remove-Item '$GuestDrop\$($Role.Log)' -EA 0; Start-ScheduledTask '$($Role.Task)'" 60 | Out-Null
+}
+
+# The last lines of the bot's log in its VM (progress backspaces dropped). Inside Use-VmPassword.
+function Get-GuestBotLog($Role, [int]$Lines = 1) {
+    $n = $Role.Vm
+    if (Test-LinuxVm $n) {
+        $p = "$(Get-GuestDrop $n)/$($Role.Log)"
+        return ((Invoke-Guest $n "[ -f '$p' ] && tr '\r\b' '\n\n' < '$p' | grep -v '^\s*$' | grep -v Downloaded | tail -n $Lines" 60 -AllowFail) -join "`n").Trim()
+    }
+    ((Invoke-Guest $n ("`$t = Get-Content '$GuestDrop\$($Role.Log)' -Raw -EA 0; if (`$t) { (`$t -split '[\r\n\x08]+' | ? { `$_.Trim() -and `$_ -notmatch 'Downloaded' } | select -last $Lines) }") 60 -AllowFail) -join "`n").Trim()
 }
 
 function Get-RoleVbs($Role) {

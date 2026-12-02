@@ -30,8 +30,8 @@ REFERENCE_INDEX = 255
 
 def default_cache_dir() -> Path:
     """The cache RuneLite keeps up to date."""
-    return Path(os.path.expanduser('~')) / '.runelite' / 'jagexcache' / \
-        'oldschool' / 'LIVE'
+    from ..runelite_profile import default_runelite_dir
+    return Path(default_runelite_dir()) / 'jagexcache' / 'oldschool' / 'LIVE'
 
 
 def decompress(data: bytes) -> bytes:

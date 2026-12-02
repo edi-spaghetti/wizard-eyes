@@ -25,7 +25,6 @@ if ($Action -in 'start', 'restart') {
     if ($Bot.Phase -ne 'bot') {
         throw "$($Bot.Vm)'s bot is $($Bot.Phase) (farm.local.json bots, the planner's page): no scripts until its phase is 'bot'"
     }
-    if ($Bot.VmType -eq 'linux') { throw "$($Bot.Vm) is a Linux VM: bot scripts don't run on Linux yet (the engine isn't ported); play by hand in Bolt" }
 }
 # (a stop goes wherever it was asked: a bot found away from home is stopped there)
 if ($Vm) { $Bot.Vm = $Vm }
@@ -48,7 +47,7 @@ function Reported { # seconds since the bot last reported, huge if never
 }
 function Get-LogTail([int]$Lines = 1) {
     # the log's last lines, without the progress backspaces
-    ((Invoke-Guest $n ("`$t = Get-Content '$GuestDrop\$($Bot.Log)' -Raw -EA 0; if (`$t) { (`$t -split '[\r\n\x08]+' | ? { `$_.Trim() -and `$_ -notmatch 'Downloaded' } | select -last $Lines) }") 60 -AllowFail) -join "`n").Trim()
+    Get-GuestBotLog $Bot $Lines
 }
 
 try {
@@ -60,6 +59,15 @@ try {
         if ($running) {
             if ($Shot) { Invoke-VBox @('controlvm', $n, 'screenshotpng', $Shot) -AllowFail | Out-Null }
             Use-VmPassword {
+                if (Test-LinuxVm $n) {
+                    $p = "$(Get-GuestDrop $n)/$($Bot.Log)"
+                    $look.running = (Get-GuestBotState $Bot) -eq 'Running'
+                    $age = (Invoke-Guest $n "[ -f '$p' ] && echo AGE=`$(( `$(date +%s) - `$(stat -c %Y '$p') ))" 60 -AllowFail) -join ' '
+                    if ($age -match 'AGE=(\d+)') { $look.log_age = [int]$Matches[1] }
+                    $look.lines = @((Get-GuestBotLog $Bot 40) -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { ($_ -replace '[^\x20-\x7e]', '?').Trim() })
+                    if ($Bot.Vpn) { $look.vpn = Get-GuestVpnStatus $n }
+                    return
+                }
                 $out = Invoke-Guest $n ("`$o = @{ running = (Get-ScheduledTask '$($Bot.Task)' -EA 0).State -eq 'Running'; log_age = 0; lines = @() }; `$p = '$GuestDrop\$($Bot.Log)'; " +
                     'if (Test-Path $p) { $o.log_age = [int]((Get-Date) - (Get-Item $p).LastWriteTime).TotalSeconds; ' +
                     '$f = [IO.File]::Open($p, "Open", "Read", "ReadWrite"); [void]$f.Seek(-[Math]::Min(12000, $f.Length), "End"); $t = (New-Object IO.StreamReader($f)).ReadToEnd(); $f.Close(); ' +
@@ -94,7 +102,7 @@ try {
             Start-FarmVm $n         # pinned to the fast cores (only possible at launch)
             Start-Sleep 8
         }
-        Say 'waiting for Windows to be logged in'
+        Say "waiting for $(if (Test-LinuxVm $n) { 'the desktop' } else { 'Windows' }) to be logged in"
         Wait-VmLoggedIn $n 6
         if (-not $running) { Start-Sleep 25 }       # the desktop settles
         $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$n*" }
@@ -110,8 +118,8 @@ try {
         # until the VM really answers (the first tries after it starts don't)
         $end = (Get-Date).AddMinutes(4)
         while ($true) {
-            $out = try { (Invoke-Guest $n "'state=' + (Get-ScheduledTask '$($Bot.Task)' -EA 0).State" 60 -AllowFail) -join ' ' } catch { '' }
-            if ($out -match 'state=(\w*)') { $state = $Matches[1]; break }
+            $state = try { Get-GuestBotState $Bot } catch { $null }
+            if ($null -ne $state) { break }
             if ((Get-Date) -gt $end) { throw "no answer from $n" }
             Start-Sleep 6
         }
@@ -120,8 +128,7 @@ try {
         }
         if ($state -eq 'Running') {
             Say 'stopping the bot'
-            $leaf = [regex]::Escape((Split-Path $Bot.Script -Leaf))
-            Invoke-Guest $n "Stop-ScheduledTask '$($Bot.Task)'; Start-Sleep 1; Get-CimInstance Win32_Process -Filter `"Name='python.exe'`" | ? { `$_.CommandLine -match '$leaf' } | % { Stop-Process -Id `$_.ProcessId -Force -EA 0 }" 60 -AllowFail | Out-Null
+            Stop-GuestBot $Bot
         }
         if ($Action -eq 'stop') { Say 'OK stopped'; return }
 
@@ -132,13 +139,11 @@ try {
             Say "OK VPN connected, exit address $($vpn.exit_ip) ($($vpn.region))"
         }
 
-        # settings sent at every start; the task made if it's missing
-        Set-GuestText $n "$GuestDrop\$Role.cmd" (Get-RoleCmd $fm $Bot)
-        if (-not $state) { Say "creating the scheduled task $($Bot.Task)" }
-        [void](Install-RoleTask $fm $Bot)
+        # settings sent at every start; the task made if it's missing (Windows; Linux: a systemd user unit per start)
+        if (-not $state -and -not (Test-LinuxVm $n)) { Say "creating the scheduled task $($Bot.Task)" }
         $since = Get-Date
         Say 'starting the bot (launcher, login)'
-        Invoke-Guest $n "Remove-Item '$GuestDrop\$($Bot.Log)' -EA 0; Start-ScheduledTask '$($Bot.Task)'" 60 | Out-Null
+        Start-GuestBot $fm $Bot
         $end = (Get-Date).AddMinutes(14)
         $seen = ''
         while ($true) {

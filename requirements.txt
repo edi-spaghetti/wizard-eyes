@@ -42,8 +42,8 @@ requests==2.28.2
 rsa==4.9
 six==1.16.0
 tesserocr @ https://github.com/simonflueckiger/tesserocr-windows_build/releases/download/tesserocr-v2.5.2-tesseract-5.3.0/tesserocr-2.5.2-cp39-cp39-win_amd64.whl ; sys_platform == "win32"
-# Linux (the Linux bot VMs, X11): built against the system tesseract (libtesseract-dev, libleptonica-dev)
-tesserocr==2.5.2; sys_platform == "linux"
+# Linux (the Linux bot VMs, X11): built against the system tesseract (libtesseract-dev, libleptonica-dev); 2.7 for leptonica 1.83+ (Debian 13)
+tesserocr==2.7.1; sys_platform == "linux"
 python-xlib==0.33; sys_platform == "linux"
 mss==9.0.2; sys_platform == "linux"
 tzdata==2023.3
