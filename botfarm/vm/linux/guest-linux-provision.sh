@@ -4,8 +4,8 @@
 #   1. the repos from the bundles in DROP (remotes.json: the engine + the farm's repo), cloned under
 #      ~/wizard-eyes and checked out at the commit chosen on the host (detached; code.local.json says which)
 #   2. the read-only R2 config into the engine
-# Not yet (the engine's Windows parts need Linux versions first: window finding, screen grabs, input): the
-# engine's venv, RuneLite's profile. RuneLite itself comes with Bolt (its first Play downloads it).
+#   3. the engine's own Linux setup (setup-linux.sh: uv, Python 3.9, venv, requirements, OCR data, smoke test)
+# Not yet: RuneLite's profile. RuneLite itself comes with Bolt (its first Play downloads it).
 # usage: guest-linux-provision.sh DROP
 set -u
 drop=${1:?drop folder}
@@ -50,5 +50,13 @@ else
     echo '   --   none sent (the host has no R2 config)'
 fi
 echo
-echo '   (the engine on Linux is still to come: no venv, no bot scripts here yet; play by hand in Bolt)'
+echo '== 3. The engine (setup-linux.sh: Python 3.9 venv, requirements, OCR data)'
+engine="$root/wizard-eyes"
+if [ -f "$engine/setup-linux.sh" ]; then
+    out=$(bash "$engine/setup-linux.sh" 2>&1)
+    echo "$out" | grep -v '^ENGINE-OK$' | sed 's/^/   /'
+    echo "$out" | grep -q '^ENGINE-OK$' || { echo '   FAIL the engine setup'; exit 1; }
+else
+    echo '   --   this engine has no setup-linux.sh (older than the Linux port): no venv'
+fi
 echo PROVISION-OK

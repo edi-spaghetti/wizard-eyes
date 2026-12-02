@@ -1,2 +1,3 @@
 # scripts that run inside Linux VMs (and the Debian preseed): LF, whatever core.autocrlf says
 botfarm/vm/linux/** text eol=lf
+*.sh text eol=lf

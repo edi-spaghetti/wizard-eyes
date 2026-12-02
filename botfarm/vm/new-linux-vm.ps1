@@ -290,7 +290,7 @@ Use-VmPassword {
     $script = Copy-LinuxScript $Name 'guest-linux-provision.sh'
     foreach ($f in Get-ChildItem $stage) { Copy-ToGuest $Name $f.FullName "$drop/$($f.Name)" }
     Remove-Item $stage -Recurse -Force
-    $out = (Invoke-Guest $Name "bash '$script' '$drop'" 900) -join "`n"
+    $out = (Invoke-Guest $Name "bash '$script' '$drop'" 2400) -join "`n"
     $out.Trim() -split "`n" | Where-Object { $_ -notmatch 'PROVISION-OK' } | ForEach-Object { Write-Info $_ }
     if ($out -notmatch 'PROVISION-OK') { throw "provisioning failed in $Name" }
     Write-Ok "engine $($code.engine.version), $($fm.RepoName) $($code.farm.version)"
