@@ -333,28 +333,63 @@ function Start-FarmVm([string]$Vm, [switch]$Window) {
     if ($Window) { Start-Sleep 8; Show-VmWindow $Vm }
 }
 
+# The VM's own screen size (extradata wizard-eyes/screen = "WxH"), set when it is built (new-bot-vm / new-linux-vm
+# stage 7). A VM started headless, or a window attached to a running VM, can leave the guest at 800x600, which the
+# scaled window then blows up to fill the screen (vm5 and vm9, 2026-12-02): Set-VmScreen puts it back.
+function Set-VmScreenSize([string]$Vm, [int]$Width, [int]$Height) {
+    Invoke-VBox @('setextradata', $Vm, 'wizard-eyes/screen', "${Width}x$Height") -AllowFail | Out-Null
+}
+function Get-VmScreenSize([string]$Vm) {
+    foreach ($key in 'wizard-eyes/screen', 'GUI/LastGuestSizeHint') {
+        $v = "$(@(Invoke-VBox @('getextradata', $Vm, $key) -AllowFail) -join ' ')"
+        if ($v -match '(\d{3,5})\s*[x,]\s*(\d{3,5})' -and [int]$Matches[1] -gt 800) {
+            # (the window's last hint can include its frame: 1924x1086; even it out)
+            return @(([int]$Matches[1] -band -8), ([int]$Matches[2] -band -2))
+        }
+    }
+    @(1920, 1200)   # (the build scripts' default, farm.json vm_defaults on every farm so far)
+}
+function Get-VmVideoMode([string]$Vm) {
+    # (Invoke-VBox gives the whole output as one string: the old per-line match here never matched, so the size
+    # was never put back)
+    $v = (Get-VmInfo $Vm)['VideoMode']
+    if ("$v" -match '^(\d+),(\d+),') { return @([int]$Matches[1], [int]$Matches[2]) }
+    $null
+}
+# The guest's screen at its own size (Get-VmScreenSize), waited on (the guest's additions apply the hint: on Linux,
+# VBoxClient in the logged-in desktop). $true when it is (or there is no known size to set), $false if it didn't take.
+function Set-VmScreen([string]$Vm, [int]$Seconds = 30) {
+    $want = Get-VmScreenSize $Vm
+    if (-not $want) { return $true }
+    $end = (Get-Date).AddSeconds($Seconds)
+    do {
+        $now = Get-VmVideoMode $Vm
+        if ($now -and $now[0] -eq $want[0] -and $now[1] -eq $want[1]) { return $true }
+        Invoke-VBox @('controlvm', $Vm, 'setvideomodehint', "$($want[0])", "$($want[1])", '32') -AllowFail | Out-Null
+        Start-Sleep 3
+    } while ((Get-Date) -lt $end)
+    $false
+}
+
+# The VM's window on this PC's screen, the guest at its own size first (before any step a person does in it).
 function Show-VmWindow([string]$Vm) {
     $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm*" }
     # the guest keeps its own screen size and the window shows all of it, scaled: a window resized by hand used to
     # shrink the guest, and the maximised RuneLite then stuck out of the screen (user, 2026-11-27)
     Invoke-VBox @('setextradata', $Vm, 'GUI/AutoresizeGuest', 'false') -AllowFail | Out-Null
     Invoke-VBox @('setextradata', $Vm, 'GUI/Scale', 'true') -AllowFail | Out-Null
-    if ($open) { return }
-    # the guest's screen size now: a window attached to a running VM comes up with the guest at 800x600 (vm5,
-    # 2026-12-02: the launcher then filled the whole, stretched screen), so it is put back once the window is there
-    $mode = $null
-    $line = @(Invoke-VBox @('showvminfo', $Vm, '--machinereadable') -AllowFail) | Where-Object { "$_" -match '^VideoMode=' } | Select-Object -First 1
-    if ("$line" -match '^VideoMode="(\d+),(\d+),(\d+)"') {
-        $mode = @($Matches[1], $Matches[2], $Matches[3])
+    # a VM without a recorded size (built before 2026-12-02) keeps the one it has now, if it's a real one
+    if (-not (Invoke-VBox @('getextradata', $Vm, 'wizard-eyes/screen') -AllowFail | Where-Object { "$_" -match '\d+x\d+' })) {
+        $now = Get-VmVideoMode $Vm
+        if ($now -and $now[0] -gt 800) { Set-VmScreenSize $Vm $now[0] $now[1] }
     }
-    Start-Process (Get-VBoxManage) -ArgumentList 'startvm', $Vm, '--type', 'separate' -WindowStyle Hidden
-    if (-not $mode -or [int]$mode[0] -le 800) { return }
-    $end = (Get-Date).AddSeconds(30)
-    while ((Get-Date) -lt $end -and -not (Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm*" })) { Start-Sleep 1 }
-    foreach ($wait in 3, 5) {
-        Start-Sleep $wait
-        Invoke-VBox @('controlvm', $Vm, 'setvideomodehint', $mode[0], $mode[1], $mode[2]) -AllowFail | Out-Null
+    if (-not $open) {
+        Start-Process (Get-VBoxManage) -ArgumentList 'startvm', $Vm, '--type', 'separate' -WindowStyle Hidden
+        $end = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $end -and -not (Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm*" })) { Start-Sleep 1 }
+        Start-Sleep 3   # (the window attaching is what drops the guest to 800x600: after it)
     }
+    if (-not (Set-VmScreen $Vm)) { Write-Warning "$Vm's screen did not take its size $((Get-VmScreenSize $Vm) -join 'x')" }
 }
 
 function Wait-VmLoggedIn([string]$Vm, [int]$Minutes = 6) {

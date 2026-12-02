@@ -331,6 +331,8 @@ if ($svc) { 'running services: ' + ($svc -join ', ') }
 
     Write-Step '7. Network + screen'
     Invoke-VBox @('controlvm', $Name, 'setlinkstate1', 'on') | Out-Null
+    # (kept as the VM's own size: Show-VmWindow puts the guest back to it before anything is done by hand there)
+    Set-VmScreenSize $Name $Width $Height
     Invoke-VBox @('controlvm', $Name, 'setvideomodehint', "$Width", "$Height", '32') -AllowFail | Out-Null
     Write-Ok "network on, screen ${Width}x$Height"
 

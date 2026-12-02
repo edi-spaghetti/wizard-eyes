@@ -595,7 +595,7 @@ class Wizard:
         subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
                         '-Command', cmd], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=60)
+                       timeout=120)   # (it waits for the window + screen size)
         return f'{vm} window opened'
 
     # ---------------------------------------------- the phone (Tailscale)

@@ -255,8 +255,9 @@ Use-VmPassword {
     }
 
     Write-Step '7. Screen'
-    Invoke-VBox @('controlvm', $Name, 'setvideomodehint', "$Width", "$Height", '32') -AllowFail | Out-Null
-    Write-Ok "${Width}x$Height"
+    # (kept as the VM's own size: Show-VmWindow puts the guest back to it before anything is done by hand there)
+    Set-VmScreenSize $Name $Width $Height
+    if (Set-VmScreen $Name 60) { Write-Ok "${Width}x$Height" } else { Write-Info "the screen is not ${Width}x$Height yet (set again when its window opens)" }
     if ($NoProvision) { Write-Info 'stopping here (-NoProvision)'; return }
 
     Write-Step '8. Provision (repos, R2 read config)'

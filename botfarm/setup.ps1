@@ -456,9 +456,10 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         if (Test-LinuxVm $role.Vm) {
             # Linux: the Bolt launcher, signed in BY HAND (the scripted sign-in reads the Jagex Launcher's own
             # screens: Windows only). Signed in = RuneLite started from Bolt (seen above)
+            # (the window and the guest's screen at its own size first: Bolt then opens on the real desktop)
+            Show-VmWindow $role.Vm
             $boltUp = Use-VmPassword { ((Invoke-Guest $role.Vm "pgrep -f com.adamcake.Bolt >/dev/null && echo UP=True" 60 -AllowFail) -join ' ') -match 'UP=True' }
             if (-not $boltUp) { Use-VmPassword { Restart-GuestLauncher $role.Vm } }
-            Show-VmWindow $role.Vm
             $addr = Get-RoleEmail $fm $role.Name
             return Waiting ("In the $($role.Vm) window the Bolt launcher is open (Linux; behind the VM's VPN): log in with the " +
                 "$($role.Name)'s Jagex account, or make it from there (Create account, with $addr; Jagex emails a code). Then pick " +
@@ -474,8 +475,8 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         $acct = Get-Account $fm $role.Name -Quiet
         $jagex = if ($acct) { Get-StoredSecret (Get-JagexCredentialTarget $acct) } else { $null }
         if (-not $jagex) {
-            if (-not $running) { Use-VmPassword { Restart-GuestLauncher $role.Vm } }
             Show-VmWindow $role.Vm
+            if (-not $running) { Use-VmPassword { Restart-GuestLauncher $role.Vm } }
             $addr = Get-RoleEmail $fm $role.Name
             return Waiting ("Make the $($role.Name)'s Jagex account by hand in the $($role.Vm) window (the Jagex Launcher is open " +
                 "there, behind the VM's VPN): Create account with $addr (Jagex emails a code there). Once it's made, the " +
@@ -485,6 +486,7 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         }
         $jagex = $null
         $layout = Use-VmPassword { Get-GuestKeyboardLayout $role.Vm }
+        [void](Set-VmScreen $role.Vm)   # (the sign-in reads the launcher off the screen: at the VM's own size)
         for ($try = 1; $try -le 2; $try++) {
             Write-Info "starting the Jagex Launcher in $($role.Vm)"
             Use-VmPassword { Restart-GuestLauncher $role.Vm }
