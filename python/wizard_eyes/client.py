@@ -1,6 +1,6 @@
 import atexit
 import json
-import win32gui
+from . import desktop
 import argparse
 import time
 from os.path import join, exists
@@ -425,7 +425,7 @@ class Client(GameObject):
         minimised and focused directly.
 
         """
-        if not win32gui.IsWindow(self._win_handle):
+        if not desktop.is_window(self._win_handle):
             # client was restarted since we started; find it again
             self._get_win_handle()
             self._rect = None
@@ -437,7 +437,7 @@ class Client(GameObject):
 
     def set_rect(self):
         """Sets bounding box for current client."""
-        self._rect = win32gui.GetWindowRect(self._win_handle)
+        self._rect = desktop.window_rect(self._win_handle)
 
     @property
     def width(self):
@@ -458,12 +458,11 @@ class Client(GameObject):
         if not self._rect:
             self.set_rect()
 
-        win32gui.MoveWindow(
+        desktop.move_window(
             self._win_handle,
             self._rect[0], self._rect[1],
             self.width + x,
             self.height + y,
-            True
         )
 
         # update rect

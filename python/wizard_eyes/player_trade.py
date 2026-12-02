@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2
-import keyboard
+from .desktop import keyboard
 import numpy
 
 from .coordination import CoordinatorUnavailable

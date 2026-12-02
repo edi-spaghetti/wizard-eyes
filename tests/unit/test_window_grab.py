@@ -1,7 +1,8 @@
-from unittest import TestCase, mock
+from unittest import TestCase, mock, skipUnless
 
 import numpy
 
+from wizard_eyes import desktop
 from wizard_eyes.screen_tools import Screen
 
 BLACK = numpy.zeros((10, 10, 4), numpy.uint8)
@@ -33,20 +34,20 @@ class TestWindowGrab(TestCase):
         self.assertEqual(len(logs.output), 1)
         self.assertEqual(self.window.call_count, 1)
 
+    @skipUnless(desktop.WINDOWS, 'Windows grabs')
     def test_opaque(self):
         """Windows are grabbed with alpha 0; BGRA checks expect 255."""
         mock.patch.stopall()
-        path = 'wizard_eyes.screen_tools.'
+        path = 'wizard_eyes.desktop._win.'
         with mock.patch(path + 'win32gui'), mock.patch(path + 'win32ui') as ui:
             ui.CreateBitmap().GetBitmapBits.return_value =                 bytes([1, 0, 0, 0] * 4)
-            img = Screen(None)._grab(7, 0, 0, 1, 1)
+            img = desktop.grab(7, 0, 0, 1, 1)
         self.assertEqual(img.shape, (2, 2, 4))
         self.assertTrue((img == [1, 0, 0, 255]).all())
 
     def test_window_coordinates(self):
         mock.patch.stopall()
-        with mock.patch('wizard_eyes.screen_tools.win32gui.GetWindowRect',
-                        return_value=(-8, -8, 100, 100)), \
-                mock.patch.object(Screen, '_grab') as grab:
+        with mock.patch('wizard_eyes.desktop.window_rect',
+                        return_value=(-8, -8, 100, 100)),                 mock.patch('wizard_eyes.desktop.grab') as grab:
             self.screen.grab_window(7, -8, 12, 92, 92)
         grab.assert_called_once_with(7, 0, 20, 100, 100)

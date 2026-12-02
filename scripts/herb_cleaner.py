@@ -4,7 +4,7 @@ import random
 import argparse
 
 import pyautogui
-import keyboard
+from wizard_eyes.desktop import keyboard
 
 from wizard_eyes.client import Client
 from wizard_eyes import screen_tools

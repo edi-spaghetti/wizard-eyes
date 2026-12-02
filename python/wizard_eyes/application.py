@@ -12,8 +12,8 @@ from uuid import uuid4
 
 import cv2
 import numpy
-import keyboard
-import win32gui
+from . import desktop
+from .desktop import keyboard
 
 from .client import Client
 from .dynamic_menus.icon import AbstractIcon
@@ -764,7 +764,7 @@ class Application(ABC):
     def login_state(self) -> str:
         """What the client window shows (see :func:`login.classify`);
         "gone" if there's no such window any more."""
-        if not win32gui.IsWindow(self.client._win_handle):
+        if not desktop.is_window(self.client._win_handle):
             return 'gone'
         img = self.client.img
         return 'loading' if img is None else login.classify(img)[0]
@@ -1428,6 +1428,9 @@ class Application(ABC):
         """With --log-overlay: a strip with the latest log lines over the
         client. The application runs the same without it."""
         if not getattr(self.client.args, 'log_overlay', False):
+            return
+        if not desktop.WINDOWS:
+            self.client.logger.warning('No log overlay: Windows only')
             return
         try:
             self.log_overlay = LogOverlay(self.client.title)

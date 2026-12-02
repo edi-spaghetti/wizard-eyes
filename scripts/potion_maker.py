@@ -3,7 +3,7 @@ import time
 import random
 import argparse
 
-import keyboard
+from wizard_eyes.desktop import keyboard
 
 from wizard_eyes import client, screen_tools
 

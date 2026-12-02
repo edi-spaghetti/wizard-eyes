@@ -124,7 +124,7 @@ class TestApplicationRests(unittest.TestCase):
         def sleep(s):
             self.now += s
         for target, kw in (
-                ('win32gui.IsWindow', dict(return_value=True)),
+                ('desktop.is_window', dict(return_value=True)),
                 ('startup_checks.ensure_maximised', {}),
                 ('startup_checks.ensure_camera', {}),
                 ('time.sleep', dict(side_effect=sleep)),

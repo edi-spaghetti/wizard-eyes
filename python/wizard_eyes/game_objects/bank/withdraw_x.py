@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import cv2
-import keyboard
+from ...desktop import keyboard
 import numpy
 from PIL import Image
 

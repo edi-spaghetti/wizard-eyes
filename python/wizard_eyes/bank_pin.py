@@ -24,10 +24,7 @@ import re
 import time
 from typing import Optional
 
-import win32api
-import win32con
-import win32cred
-import pywintypes
+from . import desktop, wincred
 
 TARGET_PREFIX = 'wizard-eyes/bank-pin/'
 CLOSE_SECONDS = 5.0
@@ -45,16 +42,10 @@ def store_command(account: str) -> str:
 
 def _read(account: str) -> Optional[str]:
     try:
-        cred = win32cred.CredRead(TARGET_PREFIX + account,
-                                  win32cred.CRED_TYPE_GENERIC)
-    except pywintypes.error:
+        pin = wincred.read(TARGET_PREFIX + account)
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
-    blob = cred.get('CredentialBlob') or b''
-    try:
-        pin = blob.decode('utf-16-le')
-    except UnicodeDecodeError:
-        pin = blob.decode('latin-1')
-    pin = pin.strip('\x00').strip()
+    pin = (pin or '').strip('\x00').strip()
     return pin if re.fullmatch(r'\d{4}', pin) else None
 
 
@@ -63,10 +54,7 @@ def has_pin(account: str) -> bool:
 
 
 def _press_numpad(digit: str):
-    vk = win32con.VK_NUMPAD0 + int(digit)
-    win32api.keybd_event(vk, 0, 0, 0)
-    time.sleep(random.uniform(0.05, 0.1))
-    win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+    desktop.press_numpad(digit)
 
 
 class BankPinEntry:

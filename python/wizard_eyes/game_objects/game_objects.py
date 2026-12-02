@@ -1,5 +1,4 @@
 import random
-import ctypes
 import logging
 from os.path import exists
 from typing import Union, Dict, Tuple, List, Optional, Any
@@ -12,10 +11,11 @@ from .timeout import Timeout
 from .template import TemplateGroup, Template
 from ..file_path_utils import get_root, ensure_local
 from ..constants import ColourHSV, WHITEA
+from .. import desktop
 
 # TODO: use scale factor and determine current screen to apply to any config
 #       values. For the time being I'm setting system scaling factor to 100%
-scale_factor = ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100
+scale_factor = desktop.scale_factor()
 
 
 class GameObject(object):

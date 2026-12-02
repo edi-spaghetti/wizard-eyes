@@ -1,7 +1,7 @@
 import sys
 import time
 
-import keyboard
+from wizard_eyes.desktop import keyboard
 import pyautogui
 
 from wizard_eyes.client import Client

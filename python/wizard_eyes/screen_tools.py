@@ -4,15 +4,13 @@ import time
 from os.path import join
 from typing import Union
 
-import ctypes
-import win32gui
-import win32ui
-import win32con
 import numpy
 import cv2
 import pyautogui
-import keyboard
 from PIL import Image
+
+from . import desktop
+from .desktop import keyboard
 
 from .file_path_utils import get_root
 from .constants import WHITE
@@ -22,10 +20,7 @@ from .game_objects.game_objects import GameObject
 # this actually only needs to be runs once per session, but fixes different
 # monitors screen grabbing the resolution. Solution from here;
 # https://stackoverflow.com/questions/44398075/can-dpi-scaling-be-enabled-disabled-programmatically-on-a-per-session-basis
-PROCESS_PER_MONITOR_DPI_AWARE = 2
-user32 = ctypes.windll.user32
-ctypes.windll.shcore.SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE)
-user32.SetProcessDPIAware()
+desktop.set_dpi_aware()
 
 # shouldn't be using pyautogui's built in pause functionality, because all
 # scripts should have a safety guard to pause/stop the script
@@ -66,8 +61,8 @@ class Screen(object):
         windows drawn by the GPU (black image): RuneLite's GPU plugin must
         be off.
         """
-        wx, wy, _, _ = win32gui.GetWindowRect(handle)
-        return self._grab(handle, x1 - wx, y1 - wy, x2 - wx, y2 - wy)
+        wx, wy, _, _ = desktop.window_rect(handle)
+        return desktop.grab(handle, x1 - wx, y1 - wy, x2 - wx, y2 - wy)
 
     def is_black(self, img) -> bool:
         """Whether a BGRA image is too black to be a real window grab."""
@@ -93,67 +88,16 @@ class Screen(object):
 
     def grab_screen(self, x1=0, y1=0, x2=0, y2=0):
         """
-        Grab an area of the screen and return as numpy array
+        Grab an area of the screen and return as numpy array (BGRA)
         """
-        return self._grab(win32gui.GetDesktopWindow(), x1, y1, x2, y2)
-
-    def _grab(self, hwin, x1, y1, x2, y2):
-        """Grab an area of a window; coordinates relative to the window."""
-
-        width = x2 - x1 + 1
-        height = y2 - y1 + 1
-
-        # Captures can fail (e.g. while the secure desktop is up) and callers
-        # retry, so every handle must be freed on failure too.
-        hwindc = srcdc = memdc = bmp = None
-        try:
-            hwindc = win32gui.GetWindowDC(hwin)
-            srcdc = win32ui.CreateDCFromHandle(hwindc)
-            memdc = srcdc.CreateCompatibleDC()
-
-            # create a blank bitmap image and bind to DC
-            bmp = win32ui.CreateBitmap()
-            bmp.CreateCompatibleBitmap(srcdc, width, height)
-            memdc.SelectObject(bmp)
-
-            # copy the screen into buffer
-            memdc.BitBlt(
-                (0, 0), (width, height), srcdc, (x1, y1), win32con.SRCCOPY)
-            signedIntsArray = bmp.GetBitmapBits(True)
-
-            # convert to numpy array
-            img = numpy.fromstring(signedIntsArray, dtype='uint8')
-            img.shape = (height, width, 4)
-            # a window's own pixels come with alpha 0 (the desktop's have
-            # 255); checks on BGRA colours expect them opaque
-            img[..., 3] = 255
-        finally:
-            def free(func, *args):
-                try:
-                    func(*args)
-                except Exception:
-                    pass  # keep going: the rest must be freed too
-            # the bitmap can only be deleted once its DC is gone
-            if srcdc is not None:
-                free(srcdc.DeleteDC)
-            if memdc is not None:
-                free(memdc.DeleteDC)
-            if hwindc:
-                free(win32gui.ReleaseDC, hwin, hwindc)
-            if bmp is not None:
-                free(lambda: win32gui.DeleteObject(bmp.GetHandle()))
-
-        # NOTE: this image is BGRA
-        return img
+        return desktop.grab_screen(x1, y1, x2, y2)
 
     def on_off_state(self):
         """
-        Uses num lock as an on/off switch to determine state
-        :return: 1 if num lock is active else 0
+        Uses num lock (or caps lock) as an on/off switch to determine state
+        :return: True if either is active
         """
-        hllDll = ctypes.WinDLL("User32.dll")
-        return (hllDll.GetKeyState(win32con.VK_NUMLOCK)
-                or hllDll.GetKeyState(win32con.VK_CAPITAL))
+        return desktop.lock_keys_on()
 
     def gen_bbox(self):
         xy = []

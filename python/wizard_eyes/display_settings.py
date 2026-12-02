@@ -12,7 +12,7 @@ from typing import Optional
 import cv2
 import numpy
 import pyautogui
-import win32gui
+from . import desktop
 
 from . import login
 from .login import MODERN, click_box, detect_layout, find, grab_window
@@ -159,7 +159,7 @@ BRIGHTNESS_SETTLE = 1.6
 def _look(handle: int):
     """(grayscale, colour BGRA, window origin) of one grab."""
     from .screen_tools import Screen
-    x1, y1, x2, y2 = win32gui.GetWindowRect(handle)
+    x1, y1, x2, y2 = desktop.window_rect(handle)
     col = Screen(None).grab_screen(x1, y1, x2 - 1, y2 - 1)
     return cv2.cvtColor(col, cv2.COLOR_BGRA2GRAY), col, (x1, y1)
 

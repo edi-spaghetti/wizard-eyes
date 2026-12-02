@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import cv2
-import keyboard
+from .desktop import keyboard
 import numpy
 from PIL import Image
 

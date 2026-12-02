@@ -5,7 +5,7 @@ import threading
 from time import sleep
 from functools import wraps
 
-import keyboard
+from .desktop import keyboard
 import pyautogui
 import numpy
 

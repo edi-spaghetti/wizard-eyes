@@ -18,7 +18,7 @@ class TestRelogin(TestCase):
         app.on_relogin = mock.MagicMock()
         self.now = 1000.0
         for target, kw in (
-                ('win32gui.IsWindow', dict(return_value=True)),
+                ('desktop.is_window', dict(return_value=True)),
                 ('startup_checks.ensure_maximised', {}),
                 ('startup_checks.ensure_camera', {}),
                 ('time.sleep', {}),
@@ -91,6 +91,6 @@ class TestRelogin(TestCase):
         self.assertFalse(self.app.continue_)
 
     def test_window_gone(self):
-        application.win32gui.IsWindow.return_value = False
+        application.desktop.is_window.return_value = False
         self.check()
         self.assertTrue(self.check())

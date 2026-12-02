@@ -34,8 +34,7 @@ import cv2
 import numpy
 import psutil
 import pyautogui
-import win32con
-import win32gui
+from . import desktop
 
 from . import game_status
 from .file_path_utils import ensure_local, get_root
@@ -191,7 +190,7 @@ def template(name: str) -> numpy.ndarray:
 def grab_window(handle: int) -> Tuple[numpy.ndarray, Tuple[int, int]]:
     """Grayscale image of a window, plus its top-left screen position."""
     from .screen_tools import Screen  # sets DPI awareness on import
-    x1, y1, x2, y2 = win32gui.GetWindowRect(handle)
+    x1, y1, x2, y2 = desktop.window_rect(handle)
     img = Screen(None).grab_screen(x1, y1, x2 - 1, y2 - 1)
     return cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY), (x1, y1)
 
@@ -387,16 +386,13 @@ def launcher_exe() -> str:
 
 
 def launcher_window() -> Optional[int]:
-    found = []
-
-    def visit(h, _):
-        if (win32gui.IsWindowVisible(h) and not win32gui.GetParent(h)
-                and win32gui.GetWindowText(h) == LAUNCHER_TITLE):
-            found.append(h)
-        return True
-
-    win32gui.EnumWindows(visit, None)
-    return found[0] if found else None
+    for h in desktop.top_level_windows():
+        try:
+            if desktop.window_title(h) == LAUNCHER_TITLE:
+                return h
+        except desktop.WindowError:
+            pass
+    return None
 
 
 def open_launcher(timeout: float) -> int:
@@ -432,7 +428,7 @@ def close_launcher(timeout: float = 30, ask_for: float = 6):
     """
     handle = launcher_window()
     if handle:
-        win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
+        desktop.close_window(handle)
     start = time.time()
     while launcher_processes():
         if time.time() - start > timeout:
@@ -533,7 +529,7 @@ def drag_window(handle: int):
     moved by hand; moving or resizing it from code doesn't do it.
     """
     focus_window(handle)
-    x1, y1, x2, _ = win32gui.GetWindowRect(handle)
+    x1, y1, x2, _ = desktop.window_rect(handle)
     x, y = x1 + (x2 - x1) // 3, y1 + 16
     for dx, dy in ((60, 40), (-60, -40)):
         pyautogui.moveTo(x, y, 0.2)
@@ -740,9 +736,9 @@ def current_window(window: ClientWindow) -> Optional[ClientWindow]:
 
     def area(w):
         try:
-            x1, y1, x2, y2 = win32gui.GetWindowRect(w.handle)
+            x1, y1, x2, y2 = desktop.window_rect(w.handle)
             return (x2 - x1) * (y2 - y1)
-        except win32gui.error:
+        except desktop.WindowError:
             return 0
 
     return max(candidates, key=area)
@@ -785,7 +781,7 @@ def log_in(window: ClientWindow, timeout: float = 300,
         try:
             focus_window(window.handle)
             img, origin = grab_window(window.handle)
-        except win32gui.error:
+        except desktop.WindowError:
             time.sleep(1)  # window went away between checks; re-resolve
             continue
         state, match = classify(img)

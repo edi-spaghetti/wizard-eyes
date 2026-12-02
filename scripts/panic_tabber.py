@@ -2,7 +2,7 @@ import argparse
 import time
 import sys
 
-import keyboard
+from wizard_eyes.desktop import keyboard
 
 from wizard_eyes.client import Client
 from wizard_eyes.script_utils import safety_catch

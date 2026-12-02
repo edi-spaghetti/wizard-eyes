@@ -3,7 +3,7 @@ import sys
 import time
 import random
 
-import keyboard
+from wizard_eyes.desktop import keyboard
 
 from wizard_eyes import client
 from wizard_eyes.game_objects.game_objects import GameObject
