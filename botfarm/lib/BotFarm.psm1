@@ -305,7 +305,22 @@ function Show-VmWindow([string]$Vm) {
     # shrink the guest, and the maximised RuneLite then stuck out of the screen (user, 2026-11-27)
     Invoke-VBox @('setextradata', $Vm, 'GUI/AutoresizeGuest', 'false') -AllowFail | Out-Null
     Invoke-VBox @('setextradata', $Vm, 'GUI/Scale', 'true') -AllowFail | Out-Null
-    if (-not $open) { Start-Process (Get-VBoxManage) -ArgumentList 'startvm', $Vm, '--type', 'separate' -WindowStyle Hidden }
+    if ($open) { return }
+    # the guest's screen size now: a window attached to a running VM comes up with the guest at 800x600 (vm5,
+    # 2026-12-02: the launcher then filled the whole, stretched screen), so it is put back once the window is there
+    $mode = $null
+    $line = @(Invoke-VBox @('showvminfo', $Vm, '--machinereadable') -AllowFail) | Where-Object { "$_" -match '^VideoMode=' } | Select-Object -First 1
+    if ("$line" -match '^VideoMode="(\d+),(\d+),(\d+)"') {
+        $mode = @($Matches[1], $Matches[2], $Matches[3])
+    }
+    Start-Process (Get-VBoxManage) -ArgumentList 'startvm', $Vm, '--type', 'separate' -WindowStyle Hidden
+    if (-not $mode -or [int]$mode[0] -le 800) { return }
+    $end = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $end -and -not (Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm*" })) { Start-Sleep 1 }
+    foreach ($wait in 3, 5) {
+        Start-Sleep $wait
+        Invoke-VBox @('controlvm', $Vm, 'setvideomodehint', $mode[0], $mode[1], $mode[2]) -AllowFail | Out-Null
+    }
 }
 
 function Wait-VmLoggedIn([string]$Vm, [int]$Minutes = 6) {

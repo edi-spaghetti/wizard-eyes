@@ -117,8 +117,12 @@ def signed_in(img: numpy.ndarray, screen: Screen) -> bool:
             return True
     except Exception:           # (no template here: fall back to words)
         pass
-    return screen.has('old school') and (screen.find('Play') is not None
-                                         or screen.has('dragonwilds', 'runescape 3'))
+    if screen.has('old school') and (screen.find('Play') is not None
+                                     or screen.has('dragonwilds', 'runescape 3')):
+        return True
+    # its signed-in top bar (Merch Store next to the account name) or the game selection page's
+    # blurbs (vm5 2026-12-02, right after an account was made: no Old School page yet)
+    return screen.has('merch store') or (screen.has('dragonwilds') and screen.has('player-shaped mmo', 'play now'))
 
 
 def classify(img: numpy.ndarray, screen: Screen) -> str:

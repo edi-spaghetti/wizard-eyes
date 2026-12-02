@@ -45,6 +45,13 @@ class TestClassify(TestCase):
         self.assertEqual(self.cls('Incorrect email or password'), 'wrong')
         self.assertEqual(self.cls('something else entirely'), 'unknown')
 
+    def test_signed_in_game_selection_page(self):
+        img = __import__('numpy').zeros((10, 10, 3), 'uint8')
+        # (OCR of vm5's launcher right after the account was made)
+        self.assertTrue(ls.signed_in(img, screen('re merch store iamjeffett3073 a . & lenescape dragonwilds')))
+        self.assertTrue(ls.signed_in(img, screen('dragonwilds survive the timeless, player-shaped mmo play now')))
+        self.assertFalse(ls.signed_in(img, screen('LOGIN Log in using your email address. Email')))
+
     def test_signed_in_by_words(self):
         self.assertTrue(ls.signed_in(__import__('numpy').zeros((10, 10, 3), 'uint8'),
                                      screen('Old School RuneScape Play')))

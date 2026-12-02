@@ -436,6 +436,24 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
     } $role
 }
 
+# each account role's game character: a brand-new Jagex account has none until it first plays Old School (name +
+# look, then Tutorial Island), so that's done by hand once; the bots log in with its name (farm.local.json accounts)
+foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
+    Add-Step "character:$($role.Name)" "Old School character of the $($role.Name)'s account (made by you, first time only)" {
+        param($role)
+        $acct = Get-Account $fm $role.Name -Quiet
+        if ($acct) { return Done $acct }
+        NotDone 'no character name yet'
+    } {
+        param($role)
+        if (Test-VmRunning $role.Vm) { Show-VmWindow $role.Vm }
+        Waiting ("A new Jagex account has no Old School character yet. In the $($role.Vm) window: in the Jagex Launcher pick " +
+            "Old School, choose RuneLite as the client, Play, and make the character (its name and look; accept the game's " +
+            "terms). Then enter the character's name on the setup page (`"game account of the $($role.Name)`") and Run again. " +
+            "(Mouse: click into the VM window; Right Ctrl gives it back.)")
+    } $role
+}
+
 foreach ($role in $fm.Roles.Values) {
     $items = @($fm.Def.checklist.all) + @($fm.Def.checklist.($role.Name)) | Where-Object { $_ }
     if (-not $items) { continue }
