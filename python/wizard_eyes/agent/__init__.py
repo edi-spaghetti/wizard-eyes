@@ -100,12 +100,14 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
     'vpn_down': lambda a: _ps('vpn.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'down',
         '-Farm', a['farm']],
+    # (-Background: no VM window and no input-lock cover on the PC; the
+    # cover got in the way of other windows: user, 2026-12-02)
     'bot_start': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'start',
-        '-Farm', a['farm']],
+        '-Farm', a['farm'], '-Background'],
     'bot_restart': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'restart',
-        '-Farm', a['farm']],
+        '-Farm', a['farm'], '-Background'],
     'bot_stop': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'stop',
         '-Farm', a['farm']],
