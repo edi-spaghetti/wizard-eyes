@@ -163,6 +163,15 @@ class TestWizard(WizardCase):
         with self.assertRaises(ValueError):
             self.w.set_account('check', 'x' * 13)
 
+    def test_email_address_saved_in_farm_local(self):
+        self.assertEqual(self.w.set_email('check', ' new.one@gmail.com '), 'saved')
+        with open(os.path.join(self.farm, 'farm.local.json')) as f:
+            self.assertEqual(json.load(f)['emails'], {'check': 'new.one@gmail.com'})
+        with self.assertRaises(ValueError):
+            self.w.set_email('check', 'not an address')
+        with self.assertRaises(ValueError):
+            self.w.set_email('nope', 'a@b.c')
+
     def test_page_key_made_once_then_kept(self):
         k1 = wz.page_key()
         self.assertGreaterEqual(len(k1), 24)

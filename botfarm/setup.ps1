@@ -347,69 +347,91 @@ foreach ($role in @($fm.Roles.Values | Where-Object { $_.Vpn })) {
     } $role
 }
 
-# each account role's NEW mailbox, signed up by hand during the setup (user, 2026-12-01): the account is made with it
-# at the launcher step, and the launcher sign-in reads its codes
+# each account role's email account, set up BY HAND (user, 2026-12-02: a new Gmail wanted phone checks, so no
+# automation here): only its address is needed (the Jagex account is made with it); its app password is optional
 foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
-    Add-Step "mailbox:$($role.Name)" "New mailbox for the $($role.Name)'s account (signed up by you)" {
+    Add-Step "mailbox:$($role.Name)" "Email account for the $($role.Name)'s new Jagex account (set up by you)" {
         param($role)
-        $t = Get-RoleMailTarget $role.Name (Get-Account $fm $role.Name -Quiet)
-        if (Get-StoredSecret $t) { return Done "$(Get-StoredUser $t)" }
-        NotDone 'not signed up yet'
+        $addr = Get-RoleEmail $fm $role.Name
+        if ($addr) { return Done $addr }
+        NotDone 'no email address yet'
     } {
         param($role)
-        Waiting ("Sign up a NEW mailbox for the $($role.Name)'s game account (e.g. a new Gmail), turn IMAP on and make an " +
-            "app password (Gmail: 2-Step Verification, then myaccount.google.com/apppasswords). Enter the address + app " +
-            "password on the setup page (`"new mailbox for the $($role.Name)'s account`": checked with a real login), then Run again.")
+        Waiting ("Set up an email account for the $($role.Name)'s new Jagex account (any provider, e.g. a new Gmail) and " +
+            "enter its address on the setup page (`"email account for the $($role.Name)'s Jagex account`"), then Run again. " +
+            "Its app password is optional (it only lets the farm read Jagex's codes by itself).")
     } $role
 }
 
-# each account role's Jagex Launcher signed in (M4): typed in from this PC (launcher_signin.py: screenshots + OCR,
-# VirtualBox mouse / keyboard), only behind the VM's VPN. The engine's own login then picks RuneLite, accepts the
-# game terms and sets layout / zoom / brightness at the bot's first start.
+# each account role's Jagex Launcher signed in, behind the VM's VPN. With no stored Jagex login the account is made BY
+# HAND in the VM's launcher (user, 2026-12-02) and this step then only sees that it's signed in (and reads the
+# account's display name off the launcher); with a stored login it is signed in from this PC (M4: launcher_signin.py,
+# screenshots + OCR, VirtualBox mouse / keyboard). The engine's own login then picks RuneLite, accepts the game terms
+# and sets layout / zoom / brightness at the bot's first start.
+function Invoke-LauncherSignin([string]$Vm, [string[]]$More) {
+    $out = Invoke-FarmModule 'wizard_eyes.botfarm.launcher_signin' (@('--vm', $Vm) + $More)
+    $out | Where-Object { $_ -notmatch '^RESULT ' } | ForEach-Object { Write-Info "  $_" }
+    $line = @($out | Where-Object { $_ -match '^RESULT ' }) | Select-Object -Last 1
+    if ($line) { $line.Substring(7) | ConvertFrom-Json } else { [pscustomobject]@{ ok = $false; state = 'none'; reason = "no result: $($out -join ' ')" } }
+}
+function Set-RoleAccount([string]$Role, [string]$Name) {
+    $local = $fm.Local
+    if (-not $local.accounts) { $local | Add-Member -NotePropertyName accounts -NotePropertyValue ([pscustomobject]@{}) -Force }
+    $local.accounts | Add-Member -NotePropertyName $Role -NotePropertyValue $Name -Force
+    Write-Utf8 $fm.LocalPath ($local | ConvertTo-Json -Depth 5)
+    $script:fm = Select-FarmRoles (Get-Farm $fm.Dir) $Roles
+}
 foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
-    Add-Step "launcher:$($role.Name)" "Jagex Launcher in $($role.Vm) signed in as the $($role.Name)'s account" {
+    Add-Step "launcher:$($role.Name)" "Jagex Launcher in $($role.Vm) signed in with the $($role.Name)'s account" {
         param($role)
-        $acct = Get-Account $fm $role.Name -Quiet
-        if (-not $acct) { return NotDone 'no account for the role yet' }
         $t = (Get-SetupState).ticked
-        if ($t.PSObject.Properties["signedin:$($role.Vm):$acct"]) { return Done "signed in ($($t."signedin:$($role.Vm):$acct"))" }
+        if ($t.PSObject.Properties["signedin:$($role.Vm):$($role.Name)"]) { return Done "signed in ($($t."signedin:$($role.Vm):$($role.Name)"))" }
         if ((Test-VmRunning $role.Vm) -and (Test-BotWorking $role.Name)) { return Done 'the bot is working' }
-        NotDone "not signed in yet ($acct)"
+        NotDone 'not signed in yet'
     } {
         param($role)
-        $acct = Get-Account $fm $role.Name -Quiet
         if (-not (Test-VmRunning $role.Vm)) { throw "$($role.Vm) is not running" }
-        $jagex = if ($acct) { Get-StoredSecret (Get-JagexCredentialTarget $acct) } else { $null }
-        if (-not $jagex) {
-            # the account is made by hand (user, 2026-12-01), in this VM's launcher, behind its VPN
-            $mail = Get-StoredUser (Get-RoleMailTarget $role.Name $acct)
-            Use-VmPassword { Restart-GuestLauncher $role.Vm }
-            Show-VmWindow $role.Vm
-            return Waiting ("Make the $($role.Name)'s Jagex account by hand in the $($role.Vm) window (the Jagex Launcher is open " +
-                "there, behind the VM's VPN): Create account, with the email $mail; Jagex sends its code to that mailbox. Then on " +
-                "the setup page enter the account's display name and its Jagex login (that email + the password you chose; an " +
-                "authenticator key only if you added one), and Run again: the launcher is then signed in from this PC.")
-        }
-        $jagex = $null
         if ($role.Vpn) {
             $s = Use-VmPassword { Get-GuestVpnStatus $role.Vm }
-            if (-not $s -or $s.state -ne 'Connected') { throw "no sign-in without the VPN: $($role.Vm)'s VPN is not connected (step vpn:$($role.Name))" }
+            if (-not $s -or $s.state -ne 'Connected') { throw "not without the VPN: $($role.Vm)'s VPN is not connected (step vpn:$($role.Name))" }
         }
+        $done = {
+            param($r)
+            if ($r.character -and -not (Get-Account $fm $role.Name -Quiet)) {
+                Set-RoleAccount $role.Name $r.character; Write-Ok "account display name read from the launcher: $($r.character)"
+            }
+            Set-Ticked "signedin:$($role.Vm):$($role.Name)"
+            Write-Ok 'the launcher is signed in'
+        }
+        # signed in already (made by hand since the last run)? Don't touch the launcher then
+        $running = Use-VmPassword { ((Invoke-Guest $role.Vm "'UP=' + [bool](Get-Process JagexLauncher -EA 0)" 60 -AllowFail) -join ' ') -match 'UP=True' }
+        if ($running) {
+            $r = Invoke-LauncherSignin $role.Vm @('--check')
+            if ($r.ok) { & $done $r; return }
+        }
+        $acct = Get-Account $fm $role.Name -Quiet
+        $jagex = if ($acct) { Get-StoredSecret (Get-JagexCredentialTarget $acct) } else { $null }
+        if (-not $jagex) {
+            if (-not $running) { Use-VmPassword { Restart-GuestLauncher $role.Vm } }
+            Show-VmWindow $role.Vm
+            $addr = Get-RoleEmail $fm $role.Name
+            return Waiting ("Make the $($role.Name)'s Jagex account by hand in the $($role.Vm) window (the Jagex Launcher is open " +
+                "there, behind the VM's VPN): Create account with $addr (Jagex emails a code there), then sign in to the " +
+                "launcher with it. Leave the launcher open, signed in, and Run again: this step then sees it's signed in and " +
+                "reads the account's display name. (Mouse: click into the VM window; Right Ctrl gives it back.)")
+        }
+        $jagex = $null
         $layout = Use-VmPassword { Get-GuestKeyboardLayout $role.Vm }
         for ($try = 1; $try -le 2; $try++) {
             Write-Info "starting the Jagex Launcher in $($role.Vm)"
             Use-VmPassword { Restart-GuestLauncher $role.Vm }
             Start-Sleep 20      # (it loads its page)
             Write-Info "signing in as $acct (typed from this PC; keyboard layout $layout)"
-            $out = Invoke-FarmModule 'wizard_eyes.botfarm.launcher_signin' @('--vm', $role.Vm, '--account', $acct, '--layout', $layout)
-            $out | Where-Object { $_ -notmatch '^RESULT ' } | ForEach-Object { Write-Info "  $_" }
-            $line = @($out | Where-Object { $_ -match '^RESULT ' }) | Select-Object -Last 1
-            $r = if ($line) { $line.Substring(7) | ConvertFrom-Json } else { $null }
-            if ($r -and $r.ok) { Set-Ticked "signedin:$($role.Vm):$acct"; Write-Ok "signed in as $acct"; return }
+            $r = Invoke-LauncherSignin $role.Vm @('--account', $acct, '--layout', $layout)
+            if ($r.ok) { & $done $r; return }
             # one more go only when the launcher itself failed (its error page); never for anything a person must see
-            if ($try -eq 1 -and $r -and $r.state -eq 'launcher-error') { Write-Info 'the launcher failed by itself: restarting it once'; continue }
-            $why = if ($r) { "$($r.reason)$(if ($r.screenshot) { " (screen: $($r.screenshot))" })" } else { "no result: $($out -join ' ')" }
-            throw "launcher sign-in stopped: $why"
+            if ($try -eq 1 -and $r.state -eq 'launcher-error') { Write-Info 'the launcher failed by itself: restarting it once'; continue }
+            throw "launcher sign-in stopped: $($r.reason)$(if ($r.screenshot) { " (screen: $($r.screenshot))" })"
         }
     } $role
 }

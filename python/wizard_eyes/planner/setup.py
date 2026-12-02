@@ -406,6 +406,24 @@ class Wizard:
             raise ValueError('stored, but it could not be read back')
         return note
 
+    def set_email(self, role: str, address: str) -> str:
+        """The address of the email account a role's Jagex account is made
+        with (not secret: farm.local.json "emails")."""
+        if role not in self.definition.get('roles', {}):
+            raise ValueError(f'no role {role}')
+        address = address.strip()
+        if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', address):
+            raise ValueError('not an email address')
+        path = os.path.join(self.farm, 'farm.local.json')
+        local = {}
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8-sig') as f:
+                local = json.load(f)
+        local.setdefault('emails', {})[role] = address
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(local, f, indent=2)
+        return 'saved'
+
     def set_account(self, role: str, name: str) -> str:
         if role not in self.definition.get('roles', {}):
             raise ValueError(f'no role {role}')
@@ -863,6 +881,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             b['target'], b.get('user', ''), b.get('secret', '')))),
         'conf': (True, lambda b: _stored(wizard, wizard.store_conf_file(
             b['target'], b['name']))),
+        'email': (False, lambda b: _stored(wizard, wizard.set_email(
+            b['role'], b['address']))),
         'account': (False, lambda b: _stored(wizard, wizard.set_account(
             b['role'], b['name']))),
         'run': (False, lambda b: wizard.run(b.get('step'),

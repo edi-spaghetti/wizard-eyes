@@ -17,6 +17,9 @@ Run by setup (``botfarm\\setup.ps1`` step ``launcher:<role>``) once the VM's
 VPN is up and the launcher has been (re)started behind it::
 
     python -m wizard_eyes.botfarm.launcher_signin --vm wizard-eyes-vm5 --account NAME
+
+``--check`` only looks: is the launcher signed in (e.g. after the account was
+made by hand in the VM), and which character does it show.
 """
 import argparse
 import json
@@ -139,6 +142,25 @@ def classify(img: numpy.ndarray, screen: Screen) -> str:
     return 'unknown'
 
 
+def character(img: numpy.ndarray) -> Optional[str]:
+    """The character name the launcher's Old School page shows, if it can be read."""
+    try:
+        from .. import login
+        name = login.read_launcher_character(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    except Exception:
+        return None
+    name = (name or '').strip()
+    return name if re.fullmatch(r'[\w -]{1,12}', name) else None
+
+
+def check(vm: VmInput, tessdata: str) -> Dict:
+    """Look only: signed in or not (and the character), no input."""
+    img = vm.screen()
+    state = classify(img, read_screen(img, tessdata))
+    return {'ok': state == 'signed-in', 'state': state,
+            'character': character(img) if state == 'signed-in' else None}
+
+
 @dataclass
 class Account:
     name: str
@@ -208,7 +230,7 @@ class SignIn:
                 self.shot(img, state)
                 last_state, since = state, time.time()
             if state == 'signed-in':
-                return {'ok': True, 'state': state}
+                return {'ok': True, 'state': state, 'character': character(img)}
             if state in STOP_PHRASES:
                 return {'ok': False, 'state': state, 'reason': self.reason(state, screen),
                         'screenshot': self.shot(img, 'stop-' + state)}
@@ -273,16 +295,22 @@ class SignIn:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--vm', required=True)
-    p.add_argument('--account', required=True, help='the account name (its credentials in Credential Manager)')
+    p.add_argument('--account', help='the account name (its credentials in Credential Manager)')
+    p.add_argument('--check', action='store_true', help='only look: signed in? which character?')
     p.add_argument('--layout', default='0809', help="the guest's keyboard layout id (0809 en-GB, 0409 en-US)")
     p.add_argument('--tessdata', default=str(Path(__file__).resolve().parents[3].parent / 'tessdata'))
     p.add_argument('--shots', default=str(Path(os.environ.get('LOCALAPPDATA', '.'), 'wizard-eyes', 'signin')))
     p.add_argument('--timeout', type=float, default=420)
     a = p.parse_args(argv)
     log = lambda t: print(time.strftime('%H:%M:%S'), t, flush=True)
-    account = Account.from_credentials(a.account)
     with VmInput(a.vm, layout=a.layout) as vm:
-        result = SignIn(vm, account, a.tessdata, Path(a.shots) / a.vm, log, a.timeout).run()
+        if a.check:
+            result = check(vm, a.tessdata)
+        else:
+            if not a.account:
+                p.error('--account is needed to sign in')
+            account = Account.from_credentials(a.account)
+            result = SignIn(vm, account, a.tessdata, Path(a.shots) / a.vm, log, a.timeout).run()
     print('RESULT ' + json.dumps(result), flush=True)
     return 0 if result['ok'] else 1
 

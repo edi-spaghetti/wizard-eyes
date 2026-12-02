@@ -927,6 +927,16 @@ function Get-JagexCredentialTarget([string]$Account) { "wizard-eyes/jagex/$Accou
 # and the authenticator secret (base32, optional: only accounts with an authenticator have one)
 function Get-MailCredentialTarget([string]$Account) { "wizard-eyes/mail/$Account" }
 function Get-TotpCredentialTarget([string]$Account) { "wizard-eyes/totp/$Account" }
+# The email address of a role's account: farm.local.json "emails" (not secret), else its stored mailbox login's
+function Get-RoleEmail($Farm, [string]$Role) {
+    if ($Farm.Local.emails -and $Farm.Local.emails.$Role) { return [string]$Farm.Local.emails.$Role }
+    $acct = Get-Account $Farm $Role -Quiet
+    foreach ($t in @((Get-PendingMailTarget $Role)) + @(if ($acct) { Get-MailCredentialTarget $acct })) {
+        $u = Get-StoredUser $t
+        if ($u -and $u -match '@') { return $u }
+    }
+    $null
+}
 # A role's mailbox before its account has a name (signed up during the setup, before the Jagex account exists)
 function Get-PendingMailTarget([string]$Role) { "wizard-eyes/mail/pending-$Role" }
 # The mailbox of a role's account: the account's own once it has a name (a pending one moves there), else the pending one
@@ -1015,23 +1025,28 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
             }
             $c = $null
         }
-        # the role's game account (only roles that play one): first its NEW mailbox (stage 'mailbox': signed up by
-        # hand during the setup; kept as wizard-eyes/mail/pending-<role> until the account has a name), then the
-        # account (stage 'launcher': made by hand in the launcher, then its name + Jagex login stored here)
+        # the role's game account (only roles that play one), made BY HAND during the setup (user, 2026-12-01/02):
+        # an email account for it (stage 'mailbox': its address is needed, an app password is optional and only lets
+        # the farm read Jagex's codes itself), then the Jagex account made in the VM's launcher (stage 'launcher':
+        # its display name is read from the launcher once signed in; storing its login is optional and only lets the
+        # farm sign a launcher in by itself later)
         if (-not $r.NeedsAccount) { continue }
         $acct = Get-Account $Farm $r.Name -Quiet
+        $addr = Get-RoleEmail $Farm $r.Name
+        if ($addr) { Add "emails.$($r.Name)" "email account for the $($r.Name)'s Jagex account" 'ok' $addr '' 'email' $r.Vm $r.Name 'mailbox' }
+        else { Add "emails.$($r.Name)" "email account for the $($r.Name)'s Jagex account" 'missing' 'its address (any provider): asked for during the setup (step mailbox)' 'set up an email account for the new Jagex account (e.g. a new Gmail) and enter its address' 'email' $r.Vm $r.Name 'mailbox' }
         $mt = Get-RoleMailTarget $r.Name $acct
-        $how = "sign up a NEW mailbox for this account (e.g. Gmail), IMAP on + an app password (Gmail: 2-Step Verification, then myaccount.google.com/apppasswords)"
-        if (-not (Get-StoredSecret $mt)) { Add $mt "new mailbox for the $($r.Name)'s account" 'missing' 'asked for during the setup (step mailbox)' $how 'mail' $r.Vm $r.Name 'mailbox' }
-        elseif ((Get-StoredUser $mt) -notmatch '@') { Add $mt "new mailbox for the $($r.Name)'s account" 'bad' 'the user name is not an email address' $how 'mail' $r.Vm $r.Name 'mailbox' }
-        else { Add $mt "new mailbox for the $($r.Name)'s account" 'ok' (Get-StoredUser $mt) '' 'mail' $r.Vm $r.Name 'mailbox' }
+        $how = "only so the farm can read Jagex's codes by itself: the mailbox's app password (Gmail: 2-Step Verification, then myaccount.google.com/apppasswords)"
+        if (-not (Get-StoredSecret $mt)) { Add $mt "mailbox login for the $($r.Name)'s account" 'optional' 'optional: lets the farm read Jagex codes by itself' $how 'mail' $r.Vm $r.Name 'mailbox' }
+        elseif ((Get-StoredUser $mt) -notmatch '@') { Add $mt "mailbox login for the $($r.Name)'s account" 'bad' 'the user name is not an email address' $how 'mail' $r.Vm $r.Name 'mailbox' }
+        else { Add $mt "mailbox login for the $($r.Name)'s account" 'ok' (Get-StoredUser $mt) '' 'mail' $r.Vm $r.Name 'mailbox' }
         if (-not $acct) {
-            Add "accounts.$($r.Name)" "game account of the $($r.Name) (its display name)" 'missing' 'made by hand at the setup''s launcher step' "make the Jagex account in $($r.Vm)'s launcher (Create account) with the new mailbox, then enter its display name" 'account' $r.Vm $r.Name 'launcher'
+            Add "accounts.$($r.Name)" "game account of the $($r.Name) (its display name)" 'optional' 'read from the launcher once it is signed in (or type it)' "the account's display name" 'account' $r.Vm $r.Name 'launcher'
             continue
         }
         $t = Get-JagexCredentialTarget $acct
-        $how = "the account's email (the new mailbox) + the password chosen at Create account"
-        if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'missing' '' $how 'jagex' $r.Vm $r.Name 'launcher' }
+        $how = "optional (lets the farm sign a launcher in by itself, e.g. on a new VM): the account's email + password"
+        if (-not (Get-StoredSecret $t)) { Add $t "Jagex login of $acct ($($r.Name))" 'optional' 'optional: lets the farm sign a launcher in by itself' $how 'jagex' $r.Vm $r.Name 'launcher' }
         elseif ((Get-StoredUser $t) -notmatch '@') { Add $t "Jagex login of $acct ($($r.Name))" 'bad' 'the user name is not an email address' $how 'jagex' $r.Vm $r.Name 'launcher' }
         else { Add $t "Jagex login of $acct ($($r.Name))" 'ok' '' '' 'jagex' $r.Vm $r.Name 'launcher' }
         $t = Get-TotpCredentialTarget $acct

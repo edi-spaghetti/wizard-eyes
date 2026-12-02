@@ -180,12 +180,17 @@ function secretForm(s) {
       <input type="password" placeholder="setup key (base32)" data-secret="${t}" autocomplete="off">
       <div><button data-save="${t}">Save</button></div></div>`;
   if (s.kind === 'r2') return `<div class="form">
-      <div class="row">${open}<span class="detail">R2 &rarr; Manage API tokens: a <b>read-only</b> token for the bucket.</span></div>
+      <div class="row"><button data-help="r2">Where do I find these?</button>${open}<span class="detail">R2 &rarr; Manage API tokens: a <b>read-only</b> token for the bucket.</span></div>
       <input type="text" placeholder="account ID (32 hex characters, not the token's name)" data-part="${t}" autocomplete="off">
       <input type="text" placeholder="bucket" value="wizard-eyes-assets" data-part="${t}" autocomplete="off">
       <input type="text" placeholder="access key ID" data-part="${t}" autocomplete="off">
       <input type="password" placeholder="secret access key" data-secret="${t}" autocomplete="off">
       <div><button data-save="${t}">Save</button></div></div>`;
+  if (s.kind === 'email') return `<div class="form">
+      <div class="detail">The address of the email account you set up for this game account (any provider). Only the address:
+        you make the Jagex account with it, by hand, when the setup reaches the launcher.</div>
+      <input type="email" placeholder="email address" data-email="${esc(s.role)}" autocomplete="off">
+      <div><button data-saveemail="${esc(s.role)}">Save</button></div></div>`;
   if (s.kind === 'account') return `<div class="form">
       <input type="text" placeholder="game account display name" data-account="${esc(s.role)}" autocomplete="off">
       <div><button data-saveacct="${esc(s.role)}">Save</button></div></div>`;
@@ -200,7 +205,7 @@ function renderSecrets() {
   box.innerHTML = state.secrets.map(s => `<div class="item">
       <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}${s.stage ? ' &middot; asked for at the ' + esc(s.stage) + ' step (you can fill it in now)' : ''}</div>
-      ${(['missing','bad'].includes(s.state) || (s.kind === 'totp' && s.state === 'optional')) ? (state.credentials_here || s.kind === 'account' ? secretForm(s)
+      ${(['missing','bad'].includes(s.state) || (['totp', 'mail', 'jagex', 'account'].includes(s.kind) && s.state === 'optional')) ? (state.credentials_here || ['account', 'email'].includes(s.kind) ? secretForm(s)
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
     || '<div class="detail">Checking&hellip;</div>';
@@ -216,7 +221,7 @@ function renderSteps() {
         ${!s.ok ? `<button data-run="${esc(s.name)}" ${busy ? 'disabled' : ''}>Run</button>
           <label class="skip"><input type="checkbox" data-skip="${esc(s.name)}" ${skips.has(s.name) ? 'checked' : ''}>skip this time</label>` : ''}
         ${s.vm ? `<button data-vm="${esc(s.vm)}">Show ${esc(s.vm)}</button>` : ''}
-        ${!s.ok && s.name.startsWith('mailbox:') ? '<button data-help="mail">How?</button>' : ''}</div>
+</div>
       <div class="detail">${esc(s.title)}</div>
       <div class="detail">${esc(s.detail)}</div>${items}</div>`;
   }).join('') || '<div class="detail">Checking&hellip;</div>';
@@ -275,8 +280,35 @@ function say(target, text, cls) {
 }
 
 const HELP = {
+  r2: ['R2: account ID, access key ID, secret', `
+    <div class="detail">The farm's images and map data live in a Cloudflare R2 bucket (<code>wizard-eyes-assets</code>). This
+      PC and its VMs read them with a <b>read-only</b> key. Four boxes: account ID, bucket, access key ID, secret access key.</div>
+    <h4>The account ID (32 characters, 0-9 and a-f)</h4>
+    <ol>
+      <li>Open the <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare dashboard</a> and pick your account.</li>
+      <li>In the left menu: <b>R2 Object Storage</b> (it opens on <i>Overview</i>).</li>
+      <li>On the right-hand side, under <i>Account Details</i>: <b>Account ID</b>, with a copy button. That's it.</li>
+      <li>Also there: in the browser's address bar, <code>dash.cloudflare.com/<b>&lt;account ID&gt;</b>/r2/overview</code>, and
+        in the S3 address <code>https://<b>&lt;account ID&gt;</b>.r2.cloudflarestorage.com</code> shown with every R2 token.</li>
+    </ol>
+    <div class="warn">Not the token's <b>name</b> (e.g. <code>WE-coldstart</code>): that's only a label. The page refuses
+      anything that isn't 32 hex characters.</div>
+    <h4>The access key ID and secret (a read-only token)</h4>
+    <ol>
+      <li><b>R2 Object Storage</b> &rarr; <b>Manage API tokens</b> (the <i>API</i> menu on the Overview page) &rarr;
+        <b>Create API token</b> (an <i>Account</i> token is fine).</li>
+      <li>Name: anything. Permissions: <b>Object Read only</b>. Specify bucket: <b>wizard-eyes-assets</b>. TTL: forever is fine.</li>
+      <li><b>Create</b>. The next page shows, once: <b>Access Key ID</b> (32 characters) and <b>Secret Access Key</b> (64
+        characters). Copy both into the boxes here. Ignore the "Token value" at the top: that's for Cloudflare's own API, not R2.</li>
+      <li>Lost the secret? Make a new token the same way (and delete the old one).</li>
+    </ol>
+    <h4>Then</h4>
+    <ol><li>Bucket stays <code>wizard-eyes-assets</code>. <b>Save</b>: the page reads from R2 with them first and only keeps
+      them if that works ("R2 read works").</li></ol>`],
   mail: ['A Gmail app password', `
-    <div class="detail">An app password is a separate 16-letter password Google gives you so a program (here, the farm PC)
+    <div class="detail"><b>Optional.</b> Setup only needs the mailbox's address; an app password just lets the farm read
+      Jagex's emailed codes by itself. Skip it if Google keeps asking to verify a brand-new account.</div>
+    <div class="detail" style="margin-top:6px">An app password is a separate 16-letter password Google gives you so a program (here, the farm PC)
       can read the mailbox. Google only offers it once 2-Step Verification is on, so that comes first. Do this in a browser
       on this PC, signed in to the <b>new</b> Gmail account.</div>
     <h4>1. Turn on 2-Step Verification</h4>
@@ -299,7 +331,7 @@ const HELP = {
       <li>In <i>new mailbox for the &hellip; account</i>: the new Gmail address, and the 16 letters as the app password
         (spaces don't matter).</li>
       <li><b>Save</b>: the page logs in to the mailbox to check it, and says it's stored.</li>
-      <li>Then <b>Run</b> again: setup goes on to the launcher, where you make the Jagex account with this address.</li>
+      <li>Then <b>Run</b> again (if the run was waiting): setup goes on to the launcher.</li>
     </ol>
     <div class="warn"><b>"The setting you are looking for is not available"</b> on the app passwords page: 2-Step
       Verification isn't on yet, or the page is open on another Google account. Finish step 1 on the new account, then try again.</div>
@@ -330,6 +362,9 @@ document.addEventListener('click', async (e) => {
     } else if (b.dataset.conf) {
       const r = await api('/api/setup/conf', {target: b.dataset.target, name: b.dataset.conf});
       say(b.dataset.target, r.note, 'ok'); await load();
+    } else if (b.dataset.saveemail) {
+      const i = document.querySelector(`[data-email="${CSS.escape(b.dataset.saveemail)}"]`);
+      await api('/api/setup/email', {role: b.dataset.saveemail, address: i.value}); await load();
     } else if (b.dataset.saveacct) {
       const i = document.querySelector(`[data-account="${CSS.escape(b.dataset.saveacct)}"]`);
       await api('/api/setup/account', {role: b.dataset.saveacct, name: i.value}); await load();
@@ -434,7 +469,7 @@ function renderProgress(j) {
     $('beat').className = ''; $('beattext').textContent = `Took ${dur(total)}`;
     $('progstop').disabled = true;
   }
-  $('proghelp').style.display = (!j.running && waiting && waiting.name.startsWith('mailbox:')) ? '' : 'none';
+  $('proghelp').style.display = 'none';
   $('shade').classList.toggle('show', !progHidden && progShownFor === j.id);
   const cur = (j.stages || []).filter(s => ['checking', 'running'].includes(s.state)).pop();
   $('pill').textContent = j.running ? `Running: ${cur ? cur.name : '…'} · ${dur(total)} — show` : `${$('progtitle').textContent} — show`;
