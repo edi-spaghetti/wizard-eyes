@@ -239,10 +239,25 @@ def _mss():
 
 
 def grab_screen(x1: int, y1: int, x2: int, y2: int) -> numpy.ndarray:
-    """An area of the screen (inclusive)."""
-    shot = _mss().grab({'left': x1, 'top': y1,
-                        'width': x2 - x1 + 1, 'height': y2 - y1 + 1})
-    img = numpy.array(shot, dtype=numpy.uint8)   # BGRA
+    """An area of the screen (inclusive). What lies off the screen is black
+    (X refuses to read past its edge; Windows' BitBlt gives black there)."""
+    width, height = x2 - x1 + 1, y2 - y1 + 1
+    screen = _mss().monitors[0]
+    sx1, sy1 = max(x1, screen['left']), max(y1, screen['top'])
+    sx2 = min(x2, screen['left'] + screen['width'] - 1)
+    sy2 = min(y2, screen['top'] + screen['height'] - 1)
+    if (sx1, sy1, sx2, sy2) == (x1, y1, x2, y2):
+        img = numpy.array(_mss().grab({'left': x1, 'top': y1,
+                                       'width': width, 'height': height}),
+                          dtype=numpy.uint8)   # BGRA
+    else:
+        img = numpy.zeros((max(height, 0), max(width, 0), 4), numpy.uint8)
+        if sx2 >= sx1 and sy2 >= sy1:
+            part = _mss().grab({'left': sx1, 'top': sy1,
+                                'width': sx2 - sx1 + 1,
+                                'height': sy2 - sy1 + 1})
+            img[sy1 - y1:sy2 - y1 + 1, sx1 - x1:sx2 - x1 + 1] = \
+                numpy.array(part, dtype=numpy.uint8)
     img[..., 3] = 255
     return img
 

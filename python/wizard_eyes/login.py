@@ -70,6 +70,9 @@ TEMPLATES = {
     'launcher_play': 'launcher/play.npy',
     'launcher_character': 'launcher/character.npy',
     'launcher_osrs_logo': 'launcher/osrs_logo.npy',
+    # Linux: the Bolt launcher's Play button (Bolt Launcher 0.x, Xfce at
+    # 96 dpi); shipped with the code, in login_templates/
+    'bolt_play': 'launcher/bolt_play.npy',
     'login_play_now': 'login/play_now.npy',
     'login_welcome': 'login/welcome.npy',
     'login_connecting': 'login/connecting.npy',
@@ -498,17 +501,28 @@ def _jx(pid: int) -> Tuple[Optional[str], Optional[str]]:
 
 
 def find_runelite_for(username: str) -> Optional[ClientWindow]:
-    for w in find_client_windows():
+    windows = find_client_windows()
+    unknown = []
+    for w in windows:
         name, _ = _jx(w.pid)
         if (name or '').lower() == username.lower():
             return w
         # fall back on the window title, which RuneLite sets to the name
         if name is None and username.lower() in w.title.lower():
             return w
+        if name is None:
+            unknown.append(w)
+    # Linux: Bolt's RuneLite runs in a sandbox whose environment can't be
+    # read from outside it. One bot per VM: its only client is its own
+    if desktop.LINUX and len(windows) == 1 and unknown:
+        return unknown[0]
     return None
 
 
 def runelite_pids() -> set:
+    if desktop.LINUX:
+        return {p.pid for p in psutil.process_iter()
+                if desktop.process_exe(p.pid) == 'runelite.exe'}
     return {p.pid for p in psutil.process_iter(['name'])
             if (p.info['name'] or '').lower() == 'runelite.exe'}
 
@@ -575,7 +589,70 @@ def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
         time.sleep(1)
 
 
+BOLT_TITLE = 'Bolt Launcher'
+BOLT_APP = 'com.adamcake.Bolt'
+
+
+def bolt_window() -> Optional[int]:
+    for h in desktop.top_level_windows():
+        try:
+            if desktop.window_title(h) == BOLT_TITLE:
+                return h
+        except desktop.WindowError:
+            pass
+    return None
+
+
+def launch_from_bolt(username: str, timeout: float = 120) -> ClientWindow:
+    """Linux: RuneLite from the Bolt launcher (signed in by hand once, with
+    RuneLite as its game client and the account's character picked, as the
+    setup page has it done). Bolt is started if it isn't open, its Play is
+    clicked and the new RuneLite's window waited for."""
+    handle = bolt_window()
+    if handle is None:
+        logger.info('Starting the Bolt launcher')
+        subprocess.Popen(['flatpak', 'run', BOLT_APP],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        end = time.time() + 60
+        while handle is None and time.time() < end:
+            time.sleep(2)
+            handle = bolt_window()
+        if handle is None:
+            raise LoginError('The Bolt launcher did not open')
+    focus_window(handle)
+    end = time.time() + 60
+    while True:
+        img, origin = grab_window(handle)
+        play = find(img, 'bolt_play')
+        if play:
+            break
+        if time.time() > end:
+            raise LoginError('The Bolt launcher shows no Play button: sign '
+                             'in to it (by hand, in the VM) and pick '
+                             'RuneLite and the character')
+        time.sleep(2)
+
+    before = runelite_pids()
+    logger.info('Clicking Play in the Bolt launcher')
+    click_box(*play.screen_box(origin))
+    end = time.time() + timeout
+    while time.time() < end:
+        time.sleep(2)
+        for pid in runelite_pids() - before:
+            name, _ = _jx(pid)
+            if name and name.lower() != username.lower():
+                raise LoginError(f'Bolt started RuneLite for {name!r}, '
+                                 f'not {username!r}')
+            windows = [w for w in find_client_windows() if w.pid == pid]
+            if windows:
+                return windows[0]
+    raise LoginError('RuneLite did not start from the Bolt launcher')
+
+
 def launch_from_launcher(username: str, timeout: float = 120) -> ClientWindow:
+    if desktop.LINUX:
+        return launch_from_bolt(username, timeout)
     ensure_runelite_selected()
     # reopening the launcher is a last resort
     for attempt in range(LAUNCHER_ATTEMPTS):
