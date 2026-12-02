@@ -88,6 +88,8 @@
 <header>
   <h1 id="title">Farm setup</h1>
   <span class="sub" id="sub"></span>
+  <label class="sub">Setting up <select id="focus"></select></label>
+  <a class="sub" href="/">planner</a>
   <span class="chip todo" id="other" style="display:none"></span>
 </header>
 <main>
@@ -261,6 +263,13 @@ function renderSteps() {
 
 function render() {
   $('title').textContent = `${state.farm} setup`;
+  const f = $('focus'), want = state.focused ? state.roles.join(',') : '';
+  if (document.activeElement !== f) {
+    f.innerHTML = `<option value="">everything (${esc(state.choices.join(', '))})</option>` +
+      state.choices.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('') +
+      (want && !state.choices.includes(want) ? `<option value="${esc(want)}">${esc(state.roles.join(', '))}</option>` : '');
+    f.value = want;
+  }
   $('sub').textContent = `roles: ${state.roles.join(', ')} · ${state.checking ? 'checking…' : (state.checked ? 'checked ' + new Date(state.checked * 1000).toLocaleTimeString() : '')}`;
   const o = state.other_runs || [];
   $('other').style.display = o.length ? '' : 'none';
@@ -304,6 +313,12 @@ function renderPhone() {
 let qrSvg = '';
 
 async function load() { state = await api('/api/setup/state'); render(); }
+document.addEventListener('DOMContentLoaded', () => $('focus').addEventListener('change', async e => {
+  const v = e.target.value;
+  try { await api('/api/setup/focus', {roles: v ? v.split(',') : []}); }
+  catch (err) { alert(err.message); }
+  e.target.blur(); load();
+}));
 
 function say(target, text, cls) {
   const el = document.querySelector(`[data-msg="${CSS.escape(target)}"]`);

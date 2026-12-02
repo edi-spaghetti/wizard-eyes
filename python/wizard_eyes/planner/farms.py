@@ -65,6 +65,12 @@ RULES = {'start': ('any', 'together'),
 ``start`` together = all members or none; ``if_one_stops``: what the others
 do; ``rests``: own windows, staggered so one always plays, or together)."""
 PHASES = ('new', 'hand', 'bot', 'retired', 'banned')
+VM_TYPES = ('windows', 'linux')
+"""What a bot's VM is (user, 2026-12-02): Windows as today, or Linux (Proton
+the Linux way, the Bolt launcher instead of the Jagex Launcher: not built
+yet, setup refuses to build one)."""
+DEFAULT_VM_TYPE = 'windows'
+BUILT_VM_TYPES = ('windows',)
 FARM_PHASE = 'bot'
 """A bot farm.json gives roles to, with no phase set: already a bot (as
 every farm was before phases)."""
@@ -159,8 +165,10 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     for vm, b in bots.items():
         lb = b.pop('local', {})
         accs = b.pop('accounts')
-        if not accs and lb.get('account'):
-            accs = [lb['account']]
+        if not accs and (accounts.get(vm) or lb.get('account')):
+            # (a bot with no farm.json role: its account is kept under its
+            # VM's name, as setup keeps a role's)
+            accs = [accounts.get(vm) or lb['account']]
         if len(accs) > 1:
             problems.append(f"{vm} has {len(accs)} accounts "
                             f"({', '.join(accs)}): one bot per VM")
@@ -180,6 +188,8 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
             (d.get('roles') or {}).get(b['roles'][0], {}).get('phase')
             if b['roles'] else None) or (
             FARM_PHASE if b['source'] == 'farm' else NEW_PHASE)
+        b['vm_type'] = lb.get('vm_type') or DEFAULT_VM_TYPE
+        b['host'] = lb.get('host') or None
         b['hand_until'] = lb.get('hand_until')
         b['notes'] = lb.get('notes')
         b.setdefault('edited', [])
@@ -276,11 +286,15 @@ def _reload(store: PlannerStore, f: dict) -> dict:
 def _check_bot_fields(fields: dict, farm: dict, vm: str):
     """(empty values: cleared, nothing to check)"""
     unknown = set(fields) - {'phase', 'hand_until', 'group', 'account',
-                             'notes'}
+                             'notes', 'vm_type', 'host'}
     if unknown:
         raise FarmEditRefused(f"can't set {', '.join(sorted(unknown))} on a "
                               'bot')
     fields = {k: v for k, v in fields.items() if v not in (None, '')}
+    if fields.get('vm_type') and fields['vm_type'] not in VM_TYPES:
+        raise FarmEditRefused(f"a VM is one of {', '.join(VM_TYPES)}")
+    if fields.get('host') and not NAME.match(str(fields['host'])):
+        raise FarmEditRefused(f"bad host name: {fields['host']!r}")
     if 'phase' in fields and fields['phase'] not in PHASES:
         raise FarmEditRefused(f"phase is one of {', '.join(PHASES)}")
     if fields.get('hand_until') and not DATE.match(str(fields['hand_until'])):
@@ -323,9 +337,13 @@ def add_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
     _check_bot_fields(fields, cur, vm)
     fields = {k: v for k, v in fields.items() if v not in (None, '')}
     fields.setdefault('phase', NEW_PHASE)
-    _edit_local(f['folder'],
-                lambda local: local.setdefault('bots', {}).__setitem__(
-                    vm, fields))
+    account = fields.pop('account', None)
+
+    def change(local):
+        local.setdefault('bots', {})[vm] = fields
+        if account:
+            local.setdefault('accounts', {})[vm] = account
+    _edit_local(f['folder'], change)
     store.event('bot', vm, f"new bot ({fields['phase']})")
     return _reload(store, f)['bots'][vm]
 
@@ -342,13 +360,19 @@ def set_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
     if not b:
         raise FarmEditRefused(f'no bot lives in {vm}')
     _check_bot_fields(fields, cur, vm)
+    v = store.vm(vm)
+    for k in ('vm_type', 'host'):
+        if k in fields and fields[k] != b.get(k) and v and \
+                v['state'] in ('running', 'off', 'saved'):
+            raise FarmEditRefused(f"{vm} is built: its VM type and host "
+                                  'stay as they are')
 
     def change(local):
         entry = local.setdefault('bots', {}).setdefault(vm, {})
         for k, v in fields.items():
-            if k == 'account' and b['roles']:
+            if k == 'account':
                 accs = local.setdefault('accounts', {})
-                for role in b['roles']:
+                for role in b['roles'] or [vm]:
                     if v:
                         accs[role] = v
                     else:
@@ -380,8 +404,11 @@ def remove_bot(store: PlannerStore, vm: str,
         raise FarmEditRefused(f"{vm}'s bot has roles in farm.json "
                               f"({', '.join(b['roles'])}): take them out "
                               'there (or set its phase to retired)')
-    _edit_local(f['folder'],
-                lambda local: (local.get('bots') or {}).pop(vm, None))
+    def change(local):
+        (local.get('bots') or {}).pop(vm, None)
+        (local.get('accounts') or {}).pop(vm, None)
+        (local.get('emails') or {}).pop(vm, None)
+    _edit_local(f['folder'], change)
     store.event('bot', vm, 'removed')
     return _reload(store, f)
 

@@ -91,7 +91,8 @@ create index if not exists events_at on events(at);
 
 JSON_COLUMNS = {'definition', 'rules', 'args', 'rests', 'info', 'data',
                 'result', 'problems', 'roles', 'edited'}
-ADDED_COLUMNS = {'farms': {'problems': 'text'}, 'groups': {'source': 'text'}}
+ADDED_COLUMNS = {'farms': {'problems': 'text'}, 'groups': {'source': 'text'},
+                 'homes': {'vm_type': 'text', 'host': 'text'}}
 """columns added since a table was first made (added to old files)"""
 JOB_STATES = ('queued', 'running', 'cancelling', 'done', 'failed',
               'cancelled', 'lost')
@@ -278,12 +279,15 @@ class PlannerStore(Store):
                          gd.get('source') or 'farm'))
                 for vm, b in bots.items():
                     self.db.execute(
-                        'insert into homes values (?,?,?,?,?,?,?,?,?,?)',
+                        'insert into homes(vm, farm, account, phase, '
+                        'hand_until, grp, notes, roles, source, edited, '
+                        'vm_type, host) values (?,?,?,?,?,?,?,?,?,?,?,?)',
                         (vm, name, b.get('account'), b.get('phase'),
                          b.get('hand_until'), b.get('group'), b.get('notes'),
                          self._j(b.get('roles') or []),
                          b.get('source') or 'farm',
-                         self._j(b.get('edited') or [])))
+                         self._j(b.get('edited') or []),
+                         b.get('vm_type') or 'windows', b.get('host')))
                 for r, rd in roles.items():
                     self.db.execute(
                         'insert into roles values (?,?,?,?,?,?,?,?,?)',

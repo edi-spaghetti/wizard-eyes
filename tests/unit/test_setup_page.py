@@ -172,6 +172,23 @@ class TestWizard(WizardCase):
         with self.assertRaises(ValueError):
             self.w.set_email('nope', 'a@b.c')
 
+    def test_bots_from_the_planner_page_can_be_set_up(self):
+        with open(os.path.join(self.farm, 'farm.local.json'), 'w') as f:
+            json.dump({'bots': {'vm9': {'phase': 'new'},
+                                'vmx': {'phase': 'hand'}}}, f)
+        # (vmx is the check role's home: no bot of its own)
+        self.assertEqual(self.w.choices(), ['check', 'vm9'])
+        self.w.set_email('vm9', 'alt@gmail.com')
+        self.w.set_account('vm9', 'Alt One')
+        r = self.w.focus(['vm9'])
+        self.assertEqual(r['roles'], ['vm9'])
+        self.assertEqual(self.w.farm_args()[-2:], ['-Roles', 'vm9'])
+        self.assertTrue(self.w.state()['focused'])
+        with self.assertRaises(ValueError):
+            self.w.focus(['nope'])
+        self.w.focus([])
+        self.assertEqual(self.w.state()['roles'], ['check', 'vm9'])
+
     def test_page_key_made_once_then_kept(self):
         k1 = wz.page_key()
         self.assertGreaterEqual(len(k1), 24)

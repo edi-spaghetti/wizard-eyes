@@ -17,6 +17,7 @@ Two halves on one port:
 A token (``X-Token``), when set, is needed for everything but the agents'.
 """
 import json
+import socket
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -110,6 +111,9 @@ def overview(store: PlannerStore) -> dict:
             'problems': {f['name']: f['problems'] or []
                          for f in store.farms()},
             'phases': list(farms_mod.PHASES),
+            'vm_types': list(farms_mod.VM_TYPES),
+            'built_vm_types': list(farms_mod.BUILT_VM_TYPES),
+            'this_host': socket.gethostname().lower(),
             'rules': {k: list(v) for k, v in farms_mod.RULES.items()},
             'vms': list(vms.values()), 'hosts': store.hosts(),
             'locks': store.locks(), 'blackouts': store.blackouts(now - 86400),
@@ -268,20 +272,58 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     # --------------------------- bots (one per VM) and groups, edited
     # (into the farm's farm.local.json: see farms)
-    BOT_FIELDS = ('phase', 'hand_until', 'group', 'account', 'notes')
+    BOT_FIELDS = ('phase', 'hand_until', 'group', 'account', 'notes',
+                  'vm_type', 'host')
+    this_host = socket.gethostname().lower()
     RULE_FIELDS = tuple(farms_mod.RULES) + ('module',)
 
     @app.get('/api/bots')
     async def api_bots():
         return (await call(overview, store))['bots']
 
+    def build_bot(vm: str) -> dict:
+        """Set its VM up: the setup page (this PC's setup.ps1 steps: the
+        VM, its VPN, the email + Jagex account made by hand, the character
+        name), focused on this bot. Remote hosts and Linux VMs: not yet."""
+        h = store.home(vm)
+        if not h:
+            raise farms_mod.FarmEditRefused(f'no bot lives in {vm}')
+        if (h.get('vm_type') or 'windows') not in farms_mod.BUILT_VM_TYPES:
+            raise farms_mod.FarmEditRefused(
+                f"{h['vm_type']} VMs can't be built yet (a {h['vm_type']} "
+                'template, its VPN and launcher setup are still to come): '
+                'only Windows for now')
+        if h.get('host') and h['host'].lower() != this_host:
+            raise farms_mod.FarmEditRefused(
+                f"{vm} is for host {h['host']}: VMs on other machines can't "
+                'be built yet (connecting a host is still to come)')
+        wizard = getattr(app.state, 'wizard', None)
+        if not wizard:
+            raise farms_mod.FarmEditRefused('the setup page is off in this '
+                                            'planner (--no-setup)')
+        wizard.focus(h['roles'] or [vm])
+        store.event('bot', vm, 'set up on the setup page')
+        return {'bot': h, 'setup': '/setup'}
+
     @app.post('/api/bots')
     async def api_add_bot(request: Request):
-        """{vm, farm?, phase?, hand_until?, group?, account?, notes?}"""
+        """{vm, farm?, phase?, hand_until?, group?, account?, notes?,
+        vm_type?, host?, build?}; ``build``: then set its VM up (the setup
+        page, focused on it: ``{"setup": "/setup"}``)."""
         b = await _body(request) or {}
-        return await call(lambda: farms_mod.add_bot(
-            store, b.get('vm'), b.get('farm'),
-            **{k: b[k] for k in BOT_FIELDS if k in b}))
+
+        def go():
+            bot = farms_mod.add_bot(
+                store, b.get('vm'), b.get('farm'),
+                **{k: b[k] for k in BOT_FIELDS if k in b})
+            if b.get('build'):
+                return {**bot, **build_bot(bot['vm'])}
+            return bot
+        return await call(go)
+
+    @app.post('/api/bots/{vm}/build')
+    async def api_build_bot(vm: str):
+        return await call(build_bot, vm)
 
     @app.patch('/api/bots/{vm}')
     async def api_set_bot(vm: str, request: Request):

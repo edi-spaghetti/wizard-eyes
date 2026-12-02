@@ -347,9 +347,46 @@ class Wizard:
             pass
         threading.Thread(target=self.refresh, daemon=True).start()
 
+    def local(self) -> Dict:
+        try:
+            with open(os.path.join(self.farm, 'farm.local.json'),
+                      encoding='utf-8-sig') as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def choices(self) -> List[str]:
+        """What the setup can be for: the farm.json roles, and the bots
+        added on the planner page with no role (named by their VM, as the
+        PowerShell side names them)."""
+        roles = list(self.definition.get('roles', {}))
+        homes = {r.get('vm') for r in self.definition.get('roles', {}).values()}
+        return roles + [vm for vm in (self.local().get('bots') or {})
+                        if vm not in homes and vm not in roles]
+
+    def known(self, role: str) -> bool:
+        return role in self.choices()
+
+    def focus(self, roles: List[str]) -> Dict:
+        """Set the page up for these roles / bots only (none: all), e.g. a
+        bot just added on the planner page. Checks again in the
+        background."""
+        roles = [str(r) for r in roles or []]
+        bad = [r for r in roles if not self.known(r)]
+        if bad:
+            raise ValueError(f"no role or bot {', '.join(bad)}")
+        if self.job and self.job.running:
+            raise ValueError(f'busy with: {self.job.title}')
+        self.roles = roles
+        self._steps, self._secrets = [], []
+        self.checked = 0.0
+        threading.Thread(target=self.refresh, daemon=True).start()
+        return {'ok': True, 'roles': roles}
+
     def state(self) -> Dict:
         return {'farm': self.definition.get('name'), 'folder': self.farm,
-                'roles': self.roles or list(self.definition.get('roles', {})),
+                'roles': self.roles or self.choices(),
+                'focused': bool(self.roles), 'choices': self.choices(),
                 'steps': self._steps, 'secrets': self._secrets,
                 'checked': self.checked, 'checking': self.checking,
                 'other_runs': self._others,
@@ -423,7 +460,7 @@ class Wizard:
     def set_email(self, role: str, address: str) -> str:
         """The address of the email account a role's Jagex account is made
         with (not secret: farm.local.json "emails")."""
-        if role not in self.definition.get('roles', {}):
+        if not self.known(role):
             raise ValueError(f'no role {role}')
         address = address.strip()
         if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', address):
@@ -439,7 +476,7 @@ class Wizard:
         return 'saved'
 
     def set_account(self, role: str, name: str) -> str:
-        if role not in self.definition.get('roles', {}):
+        if not self.known(role):
             raise ValueError(f'no role {role}')
         name = name.strip()
         if not re.fullmatch(r'[\w -]{1,12}', name):
@@ -908,7 +945,9 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                                       'note': wizard.show_vm(b['vm'])}),
         'phone-check': (False, lambda b: wizard.phone_check()),
         'phone-serve': (True, lambda b: wizard.phone_serve()),
+        'focus': (False, lambda b: wizard.focus(list(b.get('roles') or []))),
     }
+    app.state.wizard = wizard
 
     @app.post('/api/setup/{name}')
     async def setup_call(name: str, request: Request):

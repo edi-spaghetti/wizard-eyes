@@ -336,6 +336,26 @@ class TestBots(unittest.TestCase):
         self.assertNotIn('alts', {x['name'] for x in self.store.groups()})
         self.assertIsNone(self.homes()['vm9']['grp'])
 
+    def test_vm_type_and_host(self):
+        b = farms.add_bot(self.store, 'vm9', vm_type='linux', host='mac',
+                          account='Alt')
+        self.assertEqual((b['vm_type'], b['host'], b['account']),
+                         ('linux', 'mac', 'Alt'))
+        # (a bot with no role keeps its account under its VM's name)
+        self.assertEqual(self.local()['accounts']['vm9'], 'Alt')
+        self.assertEqual(self.homes()['vm9']['vm_type'], 'linux')
+        self.assertEqual(self.homes()['vm1']['vm_type'], 'windows')
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.add_bot(self.store, 'vm8', vm_type='mac')
+        farms.set_bot(self.store, 'vm9', vm_type='windows')
+        # once built, its type and host stay
+        self.store.save_vm('vm9', state='off')
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.set_bot(self.store, 'vm9', vm_type='linux')
+        farms.set_bot(self.store, 'vm9', phase='hand')
+        farms.remove_bot(self.store, 'vm9')
+        self.assertNotIn('vm9', self.local().get('accounts', {}))
+
     def test_one_account_per_vm_lock(self):
         self.store.lock_account('Afantii', 'vm1', 'cleaner')
         with self.assertRaises(LockConflict):
@@ -587,6 +607,22 @@ class TestApi(unittest.TestCase):
             self.send('DELETE', '/api/bots/vm1')
         self.assertEqual(e.exception.code, 409)
         e.exception.close()
+        # building: only Windows VMs on this PC, through the setup page
+        # (off in this planner)
+        for vm, fields in (('vm7', {'vm_type': 'linux'}),
+                           ('vm6', {'host': 'faraway'}), ('vm9', {})):
+            if vm != 'vm9':
+                self.send('POST', '/api/bots', {'vm': vm, **fields})
+            with self.assertRaises(urlrequest.HTTPError) as e:
+                self.send('POST', f'/api/bots/{vm}/build', {})
+            self.assertEqual(e.exception.code, 409)
+            why = json.loads(e.exception.read())['error']
+            e.exception.close()
+            self.assertIn({'vm7': "can't be built yet",
+                           'vm6': 'other machines',
+                           'vm9': 'setup page is off'}[vm], why)
+        self.send('DELETE', '/api/bots/vm7')
+        self.send('DELETE', '/api/bots/vm6')
         self.send('PATCH', '/api/groups/alts', {'start': 'together'})
         self.send('DELETE', '/api/groups/alts')
         self.send('DELETE', '/api/bots/vm9')

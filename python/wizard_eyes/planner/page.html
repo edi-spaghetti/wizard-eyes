@@ -33,7 +33,13 @@
 <h2>Bots</h2>
 <div class="sub">One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.</div>
 <table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Group</th><th>Runs</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
-<form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span><input name="vm" placeholder="its VM, e.g. wizard-eyes-vm9" required> <select name="group"></select> <input name="notes" placeholder="notes"> <button>Add</button></form>
+<form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span>
+  <label>its VM <input name="vm" placeholder="wizard-eyes-vm9" required size="18"></label>
+  <label>on <select name="host"></select></label>
+  <label>type <select name="vm_type"></select></label>
+  <select name="group"></select> <input name="notes" placeholder="notes">
+  <label><input type="checkbox" name="build" checked> build its VM now</label> <button>Add</button></form>
+<div class="sub">Building runs this PC's setup steps for the new bot (its VM, its VPN, then the email and Jagex account you make by hand in it); its VPN config is entered on the setup page, on this PC. Linux VMs and other machines: in the plan, not built yet.</div>
 <h2>Groups</h2>
 <table id="groups"><thead><tr><th>Group</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addgroup"><b>Add a group</b> <span class="farmpick"></span><input name="name" placeholder="name" required> <button>Add</button></form>
@@ -82,14 +88,17 @@ function drawBots(o) {
   rows('bots', o.bots, b => {
     const runs = b.runs.map(r => `${esc(r.role)}${r.state ? ` <span class="${stateClass(r.state)}">${esc(r.state)}</span>` : ''}${r.heard ? ' <span class="ok">heard</span>' : ''}`).join('<br>');
     const ctl = (field, html) => `<span data-vm="${esc(b.vm)}" data-farm="${esc(b.farm)}" data-field="${field}">${html}</span>`;
-    return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${esc(b.vm_state === 'missing' ? 'no VM (yet)' : b.vm_state || '?')}</span>`,
+    const where = `${esc(b.vm_type || 'windows')}${b.host && b.host !== o.this_host ? ' on ' + esc(b.host) : ''}`;
+    const built = b.vm_state && b.vm_state !== 'missing';
+    return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
       ctl('account', `<input value="${esc(b.account || '')}" size="12" maxlength="12" placeholder="not made yet">`),
       ctl('phase', `<select class="ph-${esc(b.phase)}">${opts(o.phases, b.phase)}</select>`),
       ctl('hand_until', `<input type="date" class="date" value="${esc(b.hand_until || '')}">`),
       ctl('group', `<select>${opts(groupsOf(b.farm), b.grp, 'none')}</select>`),
       runs || '<span class="muted">no roles yet</span>',
       ctl('notes', `<input class="notes" value="${esc(b.notes || '')}">`),
-      b.source === 'local' ? `<button data-remove-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}">Remove</button>` : ''];
+      `<button data-build-bot="${esc(b.vm)}" title="the setup page, for this bot: its VM, VPN, account">${built ? 'Setup' : 'Build VM'}</button>` +
+      (b.source === 'local' ? ` <button data-remove-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}">Remove</button>` : '')];
   });
   rows('groups', o.groups, g => {
     const r = g.rules;
@@ -105,8 +114,18 @@ function drawBots(o) {
     if (farms.length > 1 && !pick.firstChild) pick.innerHTML = `<select name="farm">${opts(farms, farms[0])}</select>`;
   }
   const f = document.querySelector('#addbot select[name=farm]');
-  const sel = document.querySelector('#addbot select[name=group]');
-  if (document.activeElement !== sel) sel.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no group');
+  const form = document.getElementById('addbot');
+  if (!form.contains(document.activeElement)) {
+    form.group.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no group');
+    const hosts = [o.this_host, ...o.hosts.map(h => h.name).filter(h => h !== o.this_host)];
+    form.host.innerHTML = hosts.map(h => `<option value="${esc(h)}">${esc(h)}${h === o.this_host ? ' (this PC)' : ''}</option>`).join('') +
+      '<option disabled>another machine: connect it first (to come)</option>';
+    form.vm_type.innerHTML = o.vm_types.map(t => `<option value="${esc(t)}">${esc(t)}${o.built_vm_types.includes(t) ? '' : ' (to come)'}</option>`).join('');
+    if (!form.vm.value) {
+      const n = Math.max(0, ...[...o.vms.map(v => v.name), ...o.bots.map(b => b.vm)].map(v => +((/^wizard-eyes-vm(\d+)$/.exec(v) || [])[1] || 0)));
+      form.vm.value = `wizard-eyes-vm${n + 1}`;
+    }
+  }
 }
 document.addEventListener('change', async e => {
   const span = e.target.closest('[data-field]');
@@ -121,6 +140,10 @@ document.addEventListener('change', async e => {
 document.addEventListener('click', async e => {
   const t = e.target;
   try {
+    if (t.dataset.buildBot) {
+      await api('POST', `/api/bots/${encodeURIComponent(t.dataset.buildBot)}/build`, {});
+      location.href = '/setup'; return;
+    }
     if (t.dataset.removeBot && confirm(`Forget the bot in ${t.dataset.removeBot}? (Its VM is left alone.)`))
       await api('DELETE', `/api/bots/${encodeURIComponent(t.dataset.removeBot)}?farm=${encodeURIComponent(t.dataset.farm)}`);
     else if (t.dataset.removeGroup && confirm(`${t.textContent} for group ${t.dataset.removeGroup}?`))
@@ -133,7 +156,13 @@ for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']])
   document.getElementById(id).addEventListener('submit', async e => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target));
-    try { await api('POST', path, body); e.target.reset(); } catch (_) {}
+    if (id === 'addbot') {
+      body.build = !!body.build;
+      if (body.host === document.querySelector('#addbot select[name=host] option')?.value) delete body.host;
+    }
+    let out;
+    try { out = await api('POST', path, body); e.target.reset(); } catch (_) {}
+    if (out && out.setup) { location.href = out.setup; return; }
     load();
   });
 }

@@ -87,6 +87,8 @@ function Get-Farm([string]$Farm) {
         $phase = if ($botHome -and $botHome.phase) { $botHome.phase } elseif ($r.phase) { $r.phase } else { 'bot' }
         $f.Roles[$p.Name] = [pscustomobject]@{
             Phase = $phase
+            VmType = if ($botHome -and $botHome.vm_type) { $botHome.vm_type } else { 'windows' }
+            BotHost = if ($botHome -and $botHome.host) { $botHome.host } else { $null }
             Name = $p.Name
             Vm = $r.vm
             Task = if ($r.task) { $r.task } else { "WizardEyes-$($def.name)-$($p.Name)" }
@@ -97,6 +99,33 @@ function Get-Farm([string]$Farm) {
             Account = Get-Account $f $p.Name -Quiet
             # a role plays a game account only if its args name one ({account:ROLE})
             NeedsAccount = "$($r.args)" -match '\{account:'
+        }
+    }
+    # bots added on the planner's page with no farm.json role (farm.local.json "bots".<vm>): a role named after
+    # their VM, with no script: setup builds the VM, its VPN, waits for the account made by hand and reads its
+    # name, like any role's; nothing is started (played by hand until it gets a role and the phase 'bot')
+    $homes = @($f.Roles.Values | ForEach-Object Vm)
+    if ($local.bots) {
+        $vpn = Get-RoleVpnSetting $def ([pscustomobject]@{})
+        if (-not $vpn) { $vpn = @($f.Roles.Values | Where-Object Vpn | ForEach-Object Vpn | Select-Object -First 1)[0] }
+        if (-not $vpn) { $vpn = [pscustomobject]@{ provider = 'proton' } }
+        foreach ($p in $local.bots.PSObject.Properties) {
+            if ($p.Name -in $homes -or $f.Roles.Contains($p.Name)) { continue }
+            $b = $p.Value
+            $f.Roles[$p.Name] = [pscustomobject]@{
+                Phase = if ($b.phase) { $b.phase } else { 'new' }
+                VmType = if ($b.vm_type) { $b.vm_type } else { 'windows' }
+                BotHost = if ($b.host) { $b.host } else { $null }
+                Name = $p.Name
+                Vm = $p.Name
+                Task = "WizardEyes-$($def.name)-$($p.Name)"
+                Script = $null
+                Vpn = $vpn
+                Args = @()
+                Log = "$($p.Name).log"
+                Account = Get-Account $f $p.Name -Quiet
+                NeedsAccount = $true
+            }
         }
     }
     $f

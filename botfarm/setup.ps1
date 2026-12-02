@@ -300,6 +300,10 @@ foreach ($vmName in @($fm.Roles.Values | ForEach-Object Vm | Select-Object -Uniq
         else { NotDone 'running, not provisioned (no engine venv or farm repo)' }
     } {
         param($vmName)
+        # the bot's VM type and host (the planner's page): only Windows VMs on this PC are built so far
+        $vr = @($fm.Roles.Values | Where-Object Vm -eq $vmName)[0]
+        if ($vr.VmType -and $vr.VmType -ne 'windows') { throw "$vmName is to be a $($vr.VmType) VM: those can't be built yet (only Windows)" }
+        if ($vr.BotHost -and $vr.BotHost -ne $env:COMPUTERNAME.ToLower()) { throw "$vmName is for host $($vr.BotHost): VMs on other machines can't be built yet" }
         $info = Get-VmInfo $vmName
         if (-not $info.ContainsKey('VMState') -and $TemplateVm -and (Test-VmTemplate $TemplateVm)) {
             # a linked clone of the template: its own name + user at its first start, then provisioned
@@ -636,13 +640,17 @@ if ($fm.Def.planner) {
     }
 }
 
+# only bots in phase 'bot' with a script run one (the planner's page: new / played by hand bots don't)
+$Runnable = @($fm.Roles.Values | Where-Object { $_.Script -and $_.Phase -eq 'bot' } | ForEach-Object Name)
+$ByHand = @($fm.Roles.Values | Where-Object { $_.Name -notin $Runnable } | ForEach-Object { "$($_.Name) ($($_.Phase))" })
 Add-Step 'start' 'Bots working' {
-    $off = @($fm.Roles.Keys | Where-Object { -not (Test-BotWorking $_) })
-    if ($off) { NotDone "not working: $($off -join ', ')" } else { Done "all $($fm.Roles.Count) working" }
+    $off = @($Runnable | Where-Object { -not (Test-BotWorking $_) })
+    $hand = if ($ByHand) { "; no script: $($ByHand -join ', ')" } else { '' }
+    if ($off) { NotDone "not working: $($off -join ', ')$hand" } else { Done "all $($Runnable.Count) working$hand" }
 } {
     if ($fm.Def.planner) {
         # each bot that isn't working, through bot-control (starts its VM, VPN, deploys its code pin)
-        foreach ($r in @($fm.Roles.Keys | Where-Object { -not (Test-BotWorking $_) })) {
+        foreach ($r in @($Runnable | Where-Object { -not (Test-BotWorking $_) })) {
             Write-Info "starting the $r"
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here 'bot-control.ps1') -Role $r -Action start -Farm $fm.Dir
         }
