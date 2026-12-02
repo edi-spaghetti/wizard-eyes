@@ -42,6 +42,18 @@ def _click(match, origin):
     click_box(*match.screen_box(origin))
 
 
+def drag(x1: int, y1: int, x2: int, y2: int):
+    """Press at (x1, y1), move to (x2, y2) with the button held, release."""
+    import random
+    pyautogui.moveTo(x1, y1, duration=random.uniform(0.15, 0.4))
+    time.sleep(random.uniform(0.05, 0.15))
+    pyautogui.mouseDown()
+    time.sleep(random.uniform(0.1, 0.2))
+    pyautogui.moveTo(x2, y2, duration=random.uniform(0.3, 0.5))
+    time.sleep(random.uniform(0.1, 0.2))
+    pyautogui.mouseUp()
+
+
 def _wait_for(handle, name: str, timeout: float = 3.0):
     """(match, image, origin) once a template shows; match None if not."""
     end = time.time() + timeout
@@ -223,10 +235,19 @@ def set_brightness_minimum(handle: int, log: Optional[logging.Logger] = None
         else:
             stuck = 0
         last = dx
-        x = origin[0] + label.x + BRIGHTNESS_ARROW_DX
         y = origin[1] + h[1]
-        log.info(f'Display settings: brightness handle at +{dx}, clicking down')
-        click_box(x - 3, y - 3, x + 3, y + 3)
+        if desktop.LINUX:
+            # (on Linux the left arrow ignores the clicks, vm9 2026-12-02: the
+            # handle is dragged to the left end instead, as a person does)
+            log.info(f'Display settings: brightness handle at +{dx}, '
+                     'dragging it to the left end')
+            drag(origin[0] + h[0], y,
+                 origin[0] + label.x + BRIGHTNESS_MIN_DX - 4, y)
+        else:
+            x = origin[0] + label.x + BRIGHTNESS_ARROW_DX
+            log.info(f'Display settings: brightness handle at +{dx}, '
+                     'clicking down')
+            click_box(x - 3, y - 3, x + 3, y + 3)
         time.sleep(BRIGHTNESS_SETTLE)
     log.warning('Display settings: could not set the brightness to minimum')
     return False
