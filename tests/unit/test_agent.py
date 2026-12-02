@@ -154,15 +154,15 @@ class TestJobRules(unittest.TestCase):
         self.assertEqual(self.jobs.power('vm1', 'start')['host'], 'pc')
 
     def test_bot_start_takes_the_lock_and_places(self):
-        j = self.jobs.bot('cleaner', 'start', 'vm2')
-        self.assertEqual(j['args']['vm'], 'vm2')
+        j = self.jobs.bot('cleaner', 'start', 'vm1')
+        self.assertEqual(j['args']['vm'], 'vm1')
         (lock,) = self.store.locks()
-        self.assertEqual((lock['account'], lock['vm']), ('Afantii', 'vm2'))
+        self.assertEqual((lock['account'], lock['vm']), ('Afantii', 'vm1'))
         p = {p['role']: p['vm'] for p in self.store.placements()}
-        self.assertEqual(p['cleaner'], 'vm2')
-        # the account can't go to another VM meanwhile
+        self.assertEqual(p['cleaner'], 'vm1')
+        # one bot per VM: never anywhere but its home
         with self.assertRaises(Refused):
-            self.jobs.bot('cleaner', 'start', 'vm1')
+            self.jobs.bot('cleaner', 'start', 'vm2')
         # a failed start lets go of it (the bot was never heard there)
         self.store.take_jobs('pc', 5)
         self.jobs.finished(self.store.finish_job(j['id'], 'failed'))
@@ -264,7 +264,11 @@ class TestAgent(unittest.TestCase):
 
     def test_failure_and_bot_lock(self):
         self.store.save_vm('vm-fail', host='pc', state='running')
-        j = self.api('POST', '/api/roles/cleaner/start', {'vm': 'vm-fail'})
+        raw = json.loads((self.folder / 'farm.json').read_text())
+        raw['roles']['cleaner']['vm'] = 'vm-fail'
+        (self.folder / 'farm.json').write_text(json.dumps(raw))
+        farms.import_farm(self.store, self.folder)
+        j = self.api('POST', '/api/roles/cleaner/start', {})
         self.assertEqual(self.store.locks()[0]['vm'], 'vm-fail')
         job = self.wait(j['id'])
         self.assertEqual(job['state'], 'failed')

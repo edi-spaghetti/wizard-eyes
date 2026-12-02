@@ -190,7 +190,8 @@ open port) and runs its jobs with the scripts here: `vm
 ew-bot-vm.ps1`,
 `vm-control.ps1` (VM start / shut down: bots, client and launcher closed
 first), `vpn.ps1` (a role's VPN up / down / status), `bot-control.ps1 -Vm`
-(a bot on another VM than its farm.json one). Output lines stream back as the
+(one bot per VM: a start must name the role's own VM, and its bot's phase must
+be `bot`). Output lines stream back as the
 job's progress; the exit code says done or failed. `--vm PATTERN` limits the
 VMs it may touch (give a work-branch agent test VMs only).
 

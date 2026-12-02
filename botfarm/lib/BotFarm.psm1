@@ -81,7 +81,12 @@ function Get-Farm([string]$Farm) {
     }
     foreach ($p in $def.roles.PSObject.Properties) {
         $r = $p.Value
+        # one bot per VM, the VM its home (user, 2026-12-02); its phase (new / hand / bot / retired / banned)
+        # from farm.local.json "bots".<vm>.phase (the planner's page), else the role's, else bot
+        $botHome = if ($local.bots -and $r.vm) { $local.bots.($r.vm) } else { $null }
+        $phase = if ($botHome -and $botHome.phase) { $botHome.phase } elseif ($r.phase) { $r.phase } else { 'bot' }
         $f.Roles[$p.Name] = [pscustomobject]@{
+            Phase = $phase
             Name = $p.Name
             Vm = $r.vm
             Task = if ($r.task) { $r.task } else { "WizardEyes-$($def.name)-$($p.Name)" }

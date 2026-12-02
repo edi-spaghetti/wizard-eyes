@@ -31,8 +31,12 @@ start waits for it: ``after``). Rules kept here, not left to care:
 
 * a template is never started or provisioned (it would run Windows setup in
   itself), and a clone's source must be a template
-* an account is on at most one VM: a bot start takes the account's lock for
-  that VM first (refused if it's held for another), a bot stop releases it
+* one bot per VM, the VM its home for good (user, 2026-12-02): a role only
+  ever starts in its own VM, and only once its bot's phase is ``bot`` (not
+  while it's new or played by hand: :mod:`.farms`)
+* an account is on at most one VM, and a VM has one account: a bot start
+  takes the account's lock for that VM first (refused if it's held for
+  another, or the VM holds another account), a bot stop releases it
 * a VM isn't shut down under a bot that is still heard from
 * one job at a time per VM (the store hands them out in order)
 """
@@ -248,20 +252,36 @@ class Jobs:
 
     def bot(self, role: str, action: str, vm: Optional[str] = None,
             by: str = '') -> dict:
-        """Start / restart / stop a role's bot. Start and restart put it on
-        ``vm`` (default: where it is placed, else its preferred VM) and take
-        its account's lock for that VM first."""
+        """Start / restart / stop a role's bot. One bot per VM, the VM its
+        home for good: a role runs only in its own VM (``vm``, if given,
+        must be that one), and only once its bot's phase is ``bot`` (not
+        while it is new or played by hand). Start and restart take its
+        account's lock for that VM first."""
         if action not in ('start', 'restart', 'stop'):
             raise Refused(f'no bot action {action}')
         r = self._role(role)
         place = next((p for p in self.store.placements()
                       if p['role'] == role), None)
-        here = (place or {}).get('vm') or r['vm']
         if action == 'stop':
+            here = (place or {}).get('vm') or r['vm']
             if vm and vm != here:
                 raise Refused(f'{role} is on {here}, not {vm}')
             vm = here
-        vm = vm or here
+        else:
+            home = r['vm']
+            if not home:
+                raise Refused(f'{role} has no VM: its bot needs a home')
+            if vm and vm != home:
+                raise Refused(f"{role}'s bot lives in {home}: one bot per "
+                              'VM, and it plays nowhere else')
+            vm = home
+            h = self.store.home(home) or {}
+            phase = h.get('phase') or 'bot'
+            if phase != 'bot':
+                until = (f", by hand until {h['hand_until']}"
+                         if phase == 'hand' and h.get('hand_until') else '')
+                raise Refused(f"{home}'s bot is {phase}{until}: no scripts "
+                              "until its phase is 'bot'")
         if not vm:
             raise Refused(f'{role} has no VM: say which')
         v = self._vm(vm)

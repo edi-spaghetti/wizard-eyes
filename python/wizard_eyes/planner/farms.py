@@ -1,8 +1,8 @@
 """Importing a farm's ``farm.json`` (+ its git-ignored ``farm.local.json``)
-into the planner. farm.json stays how a farm is described in git; the
-planner reads it at every start.
+into the planner, and the planner's own edits to it. farm.json stays how a
+farm is described in git; the planner reads it at every start.
 
-What it takes from a role: script, args, its preferred VM, its account
+What it takes from a role: script, args, its VM, its account
 (``farm.local.json`` ``accounts.<role>``), its group, and its rest windows
 (``--sleep HH:MM-HH:MM`` in its args). Groups come from an optional
 top-level ``groups``::
@@ -13,18 +13,71 @@ top-level ``groups``::
                          "rests": "staggered"}}
 
 or a role's own ``"group"``.
+
+**Bots and their homes** (user, 2026-12-02): one bot per VM, and the VM is
+that bot's home for good. A bot is one game account; everything it ever
+does, from its first by-hand login through the hand-played start to the
+bot scripts, happens in its home VM. So a bot is keyed by its VM (known
+before the account even exists), and a farm's roles are what can run
+there. Every VM a role names is a bot's home; several roles on one VM are
+different jobs of the same bot (VMTest: tester, tutorial, check on vm5), so
+they must share one account. A bot's **phase**:
+
+=========  ===================================================================
+new        its VM is being set up, or its account isn't made yet
+hand       played by hand (Tutorial Island, the first while: user,
+           2026-12-02, after a bot-made crossing was banned); the planner
+           starts no script on it
+bot        its roles' scripts may run
+retired    no longer played
+banned     banned; kept so its VM isn't given to a new account by mistake
+=========  ===================================================================
+
+The planner's edits (the page: bots, groups) go into ``farm.local.json``,
+next to the account names, so the PowerShell side (bot-control, setup)
+sees the same farm::
+
+    "bots":   {"wizard-eyes-vm9": {"phase": "hand", "hand_until": "2026-12-20",
+                                    "group": "herbs", "notes": "..."}},
+    "groups": {"herbs": {"rests": "together"}, "alts": {"start": "any"}}
+
+A ``bots`` entry for a VM no role names is a bot with no scripts yet (made
+on the page); a ``groups`` entry overrides a farm.json group's rules, or
+is a group of its own.
 """
 import json
+import os
 import re
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
+from ..coordination import CoordinationError
 from ..file_path_utils import get_root
 from .store import PlannerStore
 
 GROUP_DEFAULTS = {'start': 'any', 'if_one_stops': 'carry_on', 'rests': 'own',
                   'module': None}
+RULES = {'start': ('any', 'together'),
+         'if_one_stops': ('carry_on', 'pause_partners', 'stop_all'),
+         'rests': ('own', 'staggered', 'together')}
+"""A group's rules and their values (enforced by the reconcile loop, later:
+``start`` together = all members or none; ``if_one_stops``: what the others
+do; ``rests``: own windows, staggered so one always plays, or together)."""
+PHASES = ('new', 'hand', 'bot', 'retired', 'banned')
+FARM_PHASE = 'bot'
+"""A bot farm.json gives roles to, with no phase set: already a bot (as
+every farm was before phases)."""
+NEW_PHASE = 'new'
 SLEEP = re.compile(r'^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$')
+NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+ACCOUNT = re.compile(r'^[\w -]{1,12}$')
+_local_lock = threading.Lock()
+
+
+class FarmEditRefused(CoordinationError):
+    """An edit the planner won't make (answered 409)."""
 
 
 def _read(path: Path) -> dict:
@@ -46,50 +99,136 @@ def rests(args: List[str]) -> List[dict]:
 
 def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     """A farm as the planner keeps it: name, folder, state_dir, definition,
-    roles, groups."""
+    roles, groups, bots, and ``problems`` (what breaks the one bot per VM
+    rule: shown on the page, and the jobs refuse what would make it
+    worse)."""
     folder = Path(folder).resolve()
     d = _read(folder / 'farm.json')
     if not d:
         raise FileNotFoundError(f'no farm.json in {folder}')
     local = _read(folder / 'farm.local.json')
     accounts = local.get('accounts') or {}
+    local_bots = local.get('bots') or {}
+    local_groups = local.get('groups') or {}
     engine = Path(engine or get_root())
+    problems: List[str] = []
+
     groups: Dict[str, dict] = {}
     for g, gd in (d.get('groups') or {}).items():
         groups[g] = {**GROUP_DEFAULTS, **gd,
-                     'roles': list(gd.get('roles') or [])}
+                     'roles': list(gd.get('roles') or []), 'source': 'farm'}
+    for g, gd in local_groups.items():
+        base = groups.get(g) or {**GROUP_DEFAULTS, 'roles': [],
+                                 'source': 'local'}
+        groups[g] = {**base, **{k: v for k, v in (gd or {}).items()
+                                if k in RULES or k == 'module'},
+                     'edited': sorted(k for k in (gd or {})
+                                      if k in RULES or k == 'module')}
+
     roles: Dict[str, dict] = {}
     for name, r in (d.get('roles') or {}).items():
         group = r.get('group') or next(
             (g for g, gd in groups.items() if name in gd['roles']), None)
         if group and group not in groups:
-            groups[group] = dict(GROUP_DEFAULTS, roles=[])
-        if group and name not in groups[group]['roles']:
-            groups[group]['roles'].append(name)
+            groups[group] = dict(GROUP_DEFAULTS, roles=[], source='farm')
         args = [str(a) for a in r.get('args') or []]
         roles[name] = {'vm': r.get('vm'), 'script': r.get('script'),
                        'args': args, 'account': accounts.get(name),
                        'group': group, 'rests': rests(args),
                        'definition': r}
+
+    # the bots: one per VM a role names, + the page's own
+    bots: Dict[str, dict] = {}
+    for name, r in roles.items():
+        if not r['vm']:
+            continue
+        b = bots.setdefault(r['vm'], {'vm': r['vm'], 'roles': [],
+                                      'accounts': [], 'groups': [],
+                                      'source': 'farm'})
+        b['roles'].append(name)
+        for k, v in (('accounts', r['account']), ('groups', r['group'])):
+            if v and v not in b[k]:
+                b[k].append(v)
+    for vm, lb in local_bots.items():
+        lb = lb or {}
+        b = bots.setdefault(vm, {'vm': vm, 'roles': [], 'accounts': [],
+                                 'groups': [], 'source': 'local'})
+        b['edited'] = sorted(lb)
+        b['local'] = lb
+    seen_accounts: Dict[str, str] = {}
+    for vm, b in bots.items():
+        lb = b.pop('local', {})
+        accs = b.pop('accounts')
+        if not accs and lb.get('account'):
+            accs = [lb['account']]
+        if len(accs) > 1:
+            problems.append(f"{vm} has {len(accs)} accounts "
+                            f"({', '.join(accs)}): one bot per VM")
+        b['account'] = accs[0] if accs else None
+        for a in accs:
+            if a in seen_accounts:
+                problems.append(f'account {a} is on {seen_accounts[a]} and '
+                                f'{vm}: a bot lives in one VM')
+            seen_accounts.setdefault(a, vm)
+        grps = b.pop('groups')
+        b['group'] = (lb['group'] or None) if 'group' in lb else (
+            grps[0] if grps else None)
+        if 'group' not in lb and len(grps) > 1:
+            problems.append(f"{vm}'s roles are in groups "
+                            f"{', '.join(grps)}: a bot is in one")
+        b['phase'] = lb.get('phase') or (
+            (d.get('roles') or {}).get(b['roles'][0], {}).get('phase')
+            if b['roles'] else None) or (
+            FARM_PHASE if b['source'] == 'farm' else NEW_PHASE)
+        b['hand_until'] = lb.get('hand_until')
+        b['notes'] = lb.get('notes')
+        b.setdefault('edited', [])
+        if b['group'] and b['group'] not in groups:
+            problems.append(f"{vm}'s group {b['group']} doesn't exist")
+            b['group'] = None
+    for name, r in roles.items():
+        b = bots.get(r['vm']) if r['vm'] else None
+        if b:
+            r['group'] = b['group']
+            r['account'] = r['account'] or b['account']
+    for g, gd in groups.items():
+        gd['members'] = sorted(vm for vm, b in bots.items()
+                               if b['group'] == g)
     return {'name': d.get('name') or folder.name, 'folder': str(folder),
             'state_dir': str(engine / d.get('state_dir', 'data/botfarm')),
-            'definition': d, 'roles': roles, 'groups': groups}
+            'definition': d, 'roles': roles, 'groups': groups, 'bots': bots,
+            'problems': problems}
 
 
 def import_farm(store: PlannerStore, folder: Union[str, Path],
-                engine: Optional[Path] = None) -> dict:
-    """Load a farm into the store; its roles' preferred VMs become their
-    placements until a heartbeat says otherwise."""
+                engine: Optional[Path] = None,
+                state_dir: Optional[str] = None) -> dict:
+    """Load a farm into the store; its roles' VMs (their bots' homes)
+    become their placements until a heartbeat says otherwise."""
     farm = load(folder, engine)
+    if state_dir:
+        farm['state_dir'] = state_dir
+    old = {f['name']: f for f in store.farms()}.get(farm['name'])
     store.save_farm(farm['name'], farm['folder'], farm['state_dir'],
-                    farm['definition'], farm['roles'], farm['groups'])
+                    farm['definition'], farm['roles'], farm['groups'],
+                    farm['bots'])
     for name, r in farm['roles'].items():
         if r['vm']:
             store.save_vm(r['vm'])
             store.place(name, r['vm'], observed=False)
-    store.event('farm', farm['name'],
-                f"imported: {len(farm['roles'])} roles, "
-                f"{len(farm['groups'])} groups")
+    for vm in farm['bots']:
+        if not store.vm(vm):
+            store.save_vm(vm)
+    old_problems = set((old or {}).get('problems') or [])
+    for p in farm['problems']:
+        if p not in old_problems:
+            store.event('alarm', farm['name'], p)
+    store.set_farm_problems(farm['name'], farm['problems'])
+    if not old:
+        store.event('farm', farm['name'],
+                    f"imported: {len(farm['roles'])} roles, "
+                    f"{len(farm['bots'])} bots, "
+                    f"{len(farm['groups'])} groups")
     return farm
 
 
@@ -101,3 +240,205 @@ def wanted(state_dir: Union[str, Path], role: str) -> Optional[str]:
             'utf-8-sig').strip() or None
     except OSError:
         return None
+
+
+# ----------------------------------------------------- the planner's edits
+def _edit_local(folder: Union[str, Path], change) -> dict:
+    """Read farm.local.json, ``change(local)``, write it back (a temp file,
+    then a replace: never half written)."""
+    path = Path(folder) / 'farm.local.json'
+    with _local_lock:
+        local = _read(path)
+        change(local)
+        tmp = path.with_suffix('.json.tmp')
+        tmp.write_text(json.dumps(local, indent=2), 'utf-8')
+        os.replace(tmp, path)
+    return local
+
+
+def _farm_row(store: PlannerStore, farm: Optional[str]) -> dict:
+    farms = store.farms()
+    if farm:
+        for f in farms:
+            if f['name'] == farm:
+                return f
+        raise FarmEditRefused(f'no farm {farm}')
+    if len(farms) != 1:
+        raise FarmEditRefused('say which farm: '
+                              + ', '.join(f['name'] for f in farms))
+    return farms[0]
+
+
+def _reload(store: PlannerStore, f: dict) -> dict:
+    return import_farm(store, f['folder'], state_dir=f['state_dir'])
+
+
+def _check_bot_fields(fields: dict, farm: dict, vm: str):
+    """(empty values: cleared, nothing to check)"""
+    unknown = set(fields) - {'phase', 'hand_until', 'group', 'account',
+                             'notes'}
+    if unknown:
+        raise FarmEditRefused(f"can't set {', '.join(sorted(unknown))} on a "
+                              'bot')
+    fields = {k: v for k, v in fields.items() if v not in (None, '')}
+    if 'phase' in fields and fields['phase'] not in PHASES:
+        raise FarmEditRefused(f"phase is one of {', '.join(PHASES)}")
+    if fields.get('hand_until') and not DATE.match(str(fields['hand_until'])):
+        raise FarmEditRefused('hand_until is a date: YYYY-MM-DD')
+    if fields.get('group') and fields['group'] not in farm['groups']:
+        raise FarmEditRefused(f"no group {fields['group']} in "
+                              f"{farm['name']}")
+    if fields.get('notes') and len(str(fields['notes'])) > 300:
+        raise FarmEditRefused('notes: 300 characters at most')
+    account = fields.get('account')
+    if account:
+        if not ACCOUNT.match(account):
+            raise FarmEditRefused('an account (display name) is 1-12 '
+                                  'letters, digits, spaces, - or _')
+        for other, b in farm['bots'].items():
+            if other != vm and b['account'] == account:
+                raise FarmEditRefused(f'account {account} already lives in '
+                                      f'{other}: one VM per bot')
+
+
+def add_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
+            **fields) -> dict:
+    """A new bot, at home in ``vm`` (a VM to make, or one no bot has):
+    phase ``new`` unless given."""
+    if not vm or not NAME.match(vm):
+        raise FarmEditRefused(f'bad VM name: {vm!r}')
+    f = _farm_row(store, farm)
+    cur = load(f['folder'])
+    if vm in cur['bots']:
+        raise FarmEditRefused(f'{vm} is already a bot\'s home: one bot per '
+                              'VM')
+    for other in store.farms():
+        if other['name'] != f['name'] and vm in {
+                b['vm'] for b in store.homes() if b['farm'] == other['name']}:
+            raise FarmEditRefused(f"{vm} is a bot's home in farm "
+                                  f"{other['name']}")
+    v = store.vm(vm)
+    if v and v['template']:
+        raise FarmEditRefused(f'{vm} is a template: never a bot\'s home')
+    _check_bot_fields(fields, cur, vm)
+    fields = {k: v for k, v in fields.items() if v not in (None, '')}
+    fields.setdefault('phase', NEW_PHASE)
+    _edit_local(f['folder'],
+                lambda local: local.setdefault('bots', {}).__setitem__(
+                    vm, fields))
+    store.event('bot', vm, f"new bot ({fields['phase']})")
+    return _reload(store, f)['bots'][vm]
+
+
+def set_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
+            **fields) -> dict:
+    """Change a bot: phase, hand_until, group, account, notes (``None`` or
+    ``''`` clears hand_until / notes; group ``''``: in none). The account of
+    a bot farm.json gives roles to is kept per role (``accounts``), as
+    setup does."""
+    f = _farm_row(store, farm)
+    cur = load(f['folder'])
+    b = cur['bots'].get(vm)
+    if not b:
+        raise FarmEditRefused(f'no bot lives in {vm}')
+    _check_bot_fields(fields, cur, vm)
+
+    def change(local):
+        entry = local.setdefault('bots', {}).setdefault(vm, {})
+        for k, v in fields.items():
+            if k == 'account' and b['roles']:
+                accs = local.setdefault('accounts', {})
+                for role in b['roles']:
+                    if v:
+                        accs[role] = v
+                    else:
+                        accs.pop(role, None)
+                continue
+            if k == 'group':
+                entry[k] = v or ''
+            elif v in (None, ''):
+                entry.pop(k, None)
+            else:
+                entry[k] = v
+    _edit_local(f['folder'], change)
+    said = ', '.join(f'{k} {v or "-"}' for k, v in fields.items()
+                     if k != 'notes')
+    if said:
+        store.event('bot', vm, said)
+    return _reload(store, f)['bots'][vm]
+
+
+def remove_bot(store: PlannerStore, vm: str,
+               farm: Optional[str] = None) -> dict:
+    """Forget a bot made on the page (one farm.json gives roles to stays:
+    take its roles out of farm.json for that). Its VM is left alone."""
+    f = _farm_row(store, farm)
+    b = load(f['folder'])['bots'].get(vm)
+    if not b:
+        raise FarmEditRefused(f'no bot lives in {vm}')
+    if b['roles']:
+        raise FarmEditRefused(f"{vm}'s bot has roles in farm.json "
+                              f"({', '.join(b['roles'])}): take them out "
+                              'there (or set its phase to retired)')
+    _edit_local(f['folder'],
+                lambda local: (local.get('bots') or {}).pop(vm, None))
+    store.event('bot', vm, 'removed')
+    return _reload(store, f)
+
+
+def _check_rules(rules: dict):
+    for k, v in rules.items():
+        if k == 'module':
+            if v is not None and not re.match(r'^[A-Za-z_][\w.]*$', str(v)):
+                raise FarmEditRefused(f'bad module: {v!r}')
+        elif k not in RULES:
+            raise FarmEditRefused(f"a group's rules are "
+                                  f"{', '.join(RULES)}, module")
+        elif v not in RULES[k]:
+            raise FarmEditRefused(f"{k} is one of {', '.join(RULES[k])}")
+
+
+def set_group(store: PlannerStore, name: str, farm: Optional[str] = None,
+              create: bool = False, **rules) -> dict:
+    """A new group (``create``), or a group's rules changed."""
+    if not name or not NAME.match(name):
+        raise FarmEditRefused(f'bad group name: {name!r}')
+    _check_rules(rules)
+    f = _farm_row(store, farm)
+    cur = load(f['folder'])
+    if create and name in cur['groups']:
+        raise FarmEditRefused(f'group {name} exists')
+    if not create and name not in cur['groups']:
+        raise FarmEditRefused(f'no group {name}')
+    if create and name in {g['name'] for g in store.groups()}:
+        raise FarmEditRefused(f'a group {name} exists in another farm')
+
+    def change(local):
+        entry = local.setdefault('groups', {}).setdefault(name, {})
+        entry.update(rules)
+    _edit_local(f['folder'], change)
+    store.event('group', name, ('new: ' if create else '')
+                + ', '.join(f'{k} {v}' for k, v in rules.items()))
+    return _reload(store, f)['groups'][name]
+
+
+def remove_group(store: PlannerStore, name: str,
+                 farm: Optional[str] = None) -> dict:
+    """Remove a group made on the page; its bots are in none after. A
+    farm.json group stays (its rules' changes are undone)."""
+    f = _farm_row(store, farm)
+    cur = load(f['folder'])
+    g = cur['groups'].get(name)
+    if not g:
+        raise FarmEditRefused(f'no group {name}')
+
+    def change(local):
+        (local.get('groups') or {}).pop(name, None)
+        if g['source'] == 'local':
+            for entry in (local.get('bots') or {}).values():
+                if entry.get('group') == name:
+                    entry['group'] = ''
+    _edit_local(f['folder'], change)
+    store.event('group', name, 'removed' if g['source'] == 'local'
+                else "the page's changes undone")
+    return _reload(store, f)

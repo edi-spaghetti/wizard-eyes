@@ -190,6 +190,158 @@ class TestFarms(unittest.TestCase):
         self.assertIsNone(farms.wanted(self.root, 'cleaner'))
 
 
+class TestBots(unittest.TestCase):
+    """One bot per VM, the VM its home; phases; groups edited into
+    farm.local.json."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = PlannerStore()
+        self.folder = write_farm(self.root / 'herbs', groups={
+            'herbs': {'roles': ['cleaner', 'mixer'], 'start': 'together'}})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+
+    def homes(self):
+        return {h['vm']: h for h in self.store.homes()}
+
+    def local(self):
+        return json.loads((self.folder / 'farm.local.json').read_text())
+
+    def test_farm_roles_make_bots(self):
+        h = self.homes()
+        self.assertEqual(set(h), {'vm1', 'vm2'})
+        self.assertEqual((h['vm1']['account'], h['vm1']['phase'],
+                          h['vm1']['grp'], h['vm1']['roles'],
+                          h['vm1']['source']),
+                         ('Afantii', 'bot', 'herbs', ['cleaner'], 'farm'))
+        (g,) = self.store.groups()
+        self.assertEqual(g['rules']['members'], ['vm1', 'vm2'])
+        self.assertEqual(self.store.farms()[0]['problems'], [])
+
+    def test_two_accounts_in_one_vm_is_a_problem(self):
+        write_farm(self.folder, roles={
+            'cleaner': {'vm': 'vm1'}, 'mixer': {'vm': 'vm1'},
+            'tester': {'vm': 'vm3', 'args': ['{account:mixer}']}},
+            accounts={'cleaner': 'Afantii', 'mixer': 'Goblin',
+                      'tester': 'Goblin'})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        (problems,) = [f['problems'] for f in self.store.farms()]
+        self.assertEqual(len(problems), 2)
+        self.assertIn('vm1 has 2 accounts', problems[0])
+        self.assertIn('account Goblin is on vm1 and vm3', problems[1])
+        self.assertEqual(len([e for e in self.store.events()
+                              if e['kind'] == 'alarm']), 2)
+        # several roles of one account on one VM: one bot (VMTest)
+        write_farm(self.folder, roles={
+            'tester': {'vm': 'vm5'}, 'tutorial': {'vm': 'vm5'},
+            'check': {'vm': 'vm5'}}, accounts={'tester': 'Hef',
+                                               'tutorial': 'Hef'})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        h = self.homes()
+        self.assertEqual(list(h), ['vm5'])
+        self.assertEqual(h['vm5']['account'], 'Hef')
+        self.assertEqual(self.store.farms()[0]['problems'], [])
+        self.assertEqual(self.store.role('check')['account'], 'Hef')
+
+    def test_add_a_bot(self):
+        self.store.save_vm('tpl', template=True)
+        b = farms.add_bot(self.store, 'vm9', group='herbs',
+                          notes='alt for the mixer')
+        self.assertEqual((b['phase'], b['group'], b['roles']),
+                         ('new', 'herbs', []))
+        self.assertEqual(self.local()['bots']['vm9'],
+                         {'group': 'herbs', 'notes': 'alt for the mixer',
+                          'phase': 'new'})
+        self.assertEqual(self.homes()['vm9']['source'], 'local')
+        self.assertIn('vm9', [v['name'] for v in self.store.vms()])
+        for bad in (dict(vm='vm1'), dict(vm='tpl'), dict(vm='a b'),
+                    dict(vm='vm8', group='nope'),
+                    dict(vm='vm8', phase='sleeping'),
+                    dict(vm='vm8', account='Afantii'),
+                    dict(vm='vm8', hand_until='soon'),
+                    dict(vm='vm8', colour='red')):
+            with self.assertRaises(farms.FarmEditRefused, msg=str(bad)):
+                farms.add_bot(self.store, **bad)
+        # the planner restarting reads it back from farm.local.json
+        again = PlannerStore()
+        farms.import_farm(again, self.folder, engine=self.root)
+        self.assertEqual({h['vm'] for h in again.homes()},
+                         {'vm1', 'vm2', 'vm9'})
+
+    def test_phases_gate_the_scripts(self):
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        self.store.save_vm('vm1', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        jobs = Jobs(self.store)
+        farms.set_bot(self.store, 'vm1', phase='hand',
+                      hand_until='2026-12-20')
+        with self.assertRaises(Refused) as e:
+            jobs.bot('cleaner', 'start')
+        self.assertIn('hand, by hand until 2026-12-20', str(e.exception))
+        self.assertEqual(self.store.locks(), [])
+        # a stop is always fine
+        jobs.bot('cleaner', 'stop')
+        farms.set_bot(self.store, 'vm1', phase='bot', hand_until=None)
+        self.assertEqual(self.local()['bots']['vm1'], {'phase': 'bot'})
+        self.assertEqual(jobs.bot('cleaner', 'start')['args']['vm'], 'vm1')
+
+    def test_set_and_remove(self):
+        farms.set_bot(self.store, 'vm1', account='Newname', group='')
+        self.assertEqual(self.local()['accounts']['cleaner'], 'Newname')
+        h = self.homes()['vm1']
+        self.assertEqual((h['account'], h['grp']), ('Newname', None))
+        self.assertEqual(self.store.role('cleaner')['grp'], None)
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.set_bot(self.store, 'vm1', account='Goblin')
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.set_bot(self.store, 'nowhere', phase='bot')
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.remove_bot(self.store, 'vm1')      # (farm.json's)
+        farms.add_bot(self.store, 'vm9')
+        farms.set_bot(self.store, 'vm9', account='Fresh', phase='hand')
+        self.assertEqual(self.homes()['vm9']['account'], 'Fresh')
+        farms.remove_bot(self.store, 'vm9')
+        self.assertNotIn('vm9', self.homes())
+        self.assertNotIn('vm9', self.local()['bots'])
+
+    def test_groups(self):
+        g = farms.set_group(self.store, 'alts', create=True, rests='own')
+        self.assertEqual((g['source'], g['rests'], g['members']),
+                         ('local', 'own', []))
+        farms.add_bot(self.store, 'vm9', group='alts')
+        farms.set_group(self.store, 'alts', start='together',
+                        if_one_stops='stop_all')
+        g = {x['name']: x for x in self.store.groups()}['alts']
+        self.assertEqual((g['rules']['start'], g['rules']['if_one_stops'],
+                          g['rules']['members']),
+                         ('together', 'stop_all', ['vm9']))
+        for bad in (dict(name='alts', create=True), dict(name='nope'),
+                    dict(name='alts', rests='sometimes'),
+                    dict(name='alts', colour='red'),
+                    dict(name='alts', module='os; rm')):
+            with self.assertRaises(farms.FarmEditRefused, msg=str(bad)):
+                farms.set_group(self.store, **bad)
+        # a farm.json group's rules changed, then undone
+        farms.set_group(self.store, 'herbs', rests='staggered')
+        self.assertEqual(self.local()['groups']['herbs'],
+                         {'rests': 'staggered'})
+        farms.remove_group(self.store, 'herbs')
+        g = {x['name']: x for x in self.store.groups()}
+        self.assertEqual(g['herbs']['rules']['rests'], 'own')
+        self.assertEqual(g['herbs']['rules']['members'], ['vm1', 'vm2'])
+        # a group of the page's: gone, its bots in none
+        farms.remove_group(self.store, 'alts')
+        self.assertNotIn('alts', {x['name'] for x in self.store.groups()})
+        self.assertIsNone(self.homes()['vm9']['grp'])
+
+    def test_one_account_per_vm_lock(self):
+        self.store.lock_account('Afantii', 'vm1', 'cleaner')
+        with self.assertRaises(LockConflict):
+            self.store.lock_account('Goblin', 'vm1', 'mixer')
+
+
 # -------------------------------------------------------------- watcher
 
 class FakeVBox:
@@ -271,6 +423,16 @@ class TestWatcher(unittest.TestCase):
         self.clock.t += 600
         self.w.poll_bots()
         self.assertEqual(self.store.locks(), [])
+
+    def test_heard_away_from_home_is_an_alarm(self):
+        self.w.poll_vms()
+        self.store.beat('cleaner', {'vm': 'babakoala'})     # (vm2)
+        self.w.poll_bots()
+        self.w.poll_bots()
+        alarms = [e['text'] for e in self.store.events(subject='cleaner')
+                  if e['kind'] == 'alarm']
+        self.assertEqual(alarms, ['heard from vm2, but its bot lives in '
+                                  'vm1'])
 
     def test_same_account_twice_is_an_alarm(self):
         self.w.poll_vms()
@@ -402,6 +564,35 @@ class TestApi(unittest.TestCase):
                          {'cleaner', 'mixer'})
         with urlrequest.urlopen(self.served.url + '/', timeout=5) as r:
             self.assertIn(b'Farm planner', r.read())
+
+    def test_bots_and_groups(self):
+        o = self.get('/api/overview')
+        self.assertEqual({b['vm'] for b in o['bots']}, {'vm1', 'vm2'})
+        self.assertIn('hand', o['phases'])
+        self.assertEqual(self.send('POST', '/api/groups', {
+            'name': 'alts', 'rests': 'staggered'})['rests'], 'staggered')
+        b = self.send('POST', '/api/bots', {'vm': 'vm9', 'group': 'alts'})
+        self.assertEqual(b['phase'], 'new')
+        b = self.send('PATCH', '/api/bots/vm9', {
+            'phase': 'hand', 'hand_until': '2026-12-20', 'account': 'Fresh'})
+        self.assertEqual((b['phase'], b['account']), ('hand', 'Fresh'))
+        bots = {b['vm']: b for b in self.get('/api/bots')}
+        self.assertEqual(bots['vm9']['hand_until'], '2026-12-20')
+        self.assertEqual(bots['vm1']['runs'][0]['role'], 'cleaner')
+        with self.assertRaises(urlrequest.HTTPError) as e:
+            self.send('PATCH', '/api/bots/vm9', {'phase': 'asleep'})
+        self.assertEqual(e.exception.code, 409)
+        e.exception.close()
+        with self.assertRaises(urlrequest.HTTPError) as e:
+            self.send('DELETE', '/api/bots/vm1')
+        self.assertEqual(e.exception.code, 409)
+        e.exception.close()
+        self.send('PATCH', '/api/groups/alts', {'start': 'together'})
+        self.send('DELETE', '/api/groups/alts')
+        self.send('DELETE', '/api/bots/vm9')
+        self.assertEqual({b['vm'] for b in self.get('/api/bots')},
+                         {'vm1', 'vm2'})
+        self.assertEqual(self.get('/api/groups'), [])
 
     def test_errors_look_like_the_coordination_service(self):
         for method, path, body, code in (

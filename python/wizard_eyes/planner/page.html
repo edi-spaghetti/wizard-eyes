@@ -17,14 +17,28 @@
   .muted { color: var(--muted); }
   .banner { padding: .5rem .8rem; border-radius: 6px; background: #c6282822; margin: .5rem 0; }
   code { font-size: .9em; }
+  select, input, button { font: inherit; }
+  input.date { width: 9.5rem; } input.notes { width: 100%; min-width: 8rem; box-sizing: border-box; }
+  form.add { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin: .5rem 0; }
+  .ph-new { color: var(--muted); } .ph-hand { color: var(--warn); } .ph-bot { color: var(--ok); }
+  .ph-retired { color: var(--muted); text-decoration: line-through; } .ph-banned { color: var(--bad); }
+  #msg { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; max-width: 40rem; padding: .6rem .8rem; border-radius: 6px; background: #c62828; color: #fff; display: none; }
 </style>
 </head>
 <body>
 <h1>Farm planner <a href="/setup" style="font-size:.5em;font-weight:normal">setup</a></h1>
 <div class="sub">Watching, plus jobs asked for through the API (run by host agents); the watchdog still acts. <span id="updated"></span></div>
 <div id="blackout"></div>
+<div id="problems"></div>
+<h2>Bots</h2>
+<div class="sub">One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.</div>
+<table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Group</th><th>Runs</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
+<form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span><input name="vm" placeholder="its VM, e.g. wizard-eyes-vm9" required> <select name="group"></select> <input name="notes" placeholder="notes"> <button>Add</button></form>
+<h2>Groups</h2>
+<table id="groups"><thead><tr><th>Group</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
+<form class="add" id="addgroup"><b>Add a group</b> <span class="farmpick"></span><input name="name" placeholder="name" required> <button>Add</button></form>
 <h2>Roles</h2>
-<table id="roles"><thead><tr><th>Role</th><th>Account</th><th>VM</th><th>Status</th><th>Step</th><th>Runs</th><th>Heard</th><th>Wanted</th></tr></thead><tbody></tbody></table>
+<table id="roles"><thead><tr><th>Role</th><th>Account</th><th>Home VM</th><th>Status</th><th>Step</th><th>Runs</th><th>Heard</th><th>Wanted</th></tr></thead><tbody></tbody></table>
 <h2>VMs</h2>
 <table id="vms"><thead><tr><th>VM</th><th>Computer</th><th>User</th><th>State</th><th>Code</th><th>Host</th></tr></thead><tbody></tbody></table>
 <h2>Jobs</h2>
@@ -33,6 +47,7 @@
 <table id="locks"><thead><tr><th>Account</th><th>VM</th><th>Role</th><th>Since</th></tr></thead><tbody></tbody></table>
 <h2>Recent events</h2>
 <table id="events"><thead><tr><th>When</th><th>What</th><th></th></tr></thead><tbody></tbody></table>
+<div id="msg"></div>
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ago = (t, now) => {
@@ -47,6 +62,81 @@ function rows(id, list, cells) {
     ? list.map(x => '<tr>' + cells(x).map(c => `<td>${c}</td>`).join('') + '</tr>').join('')
     : '<tr><td class="muted" colspan="9">none</td></tr>';
 }
+function say(text) {
+  const m = document.getElementById('msg');
+  m.textContent = text; m.style.display = text ? 'block' : 'none';
+  if (text) setTimeout(() => say(''), 8000);
+}
+async function api(method, path, body) {
+  const r = await fetch(path, {method, headers: {'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) { say(out.error || `${method} ${path}: ${r.status}`); throw new Error(out.error); }
+  return out;
+}
+const opts = (list, cur, none) => (none !== undefined ? `<option value=""${cur ? '' : ' selected'}>${esc(none)}</option>` : '') +
+  list.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('');
+const busy = id => document.querySelector(`#${id}`).contains(document.activeElement);
+function drawBots(o) {
+  const farms = Object.keys(o.problems);
+  const groupsOf = f => o.groups.filter(g => g.farm === f).map(g => g.name);
+  rows('bots', o.bots, b => {
+    const runs = b.runs.map(r => `${esc(r.role)}${r.state ? ` <span class="${stateClass(r.state)}">${esc(r.state)}</span>` : ''}${r.heard ? ' <span class="ok">heard</span>' : ''}`).join('<br>');
+    const ctl = (field, html) => `<span data-vm="${esc(b.vm)}" data-farm="${esc(b.farm)}" data-field="${field}">${html}</span>`;
+    return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${esc(b.vm_state === 'missing' ? 'no VM (yet)' : b.vm_state || '?')}</span>`,
+      ctl('account', `<input value="${esc(b.account || '')}" size="12" maxlength="12" placeholder="not made yet">`),
+      ctl('phase', `<select class="ph-${esc(b.phase)}">${opts(o.phases, b.phase)}</select>`),
+      ctl('hand_until', `<input type="date" class="date" value="${esc(b.hand_until || '')}">`),
+      ctl('group', `<select>${opts(groupsOf(b.farm), b.grp, 'none')}</select>`),
+      runs || '<span class="muted">no roles yet</span>',
+      ctl('notes', `<input class="notes" value="${esc(b.notes || '')}">`),
+      b.source === 'local' ? `<button data-remove-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}">Remove</button>` : ''];
+  });
+  rows('groups', o.groups, g => {
+    const r = g.rules;
+    const ctl = (field, html) => `<span data-group="${esc(g.name)}" data-farm="${esc(g.farm)}" data-field="${field}">${html}</span>`;
+    return [`<b>${esc(g.name)}</b>${g.source === 'local' ? ' <span class="muted">(this PC)</span>' : ''}`,
+      esc((r.members || []).join(', ')) || '<span class="muted">none</span>',
+      ...['start', 'if_one_stops', 'rests'].map(k => ctl(k, `<select>${opts(o.rules[k], r[k])}</select>`)),
+      ctl('module', `<input value="${esc(r.module || '')}" placeholder="none" size="16">`),
+      `<button data-remove-group="${esc(g.name)}" data-farm="${esc(g.farm)}">${g.source === 'local' ? 'Remove' : 'Undo changes'}</button>`];
+  });
+  for (const id of ['addbot', 'addgroup']) {
+    const pick = document.querySelector(`#${id} .farmpick`);
+    if (farms.length > 1 && !pick.firstChild) pick.innerHTML = `<select name="farm">${opts(farms, farms[0])}</select>`;
+  }
+  const f = document.querySelector('#addbot select[name=farm]');
+  const sel = document.querySelector('#addbot select[name=group]');
+  if (document.activeElement !== sel) sel.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no group');
+}
+document.addEventListener('change', async e => {
+  const span = e.target.closest('[data-field]');
+  if (!span) return;
+  const v = e.target.value, field = span.dataset.field;
+  try {
+    if (span.dataset.vm) await api('PATCH', `/api/bots/${encodeURIComponent(span.dataset.vm)}`, {farm: span.dataset.farm, [field]: v});
+    else await api('PATCH', `/api/groups/${encodeURIComponent(span.dataset.group)}`, {farm: span.dataset.farm, [field]: v || null});
+  } catch (_) {}
+  e.target.blur(); load();
+});
+document.addEventListener('click', async e => {
+  const t = e.target;
+  try {
+    if (t.dataset.removeBot && confirm(`Forget the bot in ${t.dataset.removeBot}? (Its VM is left alone.)`))
+      await api('DELETE', `/api/bots/${encodeURIComponent(t.dataset.removeBot)}?farm=${encodeURIComponent(t.dataset.farm)}`);
+    else if (t.dataset.removeGroup && confirm(`${t.textContent} for group ${t.dataset.removeGroup}?`))
+      await api('DELETE', `/api/groups/${encodeURIComponent(t.dataset.removeGroup)}?farm=${encodeURIComponent(t.dataset.farm)}`);
+    else return;
+  } catch (_) {}
+  load();
+});
+for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']]) {
+  document.getElementById(id).addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target));
+    try { await api('POST', path, body); e.target.reset(); } catch (_) {}
+    load();
+  });
+}
 async function load() {
   let o;
   try { o = await (await fetch('/api/overview')).json(); }
@@ -55,11 +145,14 @@ async function load() {
   document.getElementById('updated').textContent = 'Updated ' + new Date(now * 1000).toLocaleTimeString();
   document.getElementById('blackout').innerHTML = o.in_blackout.map(b =>
     `<div class="banner">Blackout: ${esc(b.reason)} (since ${time(b.starts)})</div>`).join('');
+  document.getElementById('problems').innerHTML = Object.entries(o.problems).flatMap(([f, ps]) =>
+    ps.map(p => `<div class="banner">${esc(f)}: ${esc(p)}</div>`)).join('');
+  if (!busy('bots') && !busy('groups')) drawBots(o);
   rows('roles', o.roles, r => {
     const st = r.state ? `<span class="${stateClass(r.state.state)}">${esc(r.state.state)}</span>` +
       (r.state.reason ? ` <span class="muted">${esc(r.state.reason)}</span>` : '') : '<span class="muted">-</span>';
     const step = r.step ? `${esc(r.step.name)}${r.step.total != null ? ` (${esc(r.step.done)}/${esc(r.step.total)})` : ''} <span class="muted">#${r.step.count}</span>` : '';
-    const vm = r.vm ? `${esc(r.vm)}${r.placement_seen ? '' : ' <span class="muted">(preferred)</span>'}` : '';
+    const vm = r.vm ? `${esc(r.vm)}${r.preferred_vm && r.vm !== r.preferred_vm ? ` <span class="bad">(away from ${esc(r.preferred_vm)})</span>` : ''}` : '';
     return [`<b>${esc(r.name)}</b><br><span class="muted">${esc(r.farm)}${r.group ? ' / ' + esc(r.group) : ''}</span>`,
             esc(r.account || ''), vm + (r.vm_state ? `<br><span class="muted">${esc(r.vm_state)}</span>` : ''),
             st, step, esc(r.code_label || '') + (r.code_stale ? ' <span class="warn">(VM has newer: restart)</span>' : ''),

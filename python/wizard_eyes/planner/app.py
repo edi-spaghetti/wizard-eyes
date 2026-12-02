@@ -95,7 +95,22 @@ def overview(store: PlannerStore) -> dict:
         })
     for v in vms.values():
         v['code_label'] = code_mod.label((v['info'] or {}).get('code'))
-    return {'now': now, 'roles': roles, 'groups': store.groups(),
+    by_name = {r['name']: r for r in roles}
+    homes = store.homes()
+    for h in homes:
+        h['vm_state'] = (vms.get(h['vm']) or {}).get('state')
+        h['runs'] = [{'role': n, 'heard': by_name[n]['heard'],
+                      'state': (by_name[n]['state'] or {}).get('state')}
+                     for n in h['roles'] or [] if n in by_name]
+        for n in h['roles'] or []:
+            if n in by_name:
+                by_name[n]['phase'] = h['phase']
+    return {'now': now, 'roles': roles, 'bots': homes,
+            'groups': store.groups(),
+            'problems': {f['name']: f['problems'] or []
+                         for f in store.farms()},
+            'phases': list(farms_mod.PHASES),
+            'rules': {k: list(v) for k, v in farms_mod.RULES.items()},
             'vms': list(vms.values()), 'hosts': store.hosts(),
             'locks': store.locks(), 'blackouts': store.blackouts(now - 86400),
             'in_blackout': store.in_blackout(now),
@@ -250,6 +265,55 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     @app.get('/api/groups')
     async def api_groups():
         return await call(store.groups)
+
+    # --------------------------- bots (one per VM) and groups, edited
+    # (into the farm's farm.local.json: see farms)
+    BOT_FIELDS = ('phase', 'hand_until', 'group', 'account', 'notes')
+    RULE_FIELDS = tuple(farms_mod.RULES) + ('module',)
+
+    @app.get('/api/bots')
+    async def api_bots():
+        return (await call(overview, store))['bots']
+
+    @app.post('/api/bots')
+    async def api_add_bot(request: Request):
+        """{vm, farm?, phase?, hand_until?, group?, account?, notes?}"""
+        b = await _body(request) or {}
+        return await call(lambda: farms_mod.add_bot(
+            store, b.get('vm'), b.get('farm'),
+            **{k: b[k] for k in BOT_FIELDS if k in b}))
+
+    @app.patch('/api/bots/{vm}')
+    async def api_set_bot(vm: str, request: Request):
+        b = await _body(request) or {}
+        return await call(lambda: farms_mod.set_bot(
+            store, vm, b.get('farm'),
+            **{k: b[k] for k in BOT_FIELDS if k in b}))
+
+    @app.delete('/api/bots/{vm}')
+    async def api_remove_bot(vm: str, farm: Optional[str] = None):
+        await call(farms_mod.remove_bot, store, vm, farm)
+        return {'removed': vm}
+
+    @app.post('/api/groups')
+    async def api_add_group(request: Request):
+        """{name, farm?, start?, if_one_stops?, rests?, module?}"""
+        b = await _body(request) or {}
+        return await call(lambda: farms_mod.set_group(
+            store, b.get('name'), b.get('farm'), create=True,
+            **{k: b[k] for k in RULE_FIELDS if k in b}))
+
+    @app.patch('/api/groups/{name}')
+    async def api_set_group(name: str, request: Request):
+        b = await _body(request) or {}
+        return await call(lambda: farms_mod.set_group(
+            store, name, b.get('farm'),
+            **{k: b[k] for k in RULE_FIELDS if k in b}))
+
+    @app.delete('/api/groups/{name}')
+    async def api_remove_group(name: str, farm: Optional[str] = None):
+        await call(farms_mod.remove_group, store, name, farm)
+        return {'removed': name}
 
     @app.get('/api/hosts')
     async def api_hosts():

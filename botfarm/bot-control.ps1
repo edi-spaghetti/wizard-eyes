@@ -13,13 +13,20 @@ lines; -Shot also saves a screenshot of the VM).
 param([Parameter(Mandatory)][string]$Role,
       [Parameter(Mandatory)][ValidateSet('start', 'restart', 'stop', 'status')][string]$Action,
       [string]$Log, [string]$Shot, [string]$Farm,
-      # the VM the bot runs on, when not its farm.json one (the planner places bots: build step 3)
+      # (the planner names it; one bot per VM: it must be the role's own VM)
       [string]$Vm)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 $fm = Get-Farm $Farm
 $Bot = $fm.Roles[$Role]
 if (-not $Bot) { throw "No role '$Role' in $($fm.Name) (roles: $($fm.Roles.Keys -join ', '))" }
+if ($Action -in 'start', 'restart') {
+    if ($Vm -and $Vm -ne $Bot.Vm) { throw "$Role's bot lives in $($Bot.Vm): one bot per VM, it plays nowhere else (asked: $Vm)" }
+    if ($Bot.Phase -ne 'bot') {
+        throw "$($Bot.Vm)'s bot is $($Bot.Phase) (farm.local.json bots, the planner's page): no scripts until its phase is 'bot'"
+    }
+}
+# (a stop goes wherever it was asked: a bot found away from home is stopped there)
 if ($Vm) { $Bot.Vm = $Vm }
 $n = $Bot.Vm
 $Coordination = $fm.Def.coordination

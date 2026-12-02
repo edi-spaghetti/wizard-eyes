@@ -8,8 +8,10 @@ rules, kept in SQLite instead of a JSON file) plus the planner's own model:
 table          what
 =============  ==============================================================
 farms          each imported farm.json (name, folder, the definition)
-groups         roles that only make sense together, and their rules
-roles          a script + an account; its group, preferred VM, rests
+groups         bots that only make sense together, and their rules
+roles          a script + an account; its group, its VM, rests
+homes          the bots: one per VM, the VM its home for good (account,
+               phase: new / hand / bot / retired / banned, group)
 hosts          machines that run VMs (only this PC so far)
 vms            VirtualBox VMs: host, computer name, Windows user, state
 placements     which VM a role is on (``observed``: seen in its heartbeat)
@@ -46,9 +48,13 @@ create table if not exists coord(
     primary key (kind, key));
 create table if not exists farms(
     name text primary key, folder text, state_dir text, imported real,
-    definition text);
+    definition text, problems text);
 create table if not exists groups(
-    name text primary key, farm text, module text, rules text);
+    name text primary key, farm text, module text, rules text, source text);
+create table if not exists homes(
+    vm text primary key, farm text, account text, phase text,
+    hand_until text, grp text, notes text, roles text, source text,
+    edited text);
 create table if not exists roles(
     name text primary key, farm text, grp text, account text, vm text,
     script text, args text, rests text, definition text);
@@ -84,7 +90,9 @@ create index if not exists events_at on events(at);
 """
 
 JSON_COLUMNS = {'definition', 'rules', 'args', 'rests', 'info', 'data',
-                'result'}
+                'result', 'problems', 'roles', 'edited'}
+ADDED_COLUMNS = {'farms': {'problems': 'text'}, 'groups': {'source': 'text'}}
+"""columns added since a table was first made (added to old files)"""
 JOB_STATES = ('queued', 'running', 'cancelling', 'done', 'failed',
               'cancelled', 'lost')
 JOB_OPEN = ('queued', 'running', 'cancelling')
@@ -117,6 +125,13 @@ class PlannerStore(Store):
                 # (step 2's placeholder table, never written to)
                 self.db.execute('drop table jobs')
             self.db.executescript(SCHEMA)
+            for table, added in ADDED_COLUMNS.items():
+                have = {r[1] for r in self.db.execute(
+                    f'pragma table_info({table})')}
+                for col, kind in added.items():
+                    if col not in have:
+                        self.db.execute(
+                            f'alter table {table} add column {col} {kind}')
         self._saved: Dict[tuple, str] = {}
         self.failed_waiting: List[str] = []
         """jobs take_jobs failed because the job they waited for did
@@ -223,28 +238,52 @@ class PlannerStore(Store):
     # ----------------------------------------------------- farms / roles
     def save_farm(self, name: str, folder: str, state_dir: str,
                   definition: dict, roles: Dict[str, dict],
-                  groups: Dict[str, dict]):
-        """One farm's roles and groups, replacing what it had. A role name
-        must be unique across farms (bots report by role name)."""
+                  groups: Dict[str, dict],
+                  bots: Optional[Dict[str, dict]] = None):
+        """One farm's roles, groups and bots, replacing what it had. A role
+        name must be unique across farms (bots report by role name), and a
+        VM is home to one bot, in one farm."""
+        bots = bots or {}
         clash = [r['name'] for r in self._q(
             'select name from roles where farm != ?', (name,))
             if r['name'] in roles]
         if clash:
             raise CoordinationError(
                 f"role(s) {', '.join(clash)} already belong to another farm")
+        clash = [h['vm'] for h in self._q(
+            'select vm from homes where farm != ?', (name,))
+            if h['vm'] in bots]
+        if clash:
+            raise CoordinationError(
+                f"VM(s) {', '.join(clash)} already home to another farm's "
+                'bot')
         with self.dblock:
             self.db.execute('begin')
             try:
                 self.db.execute(
-                    'insert or replace into farms values (?, ?, ?, ?, ?)',
+                    'insert into farms(name, folder, state_dir, imported, '
+                    'definition) values (?, ?, ?, ?, ?) on conflict(name) '
+                    'do update set folder = excluded.folder, state_dir = '
+                    'excluded.state_dir, imported = excluded.imported, '
+                    'definition = excluded.definition',
                     (name, folder, state_dir, self.clock(),
                      self._j(definition)))
                 self.db.execute('delete from roles where farm = ?', (name,))
                 self.db.execute('delete from groups where farm = ?', (name,))
+                self.db.execute('delete from homes where farm = ?', (name,))
                 for g, gd in groups.items():
                     self.db.execute(
-                        'insert or replace into groups values (?, ?, ?, ?)',
-                        (g, name, gd.get('module'), self._j(gd)))
+                        'insert or replace into groups values (?,?,?,?,?)',
+                        (g, name, gd.get('module'), self._j(gd),
+                         gd.get('source') or 'farm'))
+                for vm, b in bots.items():
+                    self.db.execute(
+                        'insert into homes values (?,?,?,?,?,?,?,?,?,?)',
+                        (vm, name, b.get('account'), b.get('phase'),
+                         b.get('hand_until'), b.get('group'), b.get('notes'),
+                         self._j(b.get('roles') or []),
+                         b.get('source') or 'farm',
+                         self._j(b.get('edited') or [])))
                 for r, rd in roles.items():
                     self.db.execute(
                         'insert into roles values (?,?,?,?,?,?,?,?,?)',
@@ -270,6 +309,19 @@ class PlannerStore(Store):
 
     def groups(self) -> List[dict]:
         return self._q('select * from groups order by farm, name')
+
+    def set_farm_problems(self, name: str, problems: List[str]):
+        self._x('update farms set problems = ? where name = ?',
+                (self._j(problems), name))
+
+    # ------------------------------------------------------------- bots
+    def homes(self) -> List[dict]:
+        """The bots, one per VM (their home)."""
+        return self._q('select * from homes order by farm, vm')
+
+    def home(self, vm: Optional[str]) -> Optional[dict]:
+        rows = self._q('select * from homes where vm = ?', (vm,))
+        return rows[0] if rows else None
 
     # ------------------------------------------------------ hosts / VMs
     def save_host(self, name: str, kind: str, info: dict):
@@ -338,7 +390,8 @@ class PlannerStore(Store):
     def lock_account(self, account: str, vm: str, role: str,
                      observed: bool = False) -> dict:
         """Take the account's lock for ``vm`` (again: refreshes it). Raises
-        :class:`LockConflict` if it's held for another VM."""
+        :class:`LockConflict` if it's held for another VM, or ``vm`` holds
+        another account (one bot per VM)."""
         with self.dblock:
             old = self._q('select * from account_locks where account = ?',
                           (account,))
@@ -346,6 +399,12 @@ class PlannerStore(Store):
                 raise LockConflict(
                     f"account {account} is locked to {old[0]['vm']} "
                     f"(role {old[0]['role']})")
+            other = self._q('select * from account_locks where vm = ? and '
+                            'account != ?', (vm, account))
+            if other:
+                raise LockConflict(
+                    f"{vm} has account {other[0]['account']} on it "
+                    f"(role {other[0]['role']}): one bot per VM")
             if not old:
                 self._x('insert into account_locks values (?, ?, ?, ?, ?)',
                         (account, vm, role, self.clock(), int(observed)))

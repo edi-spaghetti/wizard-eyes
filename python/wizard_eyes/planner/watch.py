@@ -142,6 +142,8 @@ class Watcher:
         self.host = host or socket.gethostname().lower()
         self.templates: Dict[str, bool] = {}
         self.silent: Dict[str, bool] = {}
+        self.away: Dict[str, str] = {}
+        """roles heard from outside their bot's home VM (alarmed once)"""
         self.stopped = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.last_status = 0.0
@@ -165,7 +167,8 @@ class Watcher:
 
     # --------------------------------------------------------- the VMs
     def farm_vms(self) -> set:
-        return {r['vm'] for r in self.store.roles() if r['vm']}
+        return ({r['vm'] for r in self.store.roles() if r['vm']}
+                | {h['vm'] for h in self.store.homes()})
 
     def poll_vms(self, refresh_templates: bool = False):
         if not self.vbox or not self.vbox.exe:
@@ -234,6 +237,13 @@ class Watcher:
             vm = self.vm_of((entry.get('heartbeat') or {}).get('vm'))
             if vm and not silent:
                 self.store.place(name, vm, observed=True)
+                home = role['vm']
+                if home and vm != home and self.away.get(name) != vm:
+                    # (one bot per VM: never expected)
+                    self.store.event('alarm', name,
+                                     f'heard from {vm}, but its bot lives '
+                                     f'in {home}')
+                self.away[name] = vm if home and vm != home else ''
             account = role['account']
             if not account:
                 continue
