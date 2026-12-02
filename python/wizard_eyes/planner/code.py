@@ -89,15 +89,22 @@ def pinned(farm: dict) -> bool:
 
 def same(a: Optional[dict], b: Optional[dict]) -> bool:
     """Same commits for every repo in ``b``."""
-    if not a or not b:
+    if not isinstance(a, dict) or not isinstance(b, dict) or not a or not b:
         return False
-    return all((a.get(n) or {}).get('commit') == (b.get(n) or {}).get('commit')
-               for n in b)
+    # (old VMs' code.json held PowerShell's "@{repo=...}" strings: unknown)
+    commit = lambda c: c.get('commit') if isinstance(c, dict) else None
+    return all(commit(a.get(n)) is not None
+               and commit(a.get(n)) == commit(b.get(n)) for n in b)
 
 
 def label(code: Optional[dict]) -> str:
     """``engine 6c2becb · farm d76a865`` (versions where tagged)."""
-    if not code:
+    if not isinstance(code, dict) or not code:
         return ''
-    return ' · '.join(f"{n} {(c or {}).get('version') or (c or {}).get('short')}"
-                      for n, c in code.items())
+    out = []
+    for n, c in code.items():
+        if not isinstance(c, dict):     # (old "@{...short=abc1234; ...}")
+            m = re.search(r'short=(\w+)', str(c))
+            c = {'short': m[1] if m else '?'}
+        out.append(f"{n} {c.get('version') or c.get('short')}")
+    return ' · '.join(out)

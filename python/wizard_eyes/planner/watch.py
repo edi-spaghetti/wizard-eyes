@@ -243,7 +243,10 @@ class Watcher:
                 # the same code again)
                 code = (entry.get('heartbeat') or {}).get('code')
                 v = self.store.vm(vm) or {}
-                if code and not (v.get('info') or {}).get('code'):
+                if isinstance(code, dict) and code and all(
+                        isinstance(c, dict) and c.get('commit')
+                        for c in code.values()) and \
+                        not (v.get('info') or {}).get('code'):
                     self.store.set_vm_code(vm, code)
                     self.store.event('code', vm, 'seen running: '
                                      + code_label(code))
