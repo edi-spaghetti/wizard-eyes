@@ -287,15 +287,16 @@ class TestBots(unittest.TestCase):
         self.assertEqual(self.local()['bots']['vm1'], {'phase': 'bot'})
         self.assertEqual(jobs.bot('cleaner', 'start')['args']['vm'], 'vm1')
 
-    def test_no_scripts_on_linux_vms_yet(self):
+    def test_scripts_on_linux_vms(self):
+        """Since the engine's Linux port a Linux VM's bot runs scripts."""
         from wizard_eyes.planner.jobs import Jobs, Refused
         farms.set_bot(self.store, 'vm1', vm_type='linux')
         self.store.save_vm('vm1', host='pc', state='running')
         self.store.save_host('pc', 'agent', {})
-        with self.assertRaises(Refused) as e:
+        try:
             Jobs(self.store).bot('cleaner', 'start')
-        self.assertIn('Linux VM', str(e.exception))
-        self.assertEqual(self.store.locks(), [])
+        except Refused as e:
+            self.assertNotIn('Linux', str(e))
 
     def test_set_and_remove(self):
         farms.set_bot(self.store, 'vm1', account='Newname', group='')

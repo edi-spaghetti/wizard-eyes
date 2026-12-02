@@ -157,8 +157,6 @@ function Get-BotStatus([string]$Role) {
     } catch { $null }
 }
 function Test-BotWorking([string]$Role) {
-    # (no bot runs on a Linux VM yet: bot-control can't ask one)
-    if ($fm.Roles[$Role] -and $fm.Roles[$Role].VmType -eq 'linux') { return $false }
     $s = Get-BotStatus $Role
     $s -and $s.running -and $s.log_age -ne $null -and $s.log_age -lt $Working
 }
@@ -709,9 +707,8 @@ if ($fm.Def.planner) {
 }
 
 # only bots in phase 'bot' with a script run one (the planner's page: new / played by hand bots don't)
-# (bot scripts don't run on Linux VMs yet: the engine isn't ported)
-$Runnable = @($fm.Roles.Values | Where-Object { $_.Script -and $_.Phase -eq 'bot' -and $_.VmType -ne 'linux' } | ForEach-Object Name)
-$ByHand = @($fm.Roles.Values | Where-Object { $_.Name -notin $Runnable } | ForEach-Object { "$($_.Name) ($(if ($_.VmType -eq 'linux' -and $_.Phase -eq 'bot') { 'Linux: no engine yet' } else { $_.Phase }))" })
+$Runnable = @($fm.Roles.Values | Where-Object { $_.Script -and $_.Phase -eq 'bot' } | ForEach-Object Name)
+$ByHand = @($fm.Roles.Values | Where-Object { $_.Name -notin $Runnable } | ForEach-Object { "$($_.Name) ($($_.Phase))" })
 Add-Step 'start' 'Bots working' {
     $off = @($Runnable | Where-Object { -not (Test-BotWorking $_) })
     $hand = if ($ByHand) { "; no script: $($ByHand -join ', ')" } else { '' }

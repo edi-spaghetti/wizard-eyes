@@ -36,12 +36,16 @@ its files: Bolt gives it its own home."""
 
 def default_runelite_dir() -> str:
     """RuneLite's folder: $WIZARD_RUNELITE_DIR, else Bolt's (Linux, when
-    there is one), else ~/.runelite."""
+    Bolt is installed: also before its first game start, so a profile can
+    be put in place first), else ~/.runelite."""
     if os.environ.get('WIZARD_RUNELITE_DIR'):
         return os.environ['WIZARD_RUNELITE_DIR']
     if not sys.platform.startswith('win'):
         bolt = os.path.expanduser(BOLT_RUNELITE_DIR)
-        if os.path.isdir(bolt):
+        if os.path.isdir(bolt) or any(os.path.isdir(os.path.join(
+                d, 'app', 'com.adamcake.Bolt')) for d in (
+                '/var/lib/flatpak',
+                os.path.expanduser('~/.local/share/flatpak'))):
             return bolt
     return os.path.join(os.path.expanduser('~'), '.runelite')
 
@@ -151,6 +155,10 @@ class RuneLiteRunning(RuntimeError):
 
 def runelite_running() -> bool:
     """Is a RuneLite client (RuneLite.exe) running on this machine?"""
+    if not sys.platform.startswith('win'):
+        from . import desktop
+        return any(desktop.process_exe(int(p)) == 'runelite.exe'
+                   for p in os.listdir('/proc') if p.isdigit())
     try:
         out = subprocess.run(['tasklist', '/FO', 'CSV', '/NH'],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

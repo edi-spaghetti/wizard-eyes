@@ -282,10 +282,6 @@ class Jobs:
                          if phase == 'hand' and h.get('hand_until') else '')
                 raise Refused(f"{home}'s bot is {phase}{until}: no scripts "
                               "until its phase is 'bot'")
-            if h.get('vm_type') == 'linux':
-                raise Refused(f"{home} is a Linux VM: bot scripts don't run "
-                              "on Linux yet (the engine isn't ported); play "
-                              'by hand in Bolt')
         if not vm:
             raise Refused(f'{role} has no VM: say which')
         v = self._vm(vm)

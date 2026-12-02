@@ -68,12 +68,12 @@ PHASES = ('new', 'hand', 'bot', 'retired', 'banned')
 VM_TYPES = ('windows', 'linux')
 """What a bot's VM is (user, 2026-12-02): Windows as today, or Linux
 (Debian + Xfce, cloned from a Linux template: Proton through wg-quick with
-an nftables lock, the Bolt launcher instead of the Jagex Launcher). Linux
-VMs are for hand play so far: bot scripts don't run there until the engine
-is ported (``SCRIPT_VM_TYPES``)."""
+an nftables lock, the Bolt launcher instead of the Jagex Launcher). Bot
+scripts run on both since the engine's Linux port (2026-12-02: X11 through
+wizard_eyes.desktop; RuneLite from Bolt)."""
 DEFAULT_VM_TYPE = 'windows'
 BUILT_VM_TYPES = ('windows', 'linux')
-SCRIPT_VM_TYPES = ('windows',)
+SCRIPT_VM_TYPES = ('windows', 'linux')
 FARM_PHASE = 'bot'
 """A bot farm.json gives roles to, with no phase set: already a bot (as
 every farm was before phases)."""

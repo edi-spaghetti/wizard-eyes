@@ -59,4 +59,17 @@ if [ -f "$engine/setup-linux.sh" ]; then
 else
     echo '   --   this engine has no setup-linux.sh (older than the Linux port): no venv'
 fi
+
+echo
+echo "== 4. RuneLite profile (the engine's reference profile, into Bolt's RuneLite)"
+if [ -x "$engine/venv/bin/python" ] && [ -f "$engine/config/assets.local.json" ]; then
+    if pgrep -f -i 'java.*runelite' >/dev/null; then
+        echo '   --   RuneLite is open: not now (the bot checks the profile at its start)'
+    else
+        (cd "$engine" && PYTHONPATH="$engine/python" venv/bin/python utility/runelite_profile.py --import-profile 2>&1 |
+            grep -E '^(Imported|Profile |Set to|ERROR|OK|FAIL)' | sed 's/^/   /')
+    fi
+else
+    echo '   --   no engine venv or no R2 config: no reference profile'
+fi
 echo PROVISION-OK
