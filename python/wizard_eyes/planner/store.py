@@ -210,6 +210,32 @@ class PlannerStore(Store):
                    f'imported the coordination state from {path}')
         return True
 
+    def mirror_bots(self, entries: Dict[str, dict]):
+        """Bots as another coordination service has them (``serve
+        --mirror``: a planner watching a farm whose bots still report
+        elsewhere); their state changes become events, as here."""
+        with self.lock:
+            olds = {k: ((self.data['bots'].get(k) or {}).get('state')
+                        or {}).get('state') for k in entries}
+            for k, v in entries.items():
+                if isinstance(v, dict):
+                    self.data['bots'][k] = v
+            self._save()
+        for k, v in entries.items():
+            new = ((v or {}).get('state') or {}).get('state')
+            if new != olds.get(k) and new:
+                self.event('state', k, f"{olds.get(k) or '-'} -> {new}")
+
+    def meta_get(self, key: str) -> Optional[str]:
+        rows = self._q('select value from meta where key = ?', (key,))
+        return rows[0]['value'] if rows else None
+
+    def meta_set(self, key: str, value: Optional[str]):
+        if value is None:
+            self._x('delete from meta where key = ?', (key,))
+        else:
+            self._x('insert or replace into meta values (?, ?)', (key, value))
+
     def set_state(self, bot: str, state: Dict[str, Any]) -> dict:
         old = ((self.data['bots'].get(bot) or {}).get('state') or {}).get(
             'state')

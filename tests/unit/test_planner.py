@@ -266,6 +266,124 @@ class TestSchedule(unittest.TestCase):
         self.assertNotEqual(a, s.windows(j, 'vm10', t(12), days=7))
 
 
+class TestGroupLoop(unittest.TestCase):
+    """What each bot should do (play hours, group rules) vs what it does:
+    only watching until switched to act."""
+
+    def setUp(self):
+        import datetime as dt
+        from wizard_eyes.planner.loop import GroupLoop
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.clock = Clock()
+        self.clock.t = dt.datetime(2026, 12, 7, 12, 0).timestamp()  # Mon noon
+        self.store = PlannerStore(clock=self.clock)
+        self.folder = write_farm(self.root / 'herbs', groups={
+            'herbs': {'roles': ['cleaner', 'mixer']}})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        for vm in ('vm1', 'vm2'):
+            self.store.save_vm(vm, host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        self.loop = GroupLoop(self.store)
+
+    def plans(self):
+        (r,) = self.loop.tick().values()
+        return {p['vm']: p for p in r['bots']}
+
+    def jobs(self):
+        return [(j['kind'], j['role']) for j in self.store.jobs(50)]
+
+    def alive(self, *roles, state='working'):
+        for r in roles:
+            self.store.beat(r, {'vm': r})
+            self.store.set_state(r, {'state': state})
+
+    def test_watching_only(self):
+        p = self.plans()
+        self.assertEqual((p['vm1']['want'], p['vm1']['action'],
+                          p['vm1']['why']), (True, 'start', 'play time'))
+        self.assertEqual(p['vm2']['why'], 'no play hours: any time')
+        self.assertEqual(self.jobs(), [])           # watching: no jobs
+        would = [e['text'] for e in self.store.events()
+                 if e['kind'] == 'loop']
+        self.assertIn('would start cleaner: play time', would)
+        self.plans()                                # said once
+        self.assertEqual(len([e for e in self.store.events()
+                              if e['kind'] == 'loop']), len(would))
+
+    def test_acting(self):
+        farms.set_loop(self.store, True)
+        self.plans()
+        self.assertEqual(sorted(self.jobs()),
+                         [('bot_start', 'cleaner'), ('bot_start', 'mixer')])
+        # starting up: left alone; then running in play time: nothing
+        self.store._x("update jobs set state = 'done'")
+        self.assertEqual(self.plans()['vm1']['why'], 'just acted on: waiting')
+        self.clock.t += 400
+        self.alive('cleaner', 'mixer')
+        p = self.plans()
+        self.assertEqual((p['vm1']['action'], p['vm2']['action']),
+                         (None, None))
+        # rest time (the cleaner's --sleep 23:00-07:00): stop it
+        self.clock.t += 11 * 3600
+        self.alive('cleaner', 'mixer')
+        p = self.plans()
+        self.assertEqual((p['vm1']['want'], p['vm1']['action']),
+                         (False, 'stop'))
+        self.assertIn(('bot_stop', 'cleaner'), self.jobs())
+
+    def test_a_persons_stop_wins_and_hand_play_is_left_alone(self):
+        (self.root / 'data' / 'x').mkdir(parents=True)
+        (self.root / 'data' / 'x' / 'wanted-cleaner.local').write_text('stop')
+        self.store.lock_account('Goblin', 'vm2', 'by hand')
+        p = self.plans()
+        self.assertEqual((p['vm1']['want'], p['vm1']['why']),
+                         (None, 'stopped by a person'))
+        self.assertEqual((p['vm2']['want'], p['vm2']['why']),
+                         (None, 'played by hand'))
+
+    def test_together_and_pause_partners(self):
+        farms.set_group(self.store, 'herbs', start='together',
+                        if_one_stops='pause_partners')
+        self.alive('cleaner', 'mixer')
+        self.clock.t += 11 * 3600                   # 23:00: cleaner rests
+        self.alive('cleaner', 'mixer')
+        p = self.plans()
+        self.assertEqual((p['vm1']['action'], p['vm2']['action']),
+                         ('stop', 'stop'))
+        self.assertIn('group plays together: vm1 (rest time)',
+                      p['vm2']['why'])
+        # back in play time, the mixer failed: the cleaner is paused
+        farms.set_group(self.store, 'herbs', start='any')
+        self.clock.t += 10 * 3600                   # 09:00
+        self.alive('cleaner')
+        self.store.set_state('mixer', {'state': 'failed'})
+        self.clock.t += 600
+        self.alive('cleaner')
+        p = self.plans()
+        self.assertEqual((p['vm1']['want'], p['vm1']['action']),
+                         (False, 'stop'))
+        self.assertEqual(p['vm1']['why'], 'partner vm2 down: paused')
+        self.assertEqual(p['vm2']['action'], 'start')
+
+    def test_gives_up_after_too_many_starts(self):
+        from wizard_eyes.planner import loop as loop_mod
+        farms.set_loop(self.store, True)
+        for _ in range(loop_mod.MAX_STARTS + 1):
+            self.store._x("update jobs set state = 'done'")
+            self.plans()
+            self.clock.t += loop_mod.GRACE + 1
+        p = self.plans()
+        self.assertIn('given up on', p['vm1']['why'])
+        self.assertEqual(len([j for j in self.jobs()
+                              if j == ('bot_start', 'cleaner')]),
+                         loop_mod.MAX_STARTS)
+        self.loop.forget('cleaner')
+        self.store._x("update jobs set state = 'done'")
+        self.assertEqual(self.plans()['vm1']['action'], 'start')
+
+
 class TestBots(unittest.TestCase):
     """One bot per VM, the VM its home; phases; groups edited into
     farm.local.json."""

@@ -310,7 +310,8 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     return {'name': d.get('name') or folder.name, 'folder': str(folder),
             'state_dir': str(engine / d.get('state_dir', 'data/botfarm')),
             'definition': d, 'roles': roles, 'groups': groups, 'bots': bots,
-            'catalog': catalog, 'problems': problems}
+            'catalog': catalog, 'problems': problems,
+            'loop': {'act': bool((local.get('loop') or {}).get('act'))}}
 
 
 def import_farm(store: PlannerStore, folder: Union[str, Path],
@@ -548,6 +549,16 @@ def set_schedule(store: PlannerStore, vm: str, blocks,
     store.event('bot', vm, 'play hours: ' + (
         schedule_mod.describe(blocks) if blocks is not None else 'reset'))
     return _reload(store, f)['bots'][vm]
+
+
+def set_loop(store: PlannerStore, act: bool,
+             farm: Optional[str] = None) -> dict:
+    """The group loop only watches (``act`` False) or acts on the farm."""
+    f = _farm_row(store, farm)
+    _edit_local(f['folder'], lambda local: local.setdefault(
+        'loop', {}).update(act=bool(act)))
+    store.event('loop', f['name'], 'acts' if act else 'only watches')
+    return {'farm': f['name'], 'act': bool(act)}
 
 
 def remove_bot(store: PlannerStore, vm: str,

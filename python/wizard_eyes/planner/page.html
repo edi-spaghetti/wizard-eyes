@@ -49,7 +49,7 @@
 </head>
 <body>
 <h1>Farm planner <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
-<div class="sub">Watching, plus jobs asked for through the API (run by host agents); the watchdog still acts. <span id="updated"></span></div>
+<div class="sub">Watching, plus jobs asked for through the page and the group loop (run by host agents). <span id="updated"></span></div>
 <div id="blackout"></div>
 <div id="problems"></div>
 <h2>Bots</h2>
@@ -67,6 +67,9 @@
 <div class="tabs" id="days"></div>
 <div class="gantt" id="gantt"></div>
 <div id="blockedit"></div>
+<h2>Group loop</h2>
+<div class="sub">Every 30 s it works out what each bot should be doing (its play hours, its group's rules) and compares it with what it is doing. While it only watches it says what it <i>would</i> do (also in the events); switched to act, it starts, stops and restarts bots through the same jobs as the buttons. A bot a person stopped, one played by hand, one with a job open, and everything in a blackout are left alone.</div>
+<div id="loop"></div>
 <h2>Groups</h2>
 <table id="groups"><thead><tr><th>Group</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addgroup"><b>Add a group</b> <span class="farmpick"></span><input name="name" placeholder="name" required> <button>Add</button></form>
@@ -205,6 +208,40 @@ for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']])
     load();
   });
 }
+// ---------------------------------------------------------- group loop
+function drawLoop(o) {
+  const el = document.getElementById('loop');
+  if (!o.loop) { el.innerHTML = '<span class="muted">not running in this planner (--no-loop)</span>'; return; }
+  const farms = Object.entries(o.loop.farms || {});
+  if (!farms.length) { el.innerHTML = '<span class="muted">first look in a moment...</span>'; return; }
+  el.innerHTML = farms.map(([f, r]) => {
+    if (r.error) return `<div class="banner">${esc(f)}: the loop failed: ${esc(r.error)}</div>`;
+    const mode = r.act ? '<b class="ok">acting</b>' : '<b class="warn">only watching</b>';
+    const sw = `<button data-loop-farm="${esc(f)}" data-act="${r.act ? '' : '1'}">${r.act ? 'Only watch' : 'Let it act'}</button>`;
+    const halted = Object.entries(r.halted || {}).map(([g, why]) =>
+      `<div class="banner">Group ${esc(g)} stopped: ${esc(why)} <button data-resume="${esc(g)}">Resume</button></div>`).join('');
+    const stag = (r.staggered || []).length ? `<div class="muted">Staggered rests (${esc(r.staggered.join(', '))}): not enforced yet, each bot keeps its own hours.</div>` : '';
+    const now = r.bots.map(p => {
+      const is = p.role ? (p.running ? `<span class="ok">running</span>${p.state ? ' ' + esc(p.state) : ''}` : p.stuck ? '<span class="bad">silent</span>' : `<span class="muted">${esc(p.state || 'not running')}</span>`) : '';
+      const want = p.want === true ? '<span class="ok">run</span>' : p.want === false ? '<span class="muted">stop</span>' : '<span class="muted">left alone</span>';
+      const act = p.action ? (r.act ? `<b>${esc(p.action)}</b>` : `<span class="warn">would ${esc(p.action)}</span>`) : '';
+      return `<tr><td><b>${esc(p.vm)}</b>${p.group ? `<br><span class="muted">${esc(p.group)}</span>` : ''}</td><td>${esc(p.role || '')}</td><td>${is}</td><td>${want}</td><td>${esc(p.why)}</td><td>${act}</td></tr>`;
+    }).join('');
+    return `<div style="margin:.4rem 0">${esc(f)}: ${mode} ${sw} <span class="muted">checked ${new Date(r.at * 1000).toLocaleTimeString()}</span></div>${halted}${stag}
+      <table><thead><tr><th>Bot</th><th>Role</th><th>Now</th><th>Should</th><th>Why</th><th>Doing</th></tr></thead><tbody>${now || '<tr><td colspan="6" class="muted">no bots</td></tr>'}</tbody></table>`;
+  }).join('');
+}
+document.getElementById('loop').addEventListener('click', async e => {
+  const t = e.target;
+  try {
+    if (t.dataset.loopFarm !== undefined) {
+      if (t.dataset.act && !confirm(`Let the group loop act on ${t.dataset.loopFarm}? It will start, stop and restart its bots.`)) return;
+      await api('POST', '/api/loop', {farm: t.dataset.loopFarm, act: !!t.dataset.act});
+    } else if (t.dataset.resume) await api('POST', `/api/groups/${encodeURIComponent(t.dataset.resume)}/resume`, {});
+    else return;
+  } catch (_) {}
+  load();
+});
 // ------------------------------------------------------------ schedule
 const SNAP = 15, DAY = 1440, WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const hm = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
@@ -368,6 +405,7 @@ async function load(force) {
     ps.map(p => `<div class="banner">${esc(f)}: ${esc(p)}</div>`)).join('');
   if (!busy('bots') && !busy('groups')) drawBots(o);
   if (force === true || (!S.drag && !busy('blockedit'))) drawSchedule(o);
+  drawLoop(o);
   rows('roles', o.roles, r => {
     const st = r.state ? `<span class="${stateClass(r.state.state)}">${esc(r.state.state)}</span>` +
       (r.state.reason ? ` <span class="muted">${esc(r.state.reason)}</span>` : '') : '<span class="muted">-</span>';

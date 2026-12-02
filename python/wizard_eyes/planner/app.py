@@ -142,13 +142,14 @@ def overview(store: PlannerStore) -> dict:
 
 
 def create_app(store: PlannerStore, token: Optional[str] = None,
-               watcher=None) -> FastAPI:
+               watcher=None, loop=None) -> FastAPI:
     app = FastAPI(title='wizard-eyes planner', version=str(VERSION),
                   docs_url='/api/docs', openapi_url='/api/openapi.json',
                   redoc_url=None)
     started = time.time()
     app.state.store = store
     app.state.watcher = watcher
+    app.state.loop = loop
     jobs = Jobs(store)
     app.state.jobs = jobs
 
@@ -277,6 +278,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_overview():
         o = await call(overview, store)
         o['setup'] = getattr(app.state, 'wizard', None) is not None
+        lp = app.state.loop
+        o['loop'] = None if not lp else {'running': True, 'farms': lp.last}
         return o
 
     @app.get('/api/farms')
@@ -497,8 +500,29 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_bot(role: str, action: str, request: Request):
         """start / restart (``{"vm": ...}``: on that VM) / stop"""
         b = await _body(request) or {}
-        return await call(jobs.bot, role, action, b.get('vm'),
-                          by(request, b))
+        out = await call(jobs.bot, role, action, b.get('vm'),
+                         by(request, b))
+        if app.state.loop:          # a person's start / stop: counts reset
+            app.state.loop.forget(role)
+        return out
+
+    # ------------------------------------------------------ the group loop
+    @app.post('/api/loop')
+    async def api_loop(request: Request):
+        """{farm?, act: bool}: the group loop only watches, or acts"""
+        b = await _body(request) or {}
+        out = await call(farms_mod.set_loop, store, bool(b.get('act')),
+                         b.get('farm'))
+        if app.state.loop:
+            await call(app.state.loop.tick)
+        return out
+
+    @app.post('/api/groups/{name}/resume')
+    async def api_resume(name: str):
+        if not app.state.loop:
+            raise farms_mod.FarmEditRefused('no group loop in this planner')
+        await call(app.state.loop.resume, name)
+        return {'resumed': name}
 
     # ------------------------------------------------------ host agents
     def agent_host(request: Request) -> str:

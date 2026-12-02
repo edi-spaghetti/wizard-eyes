@@ -45,6 +45,13 @@ def main(argv=None):
     s.add_argument('--setup-roles', default='',
                    help='the setup page sets up only these roles '
                         '(comma separated)')
+    s.add_argument('--no-loop', action='store_true',
+                   help='no group loop (it only watches until a farm is '
+                        'switched to act on the page)')
+    s.add_argument('--mirror', metavar='URL',
+                   help="copy the bots' reports from another coordination "
+                        'service every 10 s (a planner watching a farm whose '
+                        'bots still report there, e.g. http://127.0.0.1:8765)')
     s.add_argument('--open', action='store_true',
                    help='open the setup page (Chrome) once the planner is up')
     o = sub.add_parser('open', help="open a running planner's setup page "
@@ -98,7 +105,15 @@ def main(argv=None):
         watcher = Watcher(store, VirtualBox(), fetch_status=None
                           if args.no_game_status else game_status.fetch
                           ).start()
-    app = create_app(store, args.token, watcher)
+    if args.mirror:
+        threading.Thread(target=mirror, args=(store, args.mirror),
+                         daemon=True, name='planner-mirror').start()
+        logger.info(f"Bots' reports copied from {args.mirror}")
+    loop = None
+    if not args.no_loop:
+        from .loop import GroupLoop
+        loop = GroupLoop(store).start()
+    app = create_app(store, args.token, watcher, loop)
     if not args.no_setup:
         from . import setup
         wizard = setup.Wizard(folders[0], [r for r in args.setup_roles.split(',') if r],
@@ -122,6 +137,23 @@ def main(argv=None):
     except SystemExit:
         logger.error(f'Port {args.port} is in use (another planner?)')
         raise
+
+
+def mirror(store, url: str, every: float = 10.0):
+    import json
+    import urllib.request
+    failing = False
+    while True:
+        try:
+            with urllib.request.urlopen(url.rstrip('/') + '/bots',
+                                        timeout=10) as r:
+                store.mirror_bots(json.load(r))
+            failing = False
+        except Exception as e:
+            if not failing:
+                logger.warning(f'mirror {url}: {e}')
+            failing = True
+        time.sleep(every)
 
 
 def setup_url(port: int, key: str) -> str:

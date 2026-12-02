@@ -104,6 +104,11 @@ Schedule (a Gantt chart): blocks ``{"from": "07:00", "to": "12:30", "days": "dai
 "jitter": minutes}`` in the planner PC's local time; between them the bot rests. With none, a role's
 ``--sleep HH:MM-HH:MM`` gives the first one. See ``wizard_eyes.planner.schedule``.
 
+The planner's group loop (``wizard_eyes.planner.loop``) keeps bots to their play hours and their
+group's rules. It only watches (says what it would do) until a farm is switched to act on the
+page (``farm.local.json`` ``"loop": {"act": true}``). A role with ``"loop": false`` (a test that
+runs once) is left alone by it.
+
 A role's bot runs in its VM as a scheduled task running ``C:\wizard-eyes-provision\ROLE.cmd``,
 which ``bot-control.ps1`` writes from ``script`` and ``args`` at every start. Its log:
 ``C:\wizard-eyes-provision\ROLE.log``.
