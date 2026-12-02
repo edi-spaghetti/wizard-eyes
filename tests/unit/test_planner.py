@@ -522,6 +522,16 @@ class TestGroupLoop(unittest.TestCase):
         self.plans()
         self.assertNotIn('cleaner', self.loop.net)
 
+    def test_old_reports_are_never_acted_on(self):
+        """(serve --mirror: the copy stopped coming in) bots look silent,
+        but nothing is restarted."""
+        farms.set_loop(self.store, True)
+        self.loop.stale = lambda: 'no reports for 90 s'
+        p = self.plans()
+        self.assertEqual((p['vm1']['why'], p['vm1']['action']),
+                         ('no reports for 90 s', None))
+        self.assertEqual(self.jobs(), [])
+
     def test_cause(self):
         from wizard_eyes.planner.loop import cause
         down = {'state': 'failed', 'stuck': False}
@@ -918,6 +928,15 @@ class TestWatcher(unittest.TestCase):
         self.clock.t += 600
         self.w.poll_bots()
         self.assertEqual(self.store.locks(), [])
+
+    def test_a_running_bot_tells_its_vms_code(self):
+        self.vbox.on = ['vm1', 'vm2']
+        self.w.poll_vms()
+        code = {'engine': {'commit': 'abc', 'short': 'abc'},
+                'farm': {'commit': 'def', 'short': 'def'}}
+        self.store.beat('cleaner', {'vm': 'sillygoose', 'code': code})
+        self.w.poll_bots()
+        self.assertEqual(self.store.vm('vm1')['info']['code'], code)
 
     def test_a_stopped_bot_leaves_the_hand_lock_alone(self):
         self.vbox.on = ['vm1', 'vm2']

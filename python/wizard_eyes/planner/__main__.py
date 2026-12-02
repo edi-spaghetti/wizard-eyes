@@ -122,14 +122,22 @@ def main(argv=None):
         watcher = Watcher(store, VirtualBox(), fetch_status=None
                           if args.no_game_status else game_status.fetch
                           ).start()
+    stale = None
     if args.mirror:
-        threading.Thread(target=mirror, args=(store, args.mirror),
+        got = {'at': time.time()}
+        threading.Thread(target=mirror, args=(store, args.mirror, got),
                          daemon=True, name='planner-mirror').start()
         logger.info(f"Bots' reports copied from {args.mirror}")
+
+        def stale():
+            # (old reports must never look like silent bots to restart)
+            gap = time.time() - got['at']
+            return (f"no bots' reports from {args.mirror} for "
+                    f'{gap:.0f} s') if gap > MIRROR_STALE else None
     loop = None
     if not args.no_loop:
         from .loop import GroupLoop
-        loop = GroupLoop(store, claims=claims).start()
+        loop = GroupLoop(store, claims=claims, stale=stale).start()
     app = create_app(store, args.token, watcher, loop, claims)
     if not args.no_setup:
         from . import setup
@@ -156,7 +164,10 @@ def main(argv=None):
         raise
 
 
-def mirror(store, url: str, every: float = 10.0):
+MIRROR_STALE = 60.0
+
+
+def mirror(store, url: str, got: dict, every: float = 10.0):
     import json
     import urllib.request
     failing = False
@@ -165,6 +176,7 @@ def mirror(store, url: str, every: float = 10.0):
             with urllib.request.urlopen(url.rstrip('/') + '/bots',
                                         timeout=10) as r:
                 store.mirror_bots(json.load(r))
+            got['at'] = time.time()
             failing = False
         except Exception as e:
             if not failing:

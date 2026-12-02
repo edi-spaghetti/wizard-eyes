@@ -93,8 +93,10 @@ class GroupLoop:
     def __init__(self, store: PlannerStore, interval: float = INTERVAL,
                  jobs: Optional[Jobs] = None,
                  alert: Optional[Callable[[dict, str], None]] = None,
-                 claims=None):
+                 claims=None,
+                 stale: Optional[Callable[[], Optional[str]]] = None):
         self.store = store
+        self.stale = stale          # (why the bots' reports are old, if)
         self.claims = claims        # (.claims: one planner acts on a farm)
         self.interval = interval
         self.jobs = jobs or Jobs(store)
@@ -173,6 +175,7 @@ class GroupLoop:
                 self.claims.act(f['name'])
             except ClaimRefused as e:
                 act, blocked = False, str(e)    # watching until it's free
+        old_news = self.stale() if self.stale else None
         bots_now = self.store.bots()
         hand_vms = {lk['vm'] for lk in self.store.locks()
                     if lk['role'] == HAND}
@@ -206,6 +209,9 @@ class GroupLoop:
                 continue
             if blackout:
                 p['why'] = f"blackout: {blackout[0]['reason']}"
+                continue
+            if old_news:
+                p['why'] = old_news
                 continue
             if vm in open_vms:
                 p['why'] = 'a job is open on its VM'

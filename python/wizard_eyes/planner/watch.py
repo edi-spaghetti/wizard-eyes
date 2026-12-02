@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from .. import game_status
+from .code import label as code_label
 from .store import HAND, LockConflict, PlannerStore
 
 logger = logging.getLogger('wizard_eyes.planner.watch')
@@ -237,6 +238,15 @@ class Watcher:
             vm = self.vm_of((entry.get('heartbeat') or {}).get('vm'))
             if vm and not silent:
                 self.store.place(name, vm, observed=True)
+                # a VM nobody deployed through this planner: what its bot
+                # runs is what it has (else its next start would deploy
+                # the same code again)
+                code = (entry.get('heartbeat') or {}).get('code')
+                v = self.store.vm(vm) or {}
+                if code and not (v.get('info') or {}).get('code'):
+                    self.store.set_vm_code(vm, code)
+                    self.store.event('code', vm, 'seen running: '
+                                     + code_label(code))
                 home = role['vm']
                 if home and vm != home and self.away.get(name) != vm:
                     # (one bot per VM: never expected)
