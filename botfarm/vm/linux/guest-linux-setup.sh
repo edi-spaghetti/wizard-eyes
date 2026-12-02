@@ -61,6 +61,7 @@ systemctl disable -q --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null
 systemctl mask -q apt-daily.service apt-daily-upgrade.service 2>/dev/null
 
 # the software (the installer's pkgsel list has most of it; again here for an install made without it)
+apt-get update -q >/dev/null 2>&1 || fail 'apt-get update failed'
 apt-get install -y -q flatpak wireguard-tools nftables curl git sudo e2fsprogs >/dev/null 2>&1 ||
     fail 'apt-get install flatpak wireguard-tools nftables curl git failed'
 # what the engine builds against (its setup-linux.sh: tesserocr)

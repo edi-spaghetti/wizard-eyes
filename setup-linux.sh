@@ -20,6 +20,8 @@ for p in libtesseract-dev libleptonica-dev pkg-config g++ curl; do
     dpkg -s "$p" >/dev/null 2>&1 || need+=("$p")
 done
 if [ ${#need[@]} -gt 0 ]; then
+    # (a clone of the template has no package lists: the template's were cleared)
+    sudo -n apt-get update -q >/dev/null 2>&1 || fail 'apt-get update failed (no network? the VPN down?)'
     sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${need[@]}" >/dev/null 2>&1 ||
         fail "apt-get install ${need[*]} failed (needs sudo without a password)"
     echo "   OK   installed ${need[*]}"
