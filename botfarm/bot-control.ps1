@@ -25,6 +25,7 @@ if ($Action -in 'start', 'restart') {
     if ($Bot.Phase -ne 'bot') {
         throw "$($Bot.Vm)'s bot is $($Bot.Phase) (farm.local.json bots, the planner's page): no scripts until its phase is 'bot'"
     }
+    if ($Bot.VmType -eq 'linux') { throw "$($Bot.Vm) is a Linux VM: bot scripts don't run on Linux yet (the engine isn't ported); play by hand in Bolt" }
 }
 # (a stop goes wherever it was asked: a bot found away from home is stopped there)
 if ($Vm) { $Bot.Vm = $Vm }

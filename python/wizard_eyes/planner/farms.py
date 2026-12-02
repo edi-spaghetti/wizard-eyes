@@ -66,11 +66,14 @@ RULES = {'start': ('any', 'together'),
 do; ``rests``: own windows, staggered so one always plays, or together)."""
 PHASES = ('new', 'hand', 'bot', 'retired', 'banned')
 VM_TYPES = ('windows', 'linux')
-"""What a bot's VM is (user, 2026-12-02): Windows as today, or Linux (Proton
-the Linux way, the Bolt launcher instead of the Jagex Launcher: not built
-yet, setup refuses to build one)."""
+"""What a bot's VM is (user, 2026-12-02): Windows as today, or Linux
+(Debian + Xfce, cloned from a Linux template: Proton through wg-quick with
+an nftables lock, the Bolt launcher instead of the Jagex Launcher). Linux
+VMs are for hand play so far: bot scripts don't run there until the engine
+is ported (``SCRIPT_VM_TYPES``)."""
 DEFAULT_VM_TYPE = 'windows'
-BUILT_VM_TYPES = ('windows',)
+BUILT_VM_TYPES = ('windows', 'linux')
+SCRIPT_VM_TYPES = ('windows',)
 FARM_PHASE = 'bot'
 """A bot farm.json gives roles to, with no phase set: already a bot (as
 every farm was before phases)."""

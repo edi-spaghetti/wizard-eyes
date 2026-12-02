@@ -157,6 +157,8 @@ function Get-BotStatus([string]$Role) {
     } catch { $null }
 }
 function Test-BotWorking([string]$Role) {
+    # (no bot runs on a Linux VM yet: bot-control can't ask one)
+    if ($fm.Roles[$Role] -and $fm.Roles[$Role].VmType -eq 'linux') { return $false }
     $s = Get-BotStatus $Role
     $s -and $s.running -and $s.log_age -ne $null -and $s.log_age -lt $Working
 }
@@ -252,7 +254,7 @@ Add-Step 'secrets' 'Secrets in Credential Manager (secrets.ps1)' {
 }
 
 # the template the VMs are cloned from (farm.json "template": a VM name), unless -Fresh
-$TemplateVm = if (-not $Fresh -and $fm.Def.template) { [string]$fm.Def.template } else { $null }
+$TemplateVm = if (-not $Fresh -and $fm.Def.template -and @($fm.Roles.Values | Where-Object VmType -ne 'linux')) { [string]$fm.Def.template } else { $null }
 if ($TemplateVm) {
     Add-Step 'template' "Template $TemplateVm (clone source: Windows, lockdown, VC++, WireGuard, Jagex Launcher; sysprep'd)" {
         $info = Get-VmInfo $TemplateVm
@@ -284,26 +286,66 @@ if ($TemplateVm) {
     }
 }
 
+# the Linux template (only when a bot here is to have a Linux VM): Debian + Xfce + Bolt, generalized, off
+$LinuxTemplateVm = if (-not $Fresh -and @($fm.Roles.Values | Where-Object VmType -eq 'linux')) { Get-LinuxTemplateName $fm } else { $null }
+if ($LinuxTemplateVm) {
+    Add-Step 'template:linux' "Linux template $LinuxTemplateVm (clone source: Debian, Xfce, Bolt, WireGuard; generalized)" {
+        $info = Get-VmInfo $LinuxTemplateVm
+        if (-not $info.ContainsKey('VMState')) { return NotDone 'not built yet' }
+        if (-not (Test-LinuxTemplate $LinuxTemplateVm)) { return NotDone "exists but is not a finished template$(if ($info['VMState'] -ne 'poweroff') { " (it is $($info['VMState']): being built?)" })" }
+        if ($info['VMState'] -ne 'poweroff') { return NotDone "is $($info['VMState']): a template must stay powered off" }
+        Done 'built, generalized, powered off'
+    } {
+        if (Test-LinuxTemplate $LinuxTemplateVm) { Write-Info "$LinuxTemplateVm is a template but running: power it off by hand (never use it)"; return }
+        if (-not (Confirm-Yes "Build the Linux template $LinuxTemplateVm now (unattended Debian install, about 30 min)?")) { return }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here 'vm\new-linux-vm.ps1') -Name $LinuxTemplateVm -Template -Farm $fm.Dir | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "the Linux template was not built (new-linux-vm.ps1 exit $LASTEXITCODE)" }
+    }
+}
+
 # one build step per VM (roles may share one)
 foreach ($vmName in @($fm.Roles.Values | ForEach-Object Vm | Select-Object -Unique)) {
     $roles = @($fm.Roles.Values | Where-Object Vm -eq $vmName | ForEach-Object Name)
-    Add-Step "vm:$vmName" "VM $vmName ($($roles -join ', '))" {
+    $vmType = @($fm.Roles.Values | Where-Object Vm -eq $vmName)[0].VmType
+    Add-Step "vm:$vmName" "VM $vmName ($($roles -join ', '))$(if ($vmType -eq 'linux') { ', Linux' })" {
         param($vmName)
         $info = Get-VmInfo $vmName
         if (-not $info.ContainsKey('VMState')) { return NotDone 'not built yet' }
         if (-not (Test-VmRunning $vmName)) { return Done "exists ($($info['VMState'])); provisioning checked when it runs" }
         if (-not (Get-VmPassword)) { return NotDone "no VM password in Credential Manager ($VmCredential)" }
         $gr = Get-GuestRoot $vmName
+        if (Test-LinuxVm $vmName) {
+            # (no engine venv on Linux yet: the repos are what provisioning puts there)
+            $r = (Use-VmPassword { Invoke-Guest $vmName "test -d '$gr/wizard-eyes/.git' && test -d '$gr/$($fm.RepoName)/.git' && echo REPOS=yes" 60 -AllowFail }) -join ' '
+            if ($r -match 'REPOS=yes') { return Done 'running (Linux), repos provisioned; hand play in Bolt (the engine is not on Linux yet)' }
+            return NotDone 'running (Linux), not provisioned (no repos)'
+        }
         $r = Use-VmPassword { Invoke-Guest $vmName "Test-Path '$gr\wizard-eyes\venv\Scripts\python.exe'; Test-Path '$gr\$($fm.RepoName)\.git'" 60 -AllowFail }
         $r = @($r | Where-Object { $_ -match 'True|False' })
         if ($r.Count -ge 2 -and $r[0] -eq 'True' -and $r[1] -eq 'True') { Done 'running, engine + farm repo provisioned' }
         else { NotDone 'running, not provisioned (no engine venv or farm repo)' }
     } {
         param($vmName)
-        # the bot's VM type and host (the planner's page): only Windows VMs on this PC are built so far
+        # the bot's VM type and host (the planner's page): Windows and Linux VMs, on this PC only so far
         $vr = @($fm.Roles.Values | Where-Object Vm -eq $vmName)[0]
-        if ($vr.VmType -and $vr.VmType -ne 'windows') { throw "$vmName is to be a $($vr.VmType) VM: those can't be built yet (only Windows)" }
+        if ($vr.VmType -and $vr.VmType -notin 'windows', 'linux') { throw "$vmName is to be a $($vr.VmType) VM: only Windows and Linux VMs are built" }
         if ($vr.BotHost -and $vr.BotHost -ne $env:COMPUTERNAME.ToLower()) { throw "$vmName is for host $($vr.BotHost): VMs on other machines can't be built yet" }
+        $info = Get-VmInfo $vmName
+        if ($vr.VmType -eq 'linux') {
+            $linuxArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Here 'vm\new-linux-vm.ps1'), '-Name', $vmName, '-Farm', $fm.Dir)
+            if (-not $info.ContainsKey('VMState')) {
+                if ($LinuxTemplateVm -and (Test-LinuxTemplate $LinuxTemplateVm)) {
+                    if (-not (Confirm-Yes "Make $vmName now (a clone of the Linux template $LinuxTemplateVm + provisioning, about 5 min)?")) { return }
+                    $linuxArgs += @('-CloneFrom', $LinuxTemplateVm)
+                } elseif (-not (Confirm-Yes "Build $vmName now (Debian install + setup + provisioning, about 30 min)?")) { return }
+            } elseif (-not (Test-LinuxVm $vmName)) {
+                throw "$vmName exists but is a Windows VM, and its bot is to have a Linux one: a VM's type can't change"
+            }
+            # (| Out-Host: the build's progress on screen / the setup page, not in the step's result)
+            & powershell.exe @linuxArgs | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "$vmName was not built (new-linux-vm.ps1 exit $LASTEXITCODE)" }
+            return
+        }
         $info = Get-VmInfo $vmName
         if (-not $info.ContainsKey('VMState') -and $TemplateVm -and (Test-VmTemplate $TemplateVm)) {
             # a linked clone of the template: its own name + user at its first start, then provisioned
@@ -386,7 +428,7 @@ function Set-RoleAccount([string]$Role, [string]$Name) {
     $script:fm = Select-FarmRoles (Get-Farm $fm.Dir) $Roles
 }
 foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
-    Add-Step "launcher:$($role.Name)" "Jagex Launcher in $($role.Vm) signed in with the $($role.Name)'s account" {
+    Add-Step "launcher:$($role.Name)" "$(if ($role.VmType -eq 'linux') { 'Bolt launcher' } else { 'Jagex Launcher' }) in $($role.Vm) signed in with the $($role.Name)'s account" {
         param($role)
         $t = (Get-SetupState).ticked
         if ($t.PSObject.Properties["signedin:$($role.Vm):$($role.Name)"]) { return Done "signed in ($($t."signedin:$($role.Vm):$($role.Name)"))" }
@@ -411,6 +453,18 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         # title has the character's name
         $rl = Use-VmPassword { Get-GuestRuneLiteCharacter $role.Vm }
         if ($null -ne $rl) { & $done ([pscustomobject]@{ ok = $true; character = $rl }); return }
+        if (Test-LinuxVm $role.Vm) {
+            # Linux: the Bolt launcher, signed in BY HAND (the scripted sign-in reads the Jagex Launcher's own
+            # screens: Windows only). Signed in = RuneLite started from Bolt (seen above)
+            $boltUp = Use-VmPassword { ((Invoke-Guest $role.Vm "pgrep -f com.adamcake.Bolt >/dev/null && echo UP=True" 60 -AllowFail) -join ' ') -match 'UP=True' }
+            if (-not $boltUp) { Use-VmPassword { Restart-GuestLauncher $role.Vm } }
+            Show-VmWindow $role.Vm
+            $addr = Get-RoleEmail $fm $role.Name
+            return Waiting ("In the $($role.Vm) window the Bolt launcher is open (Linux; behind the VM's VPN): log in with the " +
+                "$($role.Name)'s Jagex account, or make it from there (Create account, with $addr; Jagex emails a code). Then pick " +
+                "RuneLite as the game client and press Play; leave RuneLite on its Play Now screen and Run again (this step " +
+                "takes the character's name from RuneLite). (Mouse: click into the VM window; Right Ctrl gives it back.)")
+        }
         # signed in already (made by hand since the last run)? Don't touch the launcher then
         $running = Use-VmPassword { ((Invoke-Guest $role.Vm "'UP=' + [bool](Get-Process JagexLauncher -EA 0)" 60 -AllowFail) -join ' ') -match 'UP=True' }
         if ($running) {
@@ -470,6 +524,18 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
                 "choose the character's name (and accept the game's terms). Then Run again: setup closes RuneLite and the " +
                 "launcher, reopens the launcher and reads the new name from it. (Mouse: click into the VM window; Right Ctrl " +
                 "gives it back.)")
+        }
+        if (Test-LinuxVm $role.Vm) {
+            # Linux (Bolt): no launcher screens to read; RuneLite started from Bolt carries the name once there is one
+            Show-VmWindow $role.Vm
+            if ($rl -eq '' -and -not (Get-SetupState).ticked.PSObject.Properties[$asked]) {
+                Set-Ticked $asked
+                return Waiting ("The character has no name yet (a brand-new account). In the $($role.Vm) window, in RuneLite: " +
+                    "Play Now, choose the character's name (and accept the game's terms). Then close RuneLite, press Play in Bolt " +
+                    "again (it hands RuneLite the new name) and Run again. (Mouse: click into the VM window; Right Ctrl gives it back.)")
+            }
+            return Waiting ("Could not read the character's name in $($role.Vm): start RuneLite from Bolt (Play), or enter the " +
+                "character's name on the setup page (`"game account of the $($role.Name)`"), then Run again.")
         }
         # the first time here with a nameless RuneLite open: the person names the character first
         if ($rl -eq '' -and -not (Get-SetupState).ticked.PSObject.Properties[$asked]) { return & $ask }
@@ -641,8 +707,9 @@ if ($fm.Def.planner) {
 }
 
 # only bots in phase 'bot' with a script run one (the planner's page: new / played by hand bots don't)
-$Runnable = @($fm.Roles.Values | Where-Object { $_.Script -and $_.Phase -eq 'bot' } | ForEach-Object Name)
-$ByHand = @($fm.Roles.Values | Where-Object { $_.Name -notin $Runnable } | ForEach-Object { "$($_.Name) ($($_.Phase))" })
+# (bot scripts don't run on Linux VMs yet: the engine isn't ported)
+$Runnable = @($fm.Roles.Values | Where-Object { $_.Script -and $_.Phase -eq 'bot' -and $_.VmType -ne 'linux' } | ForEach-Object Name)
+$ByHand = @($fm.Roles.Values | Where-Object { $_.Name -notin $Runnable } | ForEach-Object { "$($_.Name) ($(if ($_.VmType -eq 'linux' -and $_.Phase -eq 'bot') { 'Linux: no engine yet' } else { $_.Phase }))" })
 Add-Step 'start' 'Bots working' {
     $off = @($Runnable | Where-Object { -not (Test-BotWorking $_) })
     $hand = if ($ByHand) { "; no script: $($ByHand -join ', ')" } else { '' }

@@ -446,8 +446,55 @@ function Get-VmPasswordFile {
     $script:PwFile
 }
 
-# Run PowerShell code in the VM as the bot user; returns its output lines.
-function Invoke-Guest([string]$Vm, [string]$Code, [int]$TimeoutSec = 90, [switch]$AllowFail) {
+# --- Linux VMs (user, 2026-12-02: the VM type is chosen per bot) -------------------------------------
+# A VM's type is kept on the VM itself (extradata wizard-eyes/vm-type = linux; none = windows), so every
+# guest call below can tell. Linux VMs: Debian 13 + Xfce (X11), the person's user with sudo without a
+# password, guest control through bash; vm\new-linux-vm.ps1 builds them, vm\linux\*.sh run inside.
+$VmTypeKey = 'wizard-eyes/vm-type'
+$script:LinuxVms = @{}
+
+function Get-VmType([string]$Vm) {
+    if ($script:LinuxVms[$Vm]) { return 'linux' }
+    if ((Invoke-VBox @('getextradata', $Vm, $VmTypeKey) -AllowFail) -match 'Value: linux') { $script:LinuxVms[$Vm] = $true; return 'linux' }
+    'windows'
+}
+function Set-VmType([string]$Vm, [string]$Type) {
+    if ($Type -eq 'linux') { Invoke-VBox @('setextradata', $Vm, $VmTypeKey, 'linux') | Out-Null; $script:LinuxVms[$Vm] = $true }
+    else { Invoke-VBox @('setextradata', $Vm, $VmTypeKey) | Out-Null; $script:LinuxVms.Remove($Vm) }
+}
+function Test-LinuxVm([string]$Vm) { (Get-VmType $Vm) -eq 'linux' }
+
+# The folder in the VM that the host copies files to (Windows: C:\wizard-eyes-provision; Linux: in the user's
+# home, mode 700: it holds a VPN config for a moment)
+function Get-GuestDrop([string]$Vm) {
+    if (Test-LinuxVm $Vm) { "/home/$(Get-GuestUser $Vm)/.wizard-eyes-provision" } else { $GuestDrop }
+}
+
+# A script of vm\linux into the VM's drop folder, with LF line ends (git may have made them CRLF); its path there
+function Copy-LinuxScript([string]$Vm, [string]$Name) {
+    $drop = Get-GuestDrop $Vm
+    $tmp = Join-Path $env:TEMP "botfarm-$PID-$Name"
+    $text = (Get-Content (Join-Path $PSScriptRoot "..\vm\linux\$Name") -Raw) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding($false)))
+    Invoke-Guest $Vm "install -d -m 700 '$drop'" 60 | Out-Null
+    try { Copy-ToGuest $Vm $tmp "$drop/$Name" } finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+    "$drop/$Name"
+}
+
+# Run code in the VM as its user; returns its output lines. Windows: PowerShell; Linux: bash (stderr joins
+# stdout), and -Root runs it with sudo (no password: guest-linux-setup.sh). Call inside Use-VmPassword.
+function Invoke-Guest([string]$Vm, [string]$Code, [int]$TimeoutSec = 90, [switch]$AllowFail, [switch]$Root) {
+    if (Test-LinuxVm $Vm) {
+        $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("exec 2>&1`n" + ($Code -replace "`r`n", "`n")))
+        # (Linux guests: the words after -- are argv[1..]; the exe is argv[0])
+        $run = @('-c', "eval `"`$(printf %s $b64 | base64 -d)`"")
+        if ($Root) { $run = @('-n', '/bin/bash') + $run }
+        $out = Invoke-VBox (@('guestcontrol', $Vm, 'run', '--username', (Get-GuestUser $Vm), '--passwordfile', (Get-VmPasswordFile),
+            '--exe', $(if ($Root) { '/usr/bin/sudo' } else { '/bin/bash' }), '--wait-stdout', '--wait-stderr',
+            "--timeout=$($TimeoutSec * 1000)", '--') + $run) -TimeoutSec ($TimeoutSec + 30) -AllowFail:$AllowFail
+        return ($out -split "`r?`n")
+    }
+    if ($Root) { throw 'Invoke-Guest -Root is for Linux VMs (Windows: Invoke-GuestElevated)' }
     $Code = '$ProgressPreference = "SilentlyContinue"; ' + $Code
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Code))
     $out = Invoke-VBox @('guestcontrol', $Vm, 'run', '--username', (Get-GuestUser $Vm), '--passwordfile', (Get-VmPasswordFile),
@@ -572,7 +619,19 @@ function Get-VpnConfigTarget([string]$Vm) { "wizard-eyes/vpn/$Vm" }
 
 # The VPN as the VM sees it, for a WireGuard tunnel: {state, region, exit_ip, lock}. Inside Use-VmPassword.
 function Get-GuestWireGuardStatus([string]$Vm) {
-    $code = "`$s = Get-Service 'WireGuardTunnel`$$WgTunnel' -EA 0; if (-not `$s) { 'WG=none' } else { " +
+    if (Test-LinuxVm $Vm) {
+        $code = "if [ ! -e /etc/wireguard/$WgTunnel.conf ]; then echo WG=none; exit 0; fi`n" +
+            "st=`$(systemctl is-active wg-quick@$WgTunnel); ip=''`n" +
+            "if [ `"`$st`" = active ]; then ip=`$(curl -s -m 8 https://api.ipify.org | tr -dc '0-9a-f.:'); fi`n" +
+            "lock=false; nft list chain inet wizardeyes_lock output 2>/dev/null | grep -q 'policy drop' && lock=true`n" +
+            "echo `"WG={\`"state\`":\`"`$st\`",\`"exit_ip\`":\`"`$ip\`",\`"lock\`":`$lock}`""
+        $line = @(Invoke-Guest $Vm $code 60 -AllowFail -Root | Where-Object { $_ -like 'WG=*' })[0]
+        if (-not $line -or $line -eq 'WG=none') { return $null }
+        $o = $line.Substring(3) | ConvertFrom-Json
+        $state = if ($o.state -eq 'active' -and $o.exit_ip) { 'Connected' } elseif ($o.state -eq 'active') { 'Connecting' } else { 'Disconnected' }
+        return [pscustomobject]@{ state = $state; region = 'proton'; exit_ip = $o.exit_ip; lock = $o.lock; provider = 'proton' }
+    }
+    $code ="`$s = Get-Service 'WireGuardTunnel`$$WgTunnel' -EA 0; if (-not `$s) { 'WG=none' } else { " +
         "`$ip = ''; if (`$s.Status -eq 'Running') { try { `$ip = (Invoke-RestMethod https://api.ipify.org -TimeoutSec 8).ToString().Trim() } catch { } }; " +
         "`$lock = @(Get-NetFirewallProfile | ? { `$_.DefaultOutboundAction -ne 'Block' }).Count -eq 0; " +
         "'WG=' + (@{ state = [string]`$s.Status; exit_ip = `$ip; lock = `$lock } | ConvertTo-Json -Compress) }"
@@ -594,10 +653,23 @@ function Start-GuestWireGuard($Role, [scriptblock]$Say) {
             "botfarm\vpn-config.ps1 -Vm $vm -Path <the .conf file>")
     }
     $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($conf))) -replace '-'
-    $done = ((Invoke-Guest $vm "Get-Content '$WgDoneFile' -EA 0" 60 -AllowFail) -join '').Trim()
+    $linux = Test-LinuxVm $vm
+    $doneFile = if ($linux) { "$(Get-GuestDrop $vm)/vpn-config.sha256" } else { $WgDoneFile }
+    $done = if ($linux) { ((Invoke-Guest $vm "cat '$doneFile' 2>/dev/null" 60 -AllowFail) -join '').Trim() }
+            else { ((Invoke-Guest $vm "Get-Content '$WgDoneFile' -EA 0" 60 -AllowFail) -join '').Trim() }
     $st = Get-GuestWireGuardStatus $vm
     # (put in again also when the tunnel service is stopped: Stop-GuestVpn, or it failed)
-    if ($done -ne $hash -or -not $st -or -not $st.lock -or $st.state -eq 'Disconnected') {
+    if ($linux -and ($done -ne $hash -or -not $st -or -not $st.lock -or $st.state -eq 'Disconnected')) {
+        & $Say "putting the WireGuard tunnel + nftables lock in $vm"
+        $script = Copy-LinuxScript $vm 'guest-linux-wireguard.sh'
+        $in = "$(Get-GuestDrop $vm)/wg-in.conf"
+        Set-GuestText $vm $in ($conf -replace "`r`n", "`n")
+        $conf = $null
+        $out = (Invoke-Guest $vm "bash '$script' '$in' $WgTunnel; rm -f '$in'" 180 -Root) -join ' '
+        if ($out -notmatch 'WG-OK') { throw "the WireGuard tunnel did not come up in ${vm}: $(($out -replace '.*WG-FAILED: ', '').Trim())" }
+        Set-GuestText $vm $doneFile $hash
+    }
+    elseif (-not $linux -and ($done -ne $hash -or -not $st -or -not $st.lock -or $st.state -eq 'Disconnected')) {
         & $Say "putting the WireGuard tunnel + firewall lock in $vm"
         Copy-ToGuest $vm (Join-Path $PSScriptRoot '..\vm\guest-wireguard.ps1') "$GuestDrop\guest-wireguard.ps1"
         # (the config is in the VM's drop folder only until the elevated script moves it)
@@ -640,6 +712,17 @@ function Start-GuestVpn($Farm, $Role, [scriptblock]$Say = { param($t) Write-Host
 function Stop-GuestVpn($Farm, $Role, [scriptblock]$Say = { param($t) Write-Host $t }) {
     $vm = $Role.Vm
     $leaf = if ($Role.Script) { [regex]::Escape((Split-Path $Role.Script -Leaf)) } else { 'a^' }
+    if (Test-LinuxVm $vm) {
+        # (no bot scripts run on Linux yet; RuneLite runs on Java from Bolt's flatpak)
+        & $Say "closing the game client and the Bolt launcher in $vm"
+        $left = (Invoke-Guest $vm ("pkill -f -i 'runelite' ; pkill -f 'com.adamcake.Bolt' ; " +
+            "for i in `$(seq 15); do n=`$(pgrep -f -i -c 'runelite|com.adamcake.Bolt'); [ `"`$n`" = 0 ] && break; sleep 1; done; echo LEFT`$n") 90 -AllowFail) -join ' '
+        if ($left -notmatch 'LEFT0\s*$') { throw "the game client or launcher is still running in $vm ($left): not stopping the VPN" }
+        & $Say "stopping the WireGuard tunnel"
+        $out = (Invoke-Guest $vm "systemctl stop wg-quick@$WgTunnel; echo STATE `$(systemctl is-active wg-quick@$WgTunnel)" 120 -Root -AllowFail) -join ' '
+        if ($out -notmatch 'STATE (inactive|failed)\s*$') { throw "the tunnel in $vm did not stop ($out)" }
+        return
+    }
     & $Say "closing the bot, the game client and the Jagex Launcher in $vm"
     $left = (Invoke-Guest $vm ("Stop-ScheduledTask '$($Role.Task)' -EA 0; " +
         "Get-CimInstance Win32_Process | ? { (`$_.Name -match '^python' -and `$_.CommandLine -match '$leaf') -or `$_.Name -match '^(RuneLite|JagexLauncher|Jagex Launcher)' -or (`$_.Name -match '^javaw?\.exe`$' -and `$_.CommandLine -match 'RuneLite|runelite') } | % { Stop-Process -Id `$_.ProcessId -Force -EA 0 }; " +
@@ -738,7 +821,9 @@ function Get-GuestUser([string]$Vm) {
 }
 
 # The folder holding the repos in the VM (the user's profile)
-function Get-GuestRoot([string]$Vm) { "C:\Users\$(Get-GuestUser $Vm)\wizard-eyes" }
+function Get-GuestRoot([string]$Vm) {
+    if (Test-LinuxVm $Vm) { "/home/$(Get-GuestUser $Vm)/wizard-eyes" } else { "C:\Users\$(Get-GuestUser $Vm)\wizard-eyes" }
+}
 
 # --- naming a VM's Windows computer (needs admin: done once by a SYSTEM task, registered elevated) ---
 # The task (WizardEyesRename, at startup, as SYSTEM) renames the computer from the first line of
@@ -783,6 +868,41 @@ function Test-VmTemplate([string]$Vm) {
 function Set-VmTemplate([string]$Vm) { Invoke-VBox @('setextradata', $Vm, $TemplateKey, 'sysprep') | Out-Null }
 
 function Clear-VmTemplate([string]$Vm) { Invoke-VBox @('setextradata', $Vm, $TemplateKey) | Out-Null }
+
+# The Linux template (vm\new-linux-vm.ps1 -Template): Debian + Xfce, the setup (guest-linux-setup.sh: sudo,
+# auto-login, no updates, Bolt), generalized and powered off; marked wizard-eyes/template = linux. Its name:
+# farm.json "templates": {"linux": NAME}, else wizard-eyes-ltpl1 (the farm's "template" is the Windows one).
+$DefaultLinuxTemplate = 'wizard-eyes-ltpl1'
+function Get-LinuxTemplateName($Farm) {
+    if ($Farm.Def.templates -and $Farm.Def.templates.linux) { [string]$Farm.Def.templates.linux } else { $DefaultLinuxTemplate }
+}
+function Test-LinuxTemplate([string]$Vm) {
+    (Invoke-VBox @('getextradata', $Vm, $TemplateKey) -AllowFail) -match 'Value: linux'
+}
+function Set-LinuxTemplate([string]$Vm) { Invoke-VBox @('setextradata', $Vm, $TemplateKey, 'linux') | Out-Null }
+
+# The Debian netinst ISO for Linux VMs (amd64), kept beside the Windows one: the newest one there, else the
+# current release downloaded from cdimage.debian.org and checked against its SHA256SUMS. Its path.
+$LinuxIsoDir = Join-Path $env:USERPROFILE 'VirtualBox VMs\iso'
+$DebianIsoUrl = 'https://cdimage.debian.org/debian-cd/current/amd64/iso-cd'
+function Get-LinuxIso([scriptblock]$Say = { param($t) Write-Host $t }) {
+    New-Item -ItemType Directory -Force $LinuxIsoDir | Out-Null
+    $have = Get-ChildItem $LinuxIsoDir -Filter 'debian-1*-amd64-netinst.iso' -EA 0 | Sort-Object Name | Select-Object -Last 1
+    if ($have) { return $have.FullName }
+    $old = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+    try {
+        $sums = (Invoke-WebRequest "$DebianIsoUrl/SHA256SUMS" -UseBasicParsing).Content
+        if ($sums -notmatch '(?m)^([0-9a-f]{64})\s+(debian-\d[\d.]*-amd64-netinst\.iso)\s*$') { throw "no netinst ISO listed in $DebianIsoUrl/SHA256SUMS" }
+        $sum = $Matches[1]; $file = $Matches[2]
+        $part = Join-Path $LinuxIsoDir "$file.part"
+        & $Say "downloading $file (about 800 MB)"
+        Invoke-WebRequest "$DebianIsoUrl/$file" -OutFile $part -UseBasicParsing
+    } finally { $ProgressPreference = $old }
+    if ((Get-FileHash $part -Algorithm SHA256).Hash -ne $sum) { Remove-Item $part -Force; throw "$file does not match its SHA256 sum: deleted" }
+    $path = Join-Path $LinuxIsoDir $file
+    Move-Item $part $path -Force
+    $path
+}
 
 # An installer kept on motherbear (%LOCALAPPDATA%\wizard-eyes\installers): the newest file matching
 # $Pattern; downloaded from $Url when there is none and a URL is known. Throws if neither.
@@ -855,7 +975,16 @@ function Get-GuestKeyboardLayout([string]$Vm) {
 # the launcher says "No Name Set"; the window title then shows some other name, vm5 2026-12-02); else the name.
 # Inside Use-VmPassword.
 function Get-GuestRuneLiteCharacter([string]$Vm) {
-    $py = "$(Get-GuestRoot $Vm)\wizard-eyes\venv\Scripts\python.exe"
+    if (Test-LinuxVm $Vm) {
+        # (Bolt hands RuneLite the same JX_* variables; root reads them, the process being in Bolt's sandbox)
+        $code = "for p in `$(pgrep -f -i 'runelite'); do`n" +
+            "  tr '\0' '\n' < /proc/`$p/environ 2>/dev/null | grep -q '^JX_\(SESSION\|CHARACTER\)_ID=' || continue`n" +
+            "  echo `"RLNAME=`$(tr '\0' '\n' < /proc/`$p/environ | sed -n 's/^JX_DISPLAY_NAME=//p' | head -1)|`"; break`n" +
+            "done"
+        $out = (Invoke-Guest $Vm $code 60 -AllowFail -Root) -join "`n"
+        if ($out -match 'RLNAME=([\w -]{0,12})\|') { return $Matches[1].Trim() } else { return $null }
+    }
+    $py ="$(Get-GuestRoot $Vm)\wizard-eyes\venv\Scripts\python.exe"
     $code = "import psutil`n" +
             "for p in psutil.process_iter(['name']):`n" +
             "    if (p.info['name'] or '').lower() == 'runelite.exe':`n" +
@@ -867,7 +996,16 @@ function Get-GuestRuneLiteCharacter([string]$Vm) {
 # (Re)start the Jagex Launcher on the VM's desktop (the signed-in user's session, not guestcontrol's): any
 # running copy is closed first (it may run elevated, e.g. left by its installer). Inside Use-VmPassword.
 function Restart-GuestLauncher([string]$Vm) {
-    $exe = 'C:\Program Files (x86)\Jagex Launcher\JagexLauncher.exe'
+    if (Test-LinuxVm $Vm) {
+        # Linux: the Bolt launcher (flatpak), started in the user's desktop session through its systemd user manager
+        $out = Invoke-Guest $Vm ("pkill -f 'com.adamcake.Bolt'; sleep 2; uid=`$(id -u); export XDG_RUNTIME_DIR=/run/user/`$uid " +
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/`$uid/bus; systemd-run --user --collect --quiet --unit=wizardeyes-bolt-`$(date +%s) " +
+            "--setenv=DISPLAY=:0 --setenv=XAUTHORITY=`$HOME/.Xauthority flatpak run com.adamcake.Bolt; sleep 6; " +
+            "pgrep -f 'com.adamcake.Bolt' >/dev/null && echo RUNNING=True || echo RUNNING=False") 120 -AllowFail
+        if (($out -join ' ') -notmatch 'RUNNING=True') { throw "the Bolt launcher did not start in $Vm ($(($out | Where-Object { $_ }) -join ' '))" }
+        return
+    }
+    $exe ='C:\Program Files (x86)\Jagex Launcher\JagexLauncher.exe'
     Invoke-GuestElevated $Vm -Code "Get-Process JagexLauncher -EA 0 | Stop-Process -Force -EA 0" -TimeoutSec 120 | Out-Null
     Start-Sleep 3
     $out = Invoke-Guest $Vm ("`$a = New-ScheduledTaskAction -Execute '$exe'; " +

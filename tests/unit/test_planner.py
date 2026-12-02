@@ -287,6 +287,16 @@ class TestBots(unittest.TestCase):
         self.assertEqual(self.local()['bots']['vm1'], {'phase': 'bot'})
         self.assertEqual(jobs.bot('cleaner', 'start')['args']['vm'], 'vm1')
 
+    def test_no_scripts_on_linux_vms_yet(self):
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        farms.set_bot(self.store, 'vm1', vm_type='linux')
+        self.store.save_vm('vm1', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        with self.assertRaises(Refused) as e:
+            Jobs(self.store).bot('cleaner', 'start')
+        self.assertIn('Linux VM', str(e.exception))
+        self.assertEqual(self.store.locks(), [])
+
     def test_set_and_remove(self):
         farms.set_bot(self.store, 'vm1', account='Newname', group='')
         self.assertEqual(self.local()['accounts']['cleaner'], 'Newname')
@@ -607,7 +617,7 @@ class TestApi(unittest.TestCase):
             self.send('DELETE', '/api/bots/vm1')
         self.assertEqual(e.exception.code, 409)
         e.exception.close()
-        # building: only Windows VMs on this PC, through the setup page
+        # building: Windows or Linux VMs on this PC, through the setup page
         # (off in this planner)
         for vm, fields in (('vm7', {'vm_type': 'linux'}),
                            ('vm6', {'host': 'faraway'}), ('vm9', {})):
@@ -618,7 +628,7 @@ class TestApi(unittest.TestCase):
             self.assertEqual(e.exception.code, 409)
             why = json.loads(e.exception.read())['error']
             e.exception.close()
-            self.assertIn({'vm7': "can't be built yet",
+            self.assertIn({'vm7': 'setup page is off',
                            'vm6': 'other machines',
                            'vm9': 'setup page is off'}[vm], why)
         self.send('DELETE', '/api/bots/vm7')

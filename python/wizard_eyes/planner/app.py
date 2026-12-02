@@ -113,6 +113,7 @@ def overview(store: PlannerStore) -> dict:
             'phases': list(farms_mod.PHASES),
             'vm_types': list(farms_mod.VM_TYPES),
             'built_vm_types': list(farms_mod.BUILT_VM_TYPES),
+            'script_vm_types': list(farms_mod.SCRIPT_VM_TYPES),
             'this_host': socket.gethostname().lower(),
             'rules': {k: list(v) for k, v in farms_mod.RULES.items()},
             'vms': list(vms.values()), 'hosts': store.hosts(),
@@ -284,7 +285,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     def build_bot(vm: str) -> dict:
         """Set its VM up: the setup page (this PC's setup.ps1 steps: the
         VM, its VPN, the email + Jagex account made by hand, the character
-        name), focused on this bot. Remote hosts and Linux VMs: not yet."""
+        name), focused on this bot. Windows or Linux VMs; remote hosts: not
+        yet."""
         h = store.home(vm)
         if not h:
             raise farms_mod.FarmEditRefused(f'no bot lives in {vm}')
