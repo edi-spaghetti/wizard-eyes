@@ -420,9 +420,10 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
             Show-VmWindow $role.Vm
             $addr = Get-RoleEmail $fm $role.Name
             return Waiting ("Make the $($role.Name)'s Jagex account by hand in the $($role.Vm) window (the Jagex Launcher is open " +
-                "there, behind the VM's VPN): Create account with $addr (Jagex emails a code there), then sign in to the " +
-                "launcher with it. Leave the launcher open, signed in, and Run again: this step then sees it's signed in and " +
-                "reads the account's display name. (Mouse: click into the VM window; Right Ctrl gives it back.)")
+                "there, behind the VM's VPN): Create account with $addr (Jagex emails a code there). Once it's made, the " +
+                "launcher opens RuneLite on its Play Now screen: leave it there and Run again (this step then takes the " +
+                "character's name from RuneLite; the bot presses Play Now itself). (Mouse: click into the VM window; Right " +
+                "Ctrl gives it back.)")
         }
         $jagex = $null
         $layout = Use-VmPassword { Get-GuestKeyboardLayout $role.Vm }
@@ -440,21 +441,24 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
     } $role
 }
 
-# each account role's game character: a brand-new Jagex account has none until it first plays Old School (name +
-# look, then Tutorial Island), so that's done by hand once; the bots log in with its name (farm.local.json accounts)
+# each account role's game character name (what the bots log in as, farm.local.json accounts). A brand-new account is
+# ready once it's made (user, 2026-12-02): the launcher then opens RuneLite on its "Play Now" screen, titled
+# "RuneLite - <name>", and the name is taken from there (the launcher step does that already); the bot's own login
+# presses Play Now. Only when no such window is there does this step ask.
 foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
-    Add-Step "character:$($role.Name)" "Old School character of the $($role.Name)'s account (made by you, first time only)" {
+    Add-Step "character:$($role.Name)" "Character name of the $($role.Name)'s account (from RuneLite)" {
         param($role)
         $acct = Get-Account $fm $role.Name -Quiet
         if ($acct) { return Done $acct }
-        NotDone 'no character name yet'
+        NotDone 'not known yet'
     } {
         param($role)
+        $rl = if (Test-VmRunning $role.Vm) { Use-VmPassword { Get-GuestRuneLiteCharacter $role.Vm } } else { $null }
+        if ($rl) { Set-RoleAccount $role.Name $rl; Write-Ok "character name from RuneLite: $rl"; return }
         if (Test-VmRunning $role.Vm) { Show-VmWindow $role.Vm }
-        Waiting ("A new Jagex account has no Old School character yet. In the $($role.Vm) window: in the Jagex Launcher pick " +
-            "Old School, choose RuneLite as the client, Play, and make the character (its name and look; accept the game's " +
-            "terms). Then enter the character's name on the setup page (`"game account of the $($role.Name)`") and Run again. " +
-            "(Mouse: click into the VM window; Right Ctrl gives it back.)")
+        Waiting ("No RuneLite window with the character's name in $($role.Vm). In the Jagex Launcher there: Old School, " +
+            "RuneLite as the client, Play; leave RuneLite on its Play Now screen and Run again (or enter the character's " +
+            "name on the setup page, `"game account of the $($role.Name)`").")
     } $role
 }
 
