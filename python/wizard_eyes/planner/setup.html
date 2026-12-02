@@ -199,11 +199,32 @@ function secretForm(s) {
   return s.howto ? `<div class="detail">${esc(s.howto)}</div>` : '';
 }
 
+// what's typed into the credential forms, by field: kept across the page's refreshes (every few seconds) until Save
+// is pressed; nothing is checked or cleared before that
+function fieldKey(i) {
+  const d = i.dataset;
+  for (const a of ['user', 'secret', 'part', 'email', 'account']) if (d[a] !== undefined) {
+    const same = [...document.querySelectorAll(`#secrets input[data-${a}="${CSS.escape(d[a])}"]`)];
+    return `${a}:${d[a]}:${same.indexOf(i)}`;
+  }
+  return null;
+}
+function typedValues() {
+  const out = {};
+  for (const i of $('secrets').querySelectorAll('input')) {
+    const k = fieldKey(i);
+    if (k && i.type !== 'file' && i.value !== i.defaultValue) out[k] = i.value;
+  }
+  return out;
+}
+
 function renderSecrets() {
   const box = $('secrets');
-  // keep what's being typed
+  // never redraw under the cursor
   const typing = box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
   if (typing) return;
+  const typed = typedValues();
+  const msgs = [...box.querySelectorAll('.msg')].filter(m => m.textContent).map(m => [m.dataset.msg, m.className, m.textContent]);
   box.innerHTML = state.secrets.map(s => `<div class="item">
       <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}${s.stage ? ' &middot; asked for at the ' + esc(s.stage) + ' step (you can fill it in now)' : ''}</div>
@@ -211,6 +232,14 @@ function renderSecrets() {
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
     || '<div class="detail">Checking&hellip;</div>';
+  for (const i of box.querySelectorAll('input')) {
+    const k = fieldKey(i);
+    if (k && k in typed) i.value = typed[k];
+  }
+  for (const [t, cls, text] of msgs) {
+    const m = box.querySelector(`.msg[data-msg="${CSS.escape(t)}"]`);
+    if (m) { m.className = cls; m.textContent = text; }
+  }
 }
 
 function renderSteps() {
