@@ -146,23 +146,47 @@ def classify(img: numpy.ndarray, screen: Screen) -> str:
     return 'unknown'
 
 
-def character(img: numpy.ndarray) -> Optional[str]:
-    """The character name the launcher's Old School page shows, if it can be read."""
+NO_NAME = 'No Name Set'
+"""What the launcher's Character box shows for an account whose character has no name yet."""
+
+
+def character(img: numpy.ndarray, screen: Optional[Screen] = None) -> Optional[str]:
+    """The character name the launcher's Old School page shows, if it can be
+    read: its Character box, by the engine's template + OCR, else the words
+    under the "Character" label. :data:`NO_NAME` when it says so."""
+    if screen is not None and screen.has('no name set'):
+        return NO_NAME
     try:
         from .. import login
-        name = login.read_launcher_character(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        name = (login.read_launcher_character(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)) or '').strip()
     except Exception:
-        return None
-    name = (name or '').strip()
-    return name if re.fullmatch(r'[\w -]{1,12}', name) else None
+        name = ''
+    if name.lower() == NO_NAME.lower():
+        return NO_NAME
+    if re.fullmatch(r'[\w -]{1,12}', name):
+        return name
+    if screen is not None:
+        label = screen.find('Character')
+        if label is not None:
+            x1, y1, x2, y2 = label.box
+            below = [w for w in screen.words
+                     if y2 < w.box[1] < y2 + 70 and x1 - 20 <= w.box[0] < x1 + 300]
+            text = ' '.join(w.text for w in sorted(below, key=lambda w: w.box[0])).strip()
+            text = re.sub(r'[^\w -]', '', text).strip()
+            if text.lower() == NO_NAME.lower():
+                return NO_NAME
+            if re.fullmatch(r'[\w -]{1,12}', text):
+                return text
+    return None
 
 
 def check(vm: VmInput, tessdata: str) -> Dict:
     """Look only: signed in or not (and the character), no input."""
     img = vm.screen()
-    state = classify(img, read_screen(img, tessdata))
+    screen = read_screen(img, tessdata)
+    state = classify(img, screen)
     return {'ok': state == 'signed-in', 'state': state,
-            'character': character(img) if state == 'signed-in' else None}
+            'character': character(img, screen) if state == 'signed-in' else None}
 
 
 @dataclass
@@ -234,7 +258,7 @@ class SignIn:
                 self.shot(img, state)
                 last_state, since = state, time.time()
             if state == 'signed-in':
-                return {'ok': True, 'state': state, 'character': character(img)}
+                return {'ok': True, 'state': state, 'character': character(img, screen)}
             if state in STOP_PHRASES:
                 return {'ok': False, 'state': state, 'reason': self.reason(state, screen),
                         'screenshot': self.shot(img, 'stop-' + state)}

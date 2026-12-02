@@ -442,9 +442,10 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
 }
 
 # each account role's game character name (what the bots log in as, farm.local.json accounts). Once a new account is
-# made the launcher opens RuneLite on its Play Now screen (user, 2026-12-02); the name comes from what the launcher gave
-# that RuneLite. A brand-new account has NO name until its first login (the launcher shows "No Name Set"): that first
-# login is by hand (Play Now, pick the name, make the character), then the name is entered here.
+# made the launcher opens RuneLite on its Play Now screen (user, 2026-12-02). A brand-new account has NO name until its
+# first login (the launcher says "No Name Set" and gives RuneLite an empty name), so that first login is by hand: Play
+# Now, choose the name. When the person says it's done (runs setup again), RuneLite and the launcher are closed and
+# the launcher reopened: it then shows the new name (user, 2026-12-02), read off its Old School page.
 foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
     Add-Step "character:$($role.Name)" "Character name of the $($role.Name)'s account" {
         param($role)
@@ -453,17 +454,37 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         NotDone 'not known yet'
     } {
         param($role)
-        $rl = if (Test-VmRunning $role.Vm) { Use-VmPassword { Get-GuestRuneLiteCharacter $role.Vm } } else { $null }
-        if ($rl) { Set-RoleAccount $role.Name $rl; Write-Ok "character name from the launcher: $rl"; return }
-        if (Test-VmRunning $role.Vm) { Show-VmWindow $role.Vm }
-        if ($rl -eq '') {
-            return Waiting ("The character has no name yet (the launcher shows `"No Name Set`": a brand-new account). In the " +
-                "$($role.Vm) window, in RuneLite: Play Now, choose the character's name, make the character (accept the " +
-                "game's terms), until you stand in the game. Then enter that name on the setup page (`"game account of the " +
-                "$($role.Name)`") and Run again.")
+        if (-not (Test-VmRunning $role.Vm)) { throw "$($role.Vm) is not running" }
+        $asked = "character-asked:$($role.Vm):$($role.Name)"
+        $take = { param($n) Set-RoleAccount $role.Name $n; Write-Ok "character name: $n" }
+        $rl = Use-VmPassword { Get-GuestRuneLiteCharacter $role.Vm }
+        if ($rl) { & $take $rl; return }
+        $ask = {
+            Show-VmWindow $role.Vm
+            Set-Ticked $asked
+            Waiting ("The character has no name yet (a brand-new account). In the $($role.Vm) window, in RuneLite: Play Now, " +
+                "choose the character's name (and accept the game's terms). Then Run again: setup closes RuneLite and the " +
+                "launcher, reopens the launcher and reads the new name from it. (Mouse: click into the VM window; Right Ctrl " +
+                "gives it back.)")
         }
-        Waiting ("No RuneLite from the launcher in $($role.Vm). There: Jagex Launcher, Old School, RuneLite as the client, " +
-            "Play; then Run again (or enter the character's name on the setup page, `"game account of the $($role.Name)`").")
+        # the first time here with a nameless RuneLite open: the person names the character first
+        if ($rl -eq '' -and -not (Get-SetupState).ticked.PSObject.Properties[$asked]) { return & $ask }
+        # (named since, or no RuneLite): a fresh launcher shows the name
+        Write-Info "closing RuneLite and the launcher in $($role.Vm), then reopening the launcher for the character's name"
+        Use-VmPassword {
+            Invoke-Guest $role.Vm "Get-Process RuneLite -EA 0 | Stop-Process -Force -EA 0; 'closed'" 60 -AllowFail | Out-Null
+            Restart-GuestLauncher $role.Vm
+        }
+        Start-Sleep 25      # (it loads its Old School page)
+        $r = Invoke-LauncherSignin $role.Vm @('--check')
+        if ($r.ok -and $r.character -and $r.character -ne 'No Name Set') { & $take $r.character; return }
+        if ($r.ok -and $r.character -eq 'No Name Set') {
+            Write-Info 'the launcher still says No Name Set'
+            return & $ask
+        }
+        Show-VmWindow $role.Vm
+        Waiting ("Could not read the character's name from the launcher in $($role.Vm) (screen: $($r.state)). Pick Old School " +
+            "in the launcher, or enter the character's name on the setup page (`"game account of the $($role.Name)`"), then Run again.")
     } $role
 }
 
