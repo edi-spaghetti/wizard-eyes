@@ -1028,11 +1028,36 @@ function Get-GuestRuneLiteCharacter([string]$Vm) {
     if ($out -match 'RLNAME=([\w -]{0,12})\|') { $Matches[1].Trim() } else { $null }
 }
 
+# Linux: RuneLite's GPU plugin off in Bolt's RuneLite (every profile; with none yet, the legacy settings.properties a
+# first start takes its settings from). The VMs have no 3D: the plugin draws with Mesa's llvmpipe on the CPU and the
+# game crawls (vm9, 2026-12-02: 4 vCPUs busy, MSAA, unlocked fps); the engine also needs it off
+# (config\runelite_required.json). Only while RuneLite is closed (it writes its settings when it closes): returns
+# 'running', 'off:N' (profiles set) or 'seeded'. On Windows the engine does it at the bot's start. Inside Use-VmPassword.
+function Set-GuestRuneLiteNoGpu([string]$Vm) {
+    if (-not (Test-LinuxVm $Vm)) { return 'windows' }
+    $code = @'
+rl="$HOME/.var/app/com.adamcake.Bolt/data/bolt-launcher/.runelite"
+if pgrep -f -i runelite >/dev/null; then echo GPU=running; exit 0; fi
+set_off() { if grep -q '^runelite\.gpuplugin=' "$1"; then sed -i 's/^runelite\.gpuplugin=.*/runelite.gpuplugin=false/' "$1"; else echo 'runelite.gpuplugin=false' >> "$1"; fi; }
+n=0
+for f in "$rl"/profiles2/*.properties; do
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in '$rsprofile'*) continue;; esac
+  set_off "$f"; n=$((n+1))
+done
+if [ "$n" -gt 0 ]; then echo "GPU=off:$n"; else mkdir -p "$rl"; touch "$rl/settings.properties"; set_off "$rl/settings.properties"; echo GPU=seeded; fi
+'@
+    $out = (Invoke-Guest $Vm $code 60 -AllowFail) -join ' '
+    if ($out -match 'GPU=(\S+)') { $Matches[1] } else { "failed: $out" }
+}
+
 # (Re)start the Jagex Launcher on the VM's desktop (the signed-in user's session, not guestcontrol's): any
 # running copy is closed first (it may run elevated, e.g. left by its installer). Inside Use-VmPassword.
 function Restart-GuestLauncher([string]$Vm) {
     if (Test-LinuxVm $Vm) {
-        # Linux: the Bolt launcher (flatpak), started in the user's desktop session through its systemd user manager
+        # Linux: the Bolt launcher (flatpak), started in the user's desktop session through its systemd user manager;
+        # RuneLite's GPU plugin off first (no 3D in the VMs: Set-GuestRuneLiteNoGpu)
+        [void](Set-GuestRuneLiteNoGpu $Vm)
         $out = Invoke-Guest $Vm ("pkill -f 'com.adamcake.Bolt'; sleep 2; uid=`$(id -u); export XDG_RUNTIME_DIR=/run/user/`$uid " +
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/`$uid/bus; systemd-run --user --collect --quiet --unit=wizardeyes-bolt-`$(date +%s) " +
             "--setenv=DISPLAY=:0 --setenv=XAUTHORITY=`$HOME/.Xauthority flatpak run com.adamcake.Bolt; sleep 6; " +
