@@ -454,6 +454,13 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         return await call(jobs.power, vm, action, bool(b.get('force')),
                           by(request, b))
 
+    @app.post('/api/bots/{vm}/hand/{action}')
+    async def api_hand(vm: str, action: str, request: Request):
+        """Play by hand in a bot's VM: start (VM, VPN, window, launcher;
+        no input lock) / stop ("Done": window away, account lock let go)"""
+        b = await _body(request) or {}
+        return await call(jobs.hand, vm, action, by(request, b))
+
     @app.post('/api/roles/{role}/vpn/{action}')
     async def api_vpn(role: str, action: str, request: Request):
         b = await _body(request) or {}

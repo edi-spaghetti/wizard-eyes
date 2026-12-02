@@ -90,6 +90,8 @@ function drawBots(o) {
     const ctl = (field, html) => `<span data-vm="${esc(b.vm)}" data-farm="${esc(b.farm)}" data-field="${field}">${html}</span>`;
     const where = `${esc(b.vm_type || 'windows')}${b.host && b.host !== o.this_host ? ' on ' + esc(b.host) : ''}`;
     const built = b.vm_state && b.vm_state !== 'missing';
+    const hand = o.locks.find(l => l.vm === b.vm && l.role === 'by hand');
+    const handJob = o.jobs.find(j => (j.kind === 'hand_start' || j.kind === 'hand_stop') && j.vm === b.vm && ['queued', 'running'].includes(j.state));
     return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
       ctl('account', `<input value="${esc(b.account || '')}" size="12" maxlength="12" placeholder="not made yet">`),
       ctl('phase', `<select class="ph-${esc(b.phase)}">${opts(o.phases, b.phase)}</select>`),
@@ -97,6 +99,9 @@ function drawBots(o) {
       ctl('group', `<select>${opts(groupsOf(b.farm), b.grp, 'none')}</select>`),
       runs || '<span class="muted">no roles yet</span>',
       ctl('notes', `<input class="notes" value="${esc(b.notes || '')}">`),
+      (built ? (handJob ? `<span class="warn">${handJob.kind === 'hand_start' ? 'getting it ready' : 'putting it away'}...</span> `
+        : hand ? `<span class="warn">playing by hand</span> <button data-hand="${esc(b.vm)}" data-action="stop" title="put its window away (the VM runs on) and let the account go">Done</button> `
+        : `<button data-hand="${esc(b.vm)}" data-action="start" title="VM on, VPN up, its window here with no input lock, the launcher open; no script runs meanwhile">Play by hand</button> `) : '') +
       `<button data-build-bot="${esc(b.vm)}" title="the setup page, for this bot: its VM, VPN, account">${built ? 'Setup' : 'Build VM'}</button>` +
       (b.source === 'local' ? ` <button data-remove-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}">Remove</button>` : '')];
   });
@@ -140,6 +145,10 @@ document.addEventListener('change', async e => {
 document.addEventListener('click', async e => {
   const t = e.target;
   try {
+    if (t.dataset.hand) {
+      await api('POST', `/api/bots/${encodeURIComponent(t.dataset.hand)}/hand/${t.dataset.action}`, {}).catch(() => {});
+      load(); return;
+    }
     if (t.dataset.buildBot) {
       await api('POST', `/api/bots/${encodeURIComponent(t.dataset.buildBot)}/build`, {});
       location.href = '/setup'; return;

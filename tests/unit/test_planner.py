@@ -298,6 +298,39 @@ class TestBots(unittest.TestCase):
         except Refused as e:
             self.assertNotIn('Linux', str(e))
 
+    def test_play_by_hand(self):
+        """Play by hand: the account locked to its VM for the person, no
+        script there meanwhile; Done lets it go."""
+        from wizard_eyes.planner.jobs import HAND, Jobs, Refused
+        jobs = Jobs(self.store)
+        self.store.save_vm('vm1', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        j = jobs.hand('vm1', 'start')
+        self.assertEqual((j['kind'], j['args']['vm']), ('hand_start', 'vm1'))
+        lock = self.store.locks()[0]
+        self.assertEqual((lock['account'], lock['vm'], lock['role']),
+                         ('Afantii', 'vm1', HAND))
+        with self.assertRaises(Refused) as e:
+            jobs.bot('cleaner', 'start')
+        self.assertIn('by hand', str(e.exception))
+        done = jobs.hand('vm1', 'stop')
+        jobs.finished({**done, 'state': 'done', 'result': {}})
+        self.assertEqual(self.store.locks(), [])
+        with self.assertRaises(Refused):
+            jobs.hand('nowhere', 'start')
+
+    def test_no_hand_play_under_a_running_bot(self):
+        from unittest import mock
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        jobs = Jobs(self.store)
+        self.store.save_vm('vm1', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        with mock.patch.object(Jobs, 'heard_on', return_value=['cleaner']):
+            with self.assertRaises(Refused) as e:
+                jobs.hand('vm1', 'start')
+        self.assertIn('stop the bot first', str(e.exception))
+        self.assertEqual(self.store.locks(), [])
+
     def test_set_and_remove(self):
         farms.set_bot(self.store, 'vm1', account='Newname', group='')
         self.assertEqual(self.local()['accounts']['cleaner'], 'Newname')

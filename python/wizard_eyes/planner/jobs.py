@@ -20,6 +20,8 @@ vpn_down        role, vm, farm           vpn.ps1 -Action down
 bot_start       role, vm, farm           bot-control.ps1 -Action start -Vm
 bot_restart     role, vm, farm           bot-control.ps1 -Action restart -Vm
 bot_stop        role, vm, farm           bot-control.ps1 -Action stop -Vm
+hand_start      vm, farm                 hand-play.ps1 -Action start
+hand_stop       vm, farm                 hand-play.ps1 -Action stop
 ==============  =======================  =====================================
 
 ``farm`` is the farm's folder (the agent runs on the same PC as the planner
@@ -39,6 +41,9 @@ start waits for it: ``after``). Rules kept here, not left to care:
   another, or the VM holds another account), a bot stop releases it
 * a VM isn't shut down under a bot that is still heard from
 * one job at a time per VM (the store hands them out in order)
+* playing by hand (:meth:`Jobs.hand`): the bot's account is locked to its VM
+  for the person (lock role ``HAND``) until "Done": no script starts there
+  meanwhile, and the hand play doesn't start while a script runs
 """
 import re
 from typing import Optional
@@ -60,7 +65,11 @@ KINDS = {
     'bot_start': ('role', 'vm', 'farm'),
     'bot_restart': ('role', 'vm', 'farm'),
     'bot_stop': ('role', 'vm', 'farm'),
+    'hand_start': ('vm', 'farm'),
+    'hand_stop': ('vm', 'farm'),
 }
+HAND = 'by hand'
+"""The account lock's role while a person plays in the bot's VM."""
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 AGENT_SEEN = 60.0
 """An agent not heard from for this long isn't offered new work."""
@@ -288,6 +297,10 @@ class Jobs:
         if v['template']:
             raise Refused(f'{vm} is a template')
         if action != 'stop':
+            held = self.hand_lock(vm)
+            if held:
+                raise Refused(f"{vm} is being played by hand ({held['account']}"
+                              "): press Done on the planner page first")
             if place and place['vm'] != vm and role in self.heard_on(
                     place['vm']):
                 raise Refused(f"{role} is running on {place['vm']}: stop it "
@@ -314,6 +327,53 @@ class Jobs:
                     self.pick_host(vm=vm), by)
                 args['after'] = d['id']
         return self._queue(f'bot_{action}', args, self.pick_host(vm=vm), by)
+
+    # ------------------------------------------------------ by hand
+    def hand_lock(self, vm: str) -> Optional[dict]:
+        """The account lock a person's hand play holds on ``vm``, if any."""
+        return next((lk for lk in self.store.locks()
+                     if lk['vm'] == vm and lk['role'] == HAND), None)
+
+    def hand(self, vm: str, action: str, by: str = '') -> dict:
+        """Play by hand in a bot's VM (``start``): the VM started, its VPN
+        up, its window shown on the PC with no input lock, the launcher
+        open; the account locked to the VM for the person. ``stop`` ("Done"):
+        the window put away (the VM runs on) and the lock let go; the game is
+        left as the person left it."""
+        if action not in ('start', 'stop'):
+            raise Refused(f'no hand-play action {action}')
+        v = self._vm(vm)
+        if v['template']:
+            raise Refused(f'{vm} is a template')
+        h = self.store.home(vm)
+        if not h:
+            raise Refused(f"{vm} is no bot's home")
+        f = next((f for f in self.store.farms() if f['name'] == h['farm']),
+                 None)
+        if not f:
+            raise Refused(f"no farm {h['farm']}")
+        if action == 'start':
+            if (h.get('phase') or 'bot') in ('retired', 'banned'):
+                raise Refused(f"{vm}'s bot is {h['phase']}")
+            heard = self.heard_on(vm)
+            if heard:
+                raise Refused(f"{', '.join(heard)} running on {vm}: stop the "
+                              'bot first')
+            self._busy(vm)
+            if h.get('account'):
+                lock = next((lk for lk in self.store.locks()
+                             if lk['account'] == h['account']), None)
+                if lock and lock['role'] != HAND and lock['vm'] == vm:
+                    # (a stopped bot's lock, kept: the person takes it over)
+                    self.store.release_account(h['account'],
+                                               'taken for hand play')
+                try:
+                    self.store.lock_account(h['account'], vm, HAND)
+                except LockConflict as e:
+                    raise Refused(str(e))
+            self.store.event('hand', vm, f'hand play asked ({by or "?"})')
+        return self._queue(f'hand_{action}', {'vm': vm, 'farm': f['folder']},
+                           self.pick_host(vm=vm), by)
 
     def vpn(self, role: str, action: str, by: str = '') -> dict:
         if action not in ('up', 'down'):
@@ -363,6 +423,17 @@ class Jobs:
                                             'reason': 'stopped by the planner'})
             if account:
                 self.store.release_account(account, f'{role} stopped on {vm}')
+        elif kind == 'hand_stop' and ok:
+            held = self.hand_lock(vm)
+            if held:
+                self.store.release_account(held['account'],
+                                           f'done playing by hand on {vm}')
+        elif kind == 'hand_start' and not ok:
+            held = self.hand_lock(vm)
+            if held:
+                self.store.release_account(
+                    held['account'], f"hand play on {vm} didn't start "
+                    f"({job['state']})")
         elif kind in ('bot_start', 'bot_restart') and not ok and account:
             # the lock was taken for this start; keep it only if the bot
             # is heard from there anyway

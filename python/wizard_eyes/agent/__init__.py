@@ -97,6 +97,10 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
     'bot_stop': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'stop',
         '-Farm', a['farm']],
+    'hand_start': lambda a: _ps('hand-play.ps1') + [
+        '-Vm', a['vm'], '-Action', 'start', '-Farm', a['farm']],
+    'hand_stop': lambda a: _ps('hand-play.ps1') + [
+        '-Vm', a['vm'], '-Action', 'stop', '-Farm', a['farm']],
 }
 
 
