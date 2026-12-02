@@ -88,8 +88,11 @@ def main(argv=None):
     from .store import PlannerStore
     from .watch import VirtualBox, Watcher
 
+    from .claims import ClaimRefused, Claims, planner_id
     store = PlannerStore(args.db)
     folders = [farm_folder(f) for f in (args.farm or [None])]
+    claims = Claims(planner_id(args.db), args.port)
+    acts = []
     if args.import_coordination:
         if store.import_coordination(args.import_coordination):
             logger.info(f'Imported {args.import_coordination}')
@@ -100,6 +103,20 @@ def main(argv=None):
         farm = import_farm(store, f)
         logger.info(f"Farm {farm['name']}: roles "
                     f"{', '.join(farm['roles']) or '-'}")
+        claims.register(farm['name'], farm['definition'], list(farm['bots']))
+        if farm['loop']['act']:
+            acts.append(farm['name'])
+    # one planner acts on a farm (see .claims); this one only watches a farm
+    # another acts on
+    claims.save()
+    import atexit
+    atexit.register(claims.release)
+    for name in acts:
+        try:
+            claims.act(name)
+            logger.info(f'Acting on {name}')
+        except ClaimRefused as e:
+            logger.error(f'Only watching {name}: {e}')
     watcher = None
     if not args.no_watch:
         watcher = Watcher(store, VirtualBox(), fetch_status=None
@@ -112,8 +129,8 @@ def main(argv=None):
     loop = None
     if not args.no_loop:
         from .loop import GroupLoop
-        loop = GroupLoop(store).start()
-    app = create_app(store, args.token, watcher, loop)
+        loop = GroupLoop(store, claims=claims).start()
+    app = create_app(store, args.token, watcher, loop, claims)
     if not args.no_setup:
         from . import setup
         wizard = setup.Wizard(folders[0], [r for r in args.setup_roles.split(',') if r],
@@ -183,9 +200,12 @@ def agent_token(args):
         if args.store:
             from .. import wincred
             from ..agent import token_target
-            wincred.write(token_target(args.host), token, user=args.host)
-            print(f'Token for {args.host} stored as '
-                  f'{token_target(args.host)} (not shown)')
+            from .claims import planner_id
+            # (one per planner: a test planner's agent and the live one's
+            # on the same PC don't overwrite each other's)
+            target = token_target(args.host, planner_id(args.db))
+            wincred.write(target, token, user=args.host)
+            print(f'Token for {args.host} stored as {target} (not shown)')
         else:
             print(f'Agent token for {args.host} (shown once; give it to the '
                   f'agent as WIZARD_EYES_AGENT_TOKEN or store it):')

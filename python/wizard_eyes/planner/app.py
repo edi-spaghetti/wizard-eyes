@@ -142,7 +142,7 @@ def overview(store: PlannerStore) -> dict:
 
 
 def create_app(store: PlannerStore, token: Optional[str] = None,
-               watcher=None, loop=None) -> FastAPI:
+               watcher=None, loop=None, claims=None) -> FastAPI:
     app = FastAPI(title='wizard-eyes planner', version=str(VERSION),
                   docs_url='/api/docs', openapi_url='/api/openapi.json',
                   redoc_url=None)
@@ -150,6 +150,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     app.state.store = store
     app.state.watcher = watcher
     app.state.loop = loop
+    app.state.claims = claims
     jobs = Jobs(store)
     app.state.jobs = jobs
 
@@ -280,6 +281,9 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         o['setup'] = getattr(app.state, 'wizard', None) is not None
         lp = app.state.loop
         o['loop'] = None if not lp else {'running': True, 'farms': lp.last}
+        o['planner'] = None if not claims else {
+            'id': claims.me, 'agent': claims.agent,
+            'acting': {n: claims.acting(n) for n in claims.farms}}
         return o
 
     @app.get('/api/farms')
@@ -511,8 +515,11 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_loop(request: Request):
         """{farm?, act: bool}: the group loop only watches, or acts"""
         b = await _body(request) or {}
-        out = await call(farms_mod.set_loop, store, bool(b.get('act')),
-                         b.get('farm'))
+        act = bool(b.get('act'))
+        if claims:
+            name = farms_mod._farm_row(store, b.get('farm'))['name']
+            await call(claims.act, name, act)      # (409: another acts)
+        out = await call(farms_mod.set_loop, store, act, b.get('farm'))
         if app.state.loop:
             await call(app.state.loop.tick)
         return out
@@ -550,11 +557,22 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 'jobs': [{'id': j['id'], 'kind': j['kind'],
                           'args': j['args']} for j in given]}
 
+    @app.get('/api/agent/hello')
+    async def agent_hello():
+        """Which planner this is (an agent picks its token by it; other
+        planners check a claim is still alive with it)."""
+        return {'planner': claims.me if claims else None,
+                'version': str(VERSION)}
+
     @app.post('/api/agent/poll')
     async def agent_poll(request: Request):
         """The agent's heartbeat: {info, running: [job ids], slots, vms,
         version} -> {jobs: [new ones to run], cancel: [ids to stop]}"""
         host = agent_host(request)
+        if claims and not claims.agent:
+            # an agent = this planner acts on its farms: only if no other
+            # planner does (409 to the agent otherwise; it asks again)
+            await call(claims.hands)
         return await call(_poll, host, await _body(request) or {})
 
     def _own(host: str, job_id: str) -> dict:

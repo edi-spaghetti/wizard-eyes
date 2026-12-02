@@ -216,8 +216,9 @@ function drawLoop(o) {
   if (!farms.length) { el.innerHTML = '<span class="muted">first look in a moment...</span>'; return; }
   el.innerHTML = farms.map(([f, r]) => {
     if (r.error) return `<div class="banner">${esc(f)}: the loop failed: ${esc(r.error)}</div>`;
-    const mode = r.act ? '<b class="ok">acting</b>' : '<b class="warn">only watching</b>';
-    const sw = `<button data-loop-farm="${esc(f)}" data-act="${r.act ? '' : '1'}">${r.act ? 'Only watch' : 'Let it act'}</button>`;
+    const mode = r.act ? '<b class="ok">acting</b>' : r.blocked ? '<b class="bad">only watching: another acts</b>' : '<b class="warn">only watching</b>';
+    const sw = `<button data-loop-farm="${esc(f)}" data-act="${r.act || r.blocked ? '' : '1'}">${r.act || r.blocked ? 'Only watch' : 'Let it act'}</button>`;
+    const blocked = r.blocked ? `<div class="banner">Set to act, but ${esc(r.blocked)}. It acts once that's gone.</div>` : '';
     const halted = Object.entries(r.halted || {}).map(([g, why]) =>
       `<div class="banner">Group ${esc(g)} stopped: ${esc(why)} <button data-resume="${esc(g)}">Resume</button></div>`).join('');
     const stag = (r.staggered || []).length ? `<div class="muted">Staggered rests (${esc(r.staggered.join(', '))}): not enforced yet, each bot keeps its own hours.</div>` : '';
@@ -227,7 +228,7 @@ function drawLoop(o) {
       const act = p.action ? (r.act ? `<b>${esc(p.action)}</b>` : `<span class="warn">would ${esc(p.action)}</span>`) : '';
       return `<tr><td><b>${esc(p.vm)}</b>${p.group ? `<br><span class="muted">${esc(p.group)}</span>` : ''}</td><td>${esc(p.role || '')}</td><td>${is}</td><td>${want}</td><td>${esc(p.why)}${p.cause ? ` <span class="${p.cause === 'network' ? 'warn' : 'bad'}">(${p.cause === 'network' ? 'network trouble' : 'down'}${p.tries ? ', ' + p.tries + ' tries' : ''})</span>` : ''}</td><td>${act}</td></tr>`;
     }).join('');
-    return `<div style="margin:.4rem 0">${esc(f)}: ${mode} ${sw} <span class="muted">checked ${new Date(r.at * 1000).toLocaleTimeString()}</span></div>${halted}${stag}
+    return `<div style="margin:.4rem 0">${esc(f)}: ${mode} ${sw} <span class="muted">checked ${new Date(r.at * 1000).toLocaleTimeString()}</span></div>${blocked}${halted}${stag}
       <table><thead><tr><th>Bot</th><th>Role</th><th>Now</th><th>Should</th><th>Why</th><th>Doing</th></tr></thead><tbody>${now || '<tr><td colspan="6" class="muted">no bots</td></tr>'}</tbody></table>`;
   }).join('');
 }

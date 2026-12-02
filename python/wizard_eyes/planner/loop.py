@@ -92,8 +92,10 @@ def cause(p: dict, entry: dict, failed_job: Optional[dict]) -> str:
 class GroupLoop:
     def __init__(self, store: PlannerStore, interval: float = INTERVAL,
                  jobs: Optional[Jobs] = None,
-                 alert: Optional[Callable[[dict, str], None]] = None):
+                 alert: Optional[Callable[[dict, str], None]] = None,
+                 claims=None):
         self.store = store
+        self.claims = claims        # (.claims: one planner acts on a farm)
         self.interval = interval
         self.jobs = jobs or Jobs(store)
         self.alert = alert or self._telegram
@@ -153,11 +155,24 @@ class GroupLoop:
                 out[f['name']] = {'error': str(e), 'at': now, 'bots': []}
         with self.lock:
             self.last = out
+        if self.claims is not None:
+            try:
+                self.claims.save()      # (keeps its claim in the file)
+            except OSError as e:
+                logger.warning(f'planner claims: {e}')
         return out
 
     def tick_farm(self, f: dict, now: float) -> dict:
         farm = farms_mod.load(f['folder'])
         act = bool((farm.get('loop') or {}).get('act'))
+        blocked = None
+        if act and self.claims is not None and f['name'] in self.claims.farms \
+                and not self.claims.acting(f['name']):
+            from .claims import ClaimRefused
+            try:
+                self.claims.act(f['name'])
+            except ClaimRefused as e:
+                act, blocked = False, str(e)    # watching until it's free
         bots_now = self.store.bots()
         hand_vms = {lk['vm'] for lk in self.store.locks()
                     if lk['role'] == HAND}
@@ -272,7 +287,8 @@ class GroupLoop:
                 p['action'] = 'stop'
             if p['action']:
                 self._do(f, p, act, now)
-        return {'at': now, 'act': act, 'bots': list(plans.values()),
+        return {'at': now, 'act': act, 'blocked': blocked,
+                'bots': list(plans.values()),
                 'halted': {g: self.halted(g) for g in farm['groups']
                            if self.halted(g)},
                 'staggered': sorted(g for g, gd in farm['groups'].items()

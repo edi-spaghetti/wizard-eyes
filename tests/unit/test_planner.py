@@ -266,6 +266,89 @@ class TestSchedule(unittest.TestCase):
         self.assertNotEqual(a, s.windows(j, 'vm10', t(12), days=7))
 
 
+class TestClaims(unittest.TestCase):
+    """One planner acts on a real farm; others only watch it."""
+
+    def setUp(self):
+        from wizard_eyes.planner import claims as c
+        self.c = c
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'planners.json'
+        self.up = {}                    # id -> port of planners "running"
+        self.old_watchdog = None
+
+    def planner(self, pid, port, farms):
+        p = self.c.Claims(pid, port, self.path,
+                          alive=lambda port, i: self.up.get(i) == port,
+                          watchdog=lambda d: self.old_watchdog
+                          if d.get('services') else None)
+        for name, (definition, vms) in farms.items():
+            p.register(name, definition, vms)
+        p.save()
+        self.up[pid] = port
+        return p
+
+    def test_one_acts_on_a_real_farm(self):
+        herbs = ({'name': 'Herbitrage'}, ['vm8'])
+        live = self.planner('aaaa', 18766, {'Herbitrage': herbs})
+        dev = self.planner('bbbb', 18767, {'Herbitrage': herbs})
+        live.act('Herbitrage')
+        with self.assertRaises(self.c.ClaimRefused) as e:
+            dev.act('Herbitrage')                   # watching is fine
+        self.assertIn('port 18766 already acts on Herbitrage',
+                      str(e.exception))
+        with self.assertRaises(self.c.ClaimRefused):
+            dev.hands()                             # nor via an agent
+        # the first one gone (doesn't answer): its claim is stale
+        del self.up['aaaa']
+        dev.act('Herbitrage')
+        self.assertTrue(dev.acting('Herbitrage'))
+        self.assertEqual(list(json.loads(self.path.read_text())['planners']),
+                         ['bbbb'])
+
+    def test_test_farms_and_vms(self):
+        test = ({'name': 'VMTest', 'test': True}, ['vm5', 'vm9'])
+        a = self.planner('aaaa', 18765, {'VMTest': test})
+        b = self.planner('bbbb', 18775, {'VMTest': ({'test': True},
+                                                    ['vm10'])})
+        a.act('VMTest')
+        b.act('VMTest')                 # test farms: several, other VMs
+        c = self.planner('cccc', 18785, {'VMTest': ({'test': True},
+                                                    ['vm9'])})
+        with self.assertRaises(self.c.ClaimRefused) as e:
+            c.act('VMTest')             # never the same VM
+        self.assertIn('acts on vm9', str(e.exception))
+        live = self.planner('dddd', 18766, {'Herbitrage': ({}, ['vm9'])})
+        with self.assertRaises(self.c.ClaimRefused):
+            live.act('Herbitrage')
+
+    def test_old_watchdog_first(self):
+        d = {'services': [{'args': ['--watchdog']}]}
+        p = self.planner('aaaa', 18766, {'Herbitrage': (d, ['vm8'])})
+        self.old_watchdog = 'WizardEyesPlanner'
+        with self.assertRaises(self.c.ClaimRefused) as e:
+            p.act('Herbitrage')
+        self.assertIn('old watchdog (WizardEyesPlanner)', str(e.exception))
+        self.old_watchdog = None
+        p.act('Herbitrage')
+
+    def test_agent_keeps_it_acting(self):
+        p = self.planner('aaaa', 18766, {'Herbitrage': ({}, ['vm8'])})
+        p.hands()
+        p.act('Herbitrage', False)      # loop back to watching: the agent
+        self.assertTrue(p.acting('Herbitrage'))     # still takes its jobs
+        p.release()
+        self.assertEqual(json.loads(self.path.read_text())['planners'], {})
+
+    def test_watchdog_answers(self):
+        self.assertIsNone(self.c.watchdog_answers(
+            {'services': [{'args': ['--watchdog'],
+                           'check': 'http://127.0.0.1:9/x'}]}, timeout=0.5))
+        self.assertIsNone(self.c.watchdog_answers({'services': [
+            {'args': [], 'check': 'http://127.0.0.1:9/x'}]}))
+
+
 class TestGroupLoop(unittest.TestCase):
     """What each bot should do (play hours, group rules) vs what it does:
     only watching until switched to act."""

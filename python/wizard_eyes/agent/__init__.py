@@ -45,8 +45,20 @@ result (botfarm lib Write-JobResult)."""
 """Seconds an output line may wait before it is sent."""
 
 
-def token_target(host: str) -> str:
-    return f'wizard-eyes/agent/{host}'
+def token_target(host: str, planner: Optional[str] = None) -> str:
+    """Where this PC keeps the agent's token for a planner (its id: GET
+    /api/agent/hello); without one, the old per-PC name."""
+    return f'wizard-eyes/agent/{host}' + (f'@{planner}' if planner else '')
+
+
+def planner_of(url: str, timeout: float = 10) -> Optional[str]:
+    """The planner's id (None: it doesn't say, or can't be reached)."""
+    try:
+        with urlrequest.urlopen(url.rstrip('/') + '/api/agent/hello',
+                                timeout=timeout) as r:
+            return json.loads(r.read()).get('planner')
+    except Exception:
+        return None
 
 
 def _ps(script: str) -> List[str]:

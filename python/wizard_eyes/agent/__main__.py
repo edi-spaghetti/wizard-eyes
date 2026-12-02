@@ -5,7 +5,7 @@ import os
 import socket
 import sys
 
-from . import Agent, Planner, token_target
+from . import Agent, Planner, planner_of, token_target
 
 
 def main(argv=None):
@@ -26,13 +26,17 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(name)s %(message)s')
     token = os.environ.get('WIZARD_EYES_AGENT_TOKEN')
+    planner = planner_of(args.planner)
     if not token:
         from .. import wincred
-        token = wincred.read(token_target(args.host))
+        # this planner's own, else the old one per PC
+        token = (planner and wincred.read(token_target(args.host, planner))) \
+            or wincred.read(token_target(args.host))
     if not token:
         sys.exit(f'No agent token: make one with python -m '
-                 f'wizard_eyes.planner add-agent {args.host} --store '
-                 f'(kept as {token_target(args.host)})')
+                 f'wizard_eyes.planner add-agent {args.host} --store --db '
+                 f"<the planner's database> (kept as "
+                 f'{token_target(args.host, planner)})')
     agent = Agent(Planner(args.planner, token), args.host, args.vm,
                   args.slots)
     try:
