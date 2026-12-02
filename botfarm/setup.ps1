@@ -403,6 +403,10 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
             Set-Ticked "signedin:$($role.Vm):$($role.Name)"
             Write-Ok 'the launcher is signed in'
         }
+        # a RuneLite started from the launcher (e.g. the character already made by hand) = signed in; its window
+        # title has the character's name
+        $rl = Use-VmPassword { Get-GuestRuneLiteCharacter $role.Vm }
+        if ($rl) { & $done ([pscustomobject]@{ ok = $true; character = $rl }); return }
         # signed in already (made by hand since the last run)? Don't touch the launcher then
         $running = Use-VmPassword { ((Invoke-Guest $role.Vm "'UP=' + [bool](Get-Process JagexLauncher -EA 0)" 60 -AllowFail) -join ' ') -match 'UP=True' }
         if ($running) {

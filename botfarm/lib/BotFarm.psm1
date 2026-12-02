@@ -816,6 +816,13 @@ function Get-GuestKeyboardLayout([string]$Vm) {
     if ($out -match 'TIP=[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}([0-9A-Fa-f]{4})') { $Matches[1] } else { '0809' }
 }
 
+# The character a RuneLite started from the launcher plays (its window title "RuneLite - <name>"), or $null.
+# Inside Use-VmPassword.
+function Get-GuestRuneLiteCharacter([string]$Vm) {
+    $out = (Invoke-Guest $Vm "(Get-Process -EA 0 | ? { `$_.MainWindowTitle -like 'RuneLite - *' } | % { 'RL=' + `$_.MainWindowTitle }) -join ';'" 60 -AllowFail) -join ' '
+    if ($out -match 'RL=RuneLite - ([\w -]{1,12}?)(;|\s*$)') { $Matches[1].Trim() } else { $null }
+}
+
 # (Re)start the Jagex Launcher on the VM's desktop (the signed-in user's session, not guestcontrol's): any
 # running copy is closed first (it may run elevated, e.g. left by its installer). Inside Use-VmPassword.
 function Restart-GuestLauncher([string]$Vm) {
