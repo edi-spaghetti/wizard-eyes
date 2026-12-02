@@ -474,6 +474,10 @@ function Show-VmWindow([string]$Vm) {
     # shrink the guest, and the maximised RuneLite then stuck out of the screen (user, 2026-11-27)
     Invoke-VBox @('setextradata', $Vm, 'GUI/AutoresizeGuest', 'false') -AllowFail | Out-Null
     Invoke-VBox @('setextradata', $Vm, 'GUI/Scale', 'true') -AllowFail | Out-Null
+    # closing the window only detaches it (the VM runs on, headless): no "Close Virtual Machine" question, which
+    # pauses the VM while it is open (vm9, 2026-12-02)
+    Invoke-VBox @('setextradata', $Vm, 'GUI/RestrictedCloseActions', 'SaveState,Shutdown,PowerOff,PowerOffRestoringSnapshot') -AllowFail | Out-Null
+    Invoke-VBox @('setextradata', $Vm, 'GUI/DefaultCloseAction', 'Detach') -AllowFail | Out-Null
     # a VM without a recorded size (built before 2026-12-02) keeps the one it has now, if it's a real one
     if (-not (Invoke-VBox @('getextradata', $Vm, 'wizard-eyes/screen') -AllowFail | Where-Object { "$_" -match '\d+x\d+' })) {
         $now = Get-VmVideoMode $Vm

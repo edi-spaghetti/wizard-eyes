@@ -14,7 +14,10 @@ param([Parameter(Mandatory)][string]$Role,
       [Parameter(Mandatory)][ValidateSet('start', 'restart', 'stop', 'status')][string]$Action,
       [string]$Log, [string]$Shot, [string]$Farm,
       # (the planner names it; one bot per VM: it must be the role's own VM)
-      [string]$Vm)
+      [string]$Vm,
+      # no VM window on this PC (and so no input lock): the VM runs headless, out of the way (tests; user,
+      # 2026-12-02). Its window can still be opened by hand.
+      [switch]$Background)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 $fm = Get-Farm $Farm
@@ -106,12 +109,16 @@ try {
         Wait-VmLoggedIn $n 6
         if (-not $running) { Start-Sleep 25 }       # the desktop settles
         $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$n*" }
-        if (-not $open) { Show-VmWindow $n; Start-Sleep 12 }
-        # moving the mouse over the VM's window mustn't move the bot's: vm-lock.ps1 puts a cover over the window
-        # (one per VM, runs until the window closes; its strip has the "Unlock (manual step)" button)
-        Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-            '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $n
-        Say 'input lock: cover over the VM window'
+        if ($Background -and -not $open) { [void](Set-VmScreen $n) }
+        elseif (-not $open) { Show-VmWindow $n; Start-Sleep 12 }
+        if ($Background -and -not $open) { Say 'in the background: no VM window, no input lock' }
+        else {
+            # moving the mouse over the VM's window mustn't move the bot's: vm-lock.ps1 puts a cover over the window
+            # (one per VM, runs until the window closes; its strip has the "Unlock (manual step)" button)
+            Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $n
+            Say 'input lock: cover over the VM window'
+        }
     }
 
     Use-VmPassword {
