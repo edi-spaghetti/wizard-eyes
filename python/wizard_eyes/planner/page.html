@@ -68,7 +68,7 @@
 <div class="gantt" id="gantt"></div>
 <div id="blockedit"></div>
 <h2>Group loop</h2>
-<div class="sub">Every 30 s it works out what each bot should be doing (its play hours, its group's rules) and compares it with what it is doing. While it only watches it says what it <i>would</i> do (also in the events); switched to act, it starts, stops and restarts bots through the same jobs as the buttons. A bot a person stopped, one played by hand, one with a job open, and everything in a blackout are left alone.</div>
+<div class="sub">Every 30 s it works out what each bot should be doing (its play hours, its group's rules) and compares it with what it is doing. While it only watches it says what it <i>would</i> do (also in the events); switched to act, it starts, stops and restarts bots through the same jobs as the buttons. A bot a person stopped, one played by hand, one with a job open, and everything in a blackout are left alone. Restarts go by why it went down: network trouble = it keeps trying with longer breaks (2, 5, 15, 30, then 60 min; a Telegram message at the 3rd try); anything else (crashed, stuck) = 3 starts in 2 h at most, then it's stopped and you get a message.</div>
 <div id="loop"></div>
 <h2>Groups</h2>
 <table id="groups"><thead><tr><th>Group</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
@@ -225,7 +225,7 @@ function drawLoop(o) {
       const is = p.role ? (p.running ? `<span class="ok">running</span>${p.state ? ' ' + esc(p.state) : ''}` : p.stuck ? '<span class="bad">silent</span>' : `<span class="muted">${esc(p.state || 'not running')}</span>`) : '';
       const want = p.want === true ? '<span class="ok">run</span>' : p.want === false ? '<span class="muted">stop</span>' : '<span class="muted">left alone</span>';
       const act = p.action ? (r.act ? `<b>${esc(p.action)}</b>` : `<span class="warn">would ${esc(p.action)}</span>`) : '';
-      return `<tr><td><b>${esc(p.vm)}</b>${p.group ? `<br><span class="muted">${esc(p.group)}</span>` : ''}</td><td>${esc(p.role || '')}</td><td>${is}</td><td>${want}</td><td>${esc(p.why)}</td><td>${act}</td></tr>`;
+      return `<tr><td><b>${esc(p.vm)}</b>${p.group ? `<br><span class="muted">${esc(p.group)}</span>` : ''}</td><td>${esc(p.role || '')}</td><td>${is}</td><td>${want}</td><td>${esc(p.why)}${p.cause ? ` <span class="${p.cause === 'network' ? 'warn' : 'bad'}">(${p.cause === 'network' ? 'network trouble' : 'down'}${p.tries ? ', ' + p.tries + ' tries' : ''})</span>` : ''}</td><td>${act}</td></tr>`;
     }).join('');
     return `<div style="margin:.4rem 0">${esc(f)}: ${mode} ${sw} <span class="muted">checked ${new Date(r.at * 1000).toLocaleTimeString()}</span></div>${halted}${stag}
       <table><thead><tr><th>Bot</th><th>Role</th><th>Now</th><th>Should</th><th>Why</th><th>Doing</th></tr></thead><tbody>${now || '<tr><td colspan="6" class="muted">no bots</td></tr>'}</tbody></table>`;

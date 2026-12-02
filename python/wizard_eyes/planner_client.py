@@ -305,6 +305,22 @@ class Reporter:
         return True
 
 
+def report_once(state: str, reason: str = '', environ=None) -> bool:
+    """One status to the farm's planner without a running application
+    (e.g. the first login failed, before the bot's reporter starts), so
+    the planner knows why it went down. False: no farm, or not reached."""
+    where = heartbeat.from_env(environ)
+    if where is None or state not in STATES:
+        return False
+    try:
+        Coordinator(where['url'], where['role']).set_state(
+            state, str(reason or '')[:REASON_LENGTH])
+        return True
+    except Exception as e:
+        logger.warning(f'Could not tell the planner {state}: {e}')
+        return False
+
+
 def start_for(app, environ=None) -> Optional[Reporter]:
     """The application's reporter, if a farm started it."""
     where = heartbeat.from_env(environ)

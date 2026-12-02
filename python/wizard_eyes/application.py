@@ -829,6 +829,10 @@ class Application(ABC):
             return False
         except login.LoginError as e:
             log.error(f'Could not log back in: {e}; stopping')
+            # (a farm's planner restarts it by why: "network:" = with
+            # longer breaks between tries)
+            self.report_state('failed', ('network: ' if e.network
+                                         else 'login: ') + str(e))
             self.stop()
             return False
         self.client._win_handle = window.handle
@@ -1452,7 +1456,10 @@ class Application(ABC):
         try:
             self._main_loop()
         except Exception as e:
-            self.report_state('failed', repr(e))
+            network = isinstance(e, ConnectionError) or getattr(
+                e, 'network', False)
+            self.report_state('failed', ('network: ' if network else '')
+                              + repr(e))
             self.stop()
             raise
 

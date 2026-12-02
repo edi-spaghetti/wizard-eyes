@@ -99,6 +99,24 @@ class Server(unittest.TestCase):
         self.url = f'http://127.0.0.1:{server.server_address[1]}'
 
 
+class TestReportOnce(Server):
+    """Why a bot went down before its reporter started (its first login
+    failed): told to the planner once."""
+
+    def test_report_once(self):
+        from wizard_eyes import heartbeat, login
+        env = {heartbeat.ENV_URL: self.url, heartbeat.ENV_ROLE: 'mixer'}
+        e = login.NetworkTrouble('still connecting after 75s')
+        self.assertTrue(e.network)
+        self.assertFalse(login.ClientStuck('x').network)
+        self.assertTrue(pc.report_once('failed', f'network: {e}', env))
+        st = self.store.bots()['mixer']['state']
+        self.assertEqual((st['state'], st['reason']),
+                         ('failed', 'network: still connecting after 75s'))
+        self.assertFalse(pc.report_once('failed', 'x', {}))      # no farm
+        self.assertFalse(pc.report_once('nonsense', 'x', env))
+
+
 class TestHttp(Server):
 
     def test_round_trip(self):

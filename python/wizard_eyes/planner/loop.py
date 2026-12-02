@@ -26,14 +26,26 @@ What a bot should do:
   Resume on the page; ``rests`` ``staggered`` isn't enforced yet (each
   bot keeps its own hours).
 
-Restarts (for now, one rule for every cause): at most ``MAX_STARTS``
-starts of a bot in ``STARTS_WINDOW``; then it gives up on it (an alarm)
-until a person starts or stops it.
+Restarts depend on why it went down (user, 2026-12-02; :func:`cause`):
+
+* **network** trouble (the bot said so: ``network: ...``, or its reason /
+  its failed start's output names a connection, the VPN, a timeout...):
+  it keeps trying, with longer breaks each time (``BACKOFF``: 2, 5, 15,
+  30, then 60 min), and says so on Telegram at the ``ALERT_AFTER``-th try;
+* anything **else** (it crashed, it's stuck = silent without saying it
+  stopped, its login failed): at most ``MAX_STARTS`` starts in
+  ``STARTS_WINDOW``; then it stops the bot for good (a stop job, so
+  nothing is left hanging), raises an alarm and says so on Telegram,
+  until a person starts or stops it.
+
+Once a bot runs again, its count starts over. Alerts go only while the loop
+acts (while it watches, the old watchdog's own alerts still go).
 """
 import logging
+import re
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import farms as farms_mod
 from . import schedule as schedule_mod
@@ -48,24 +60,67 @@ GRACE = 300.0
 """After the loop starts a bot, it waits this long before judging it."""
 MAX_STARTS = 3
 STARTS_WINDOW = 2 * 3600.0
+BACKOFF = (2 * 60.0, 5 * 60.0, 15 * 60.0, 30 * 60.0, 60 * 60.0)
+"""Breaks before each next try while the trouble is the network."""
+ALERT_AFTER = 3
 DOWN_STATES = ('failed', 'banned')
+FINE_STATES = ('working', 'resting', 'waiting', 'paused')
+"""A bot in one of these is up again: its counts start over."""
 BY = 'group loop'
+NETWORK = re.compile(
+    r'^network:|network|connect|disconnect|timed? ?out|unreachable|dns|'
+    r'\bvpn\b|tunnel|wireguard|login server|socket|ssl|no route|internet',
+    re.I)
+
+
+def cause(p: dict, entry: dict, failed_job: Optional[dict]) -> str:
+    """Why a bot that should run doesn't: ``network`` or ``other`` (its
+    stuck / crashed / anything else). From what it said last (its state's
+    reason), else its last failed start's output."""
+    if p.get('stuck'):
+        return 'other'
+    texts = []
+    if p.get('state') in GONE_STATES:
+        texts.append(str((entry.get('state') or {}).get('reason') or ''))
+    if failed_job:
+        r = failed_job.get('result') or {}
+        texts += [str(r.get('error') or ''), str(failed_job.get('last') or '')]
+    return 'network' if any(NETWORK.search(t) for t in texts if t) \
+        else 'other'
 
 
 class GroupLoop:
     def __init__(self, store: PlannerStore, interval: float = INTERVAL,
-                 jobs: Optional[Jobs] = None):
+                 jobs: Optional[Jobs] = None,
+                 alert: Optional[Callable[[dict, str], None]] = None):
         self.store = store
         self.interval = interval
         self.jobs = jobs or Jobs(store)
+        self.alert = alert or self._telegram
+        self._alerts: Dict[str, object] = {}
         self.stopped = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.starts: Dict[str, List[float]] = {}     # role -> loop starts
+        self.net: Dict[str, int] = {}                # role -> network tries
         self.acted: Dict[str, float] = {}            # role -> last action
         self.gave_up: Dict[str, float] = {}
         self.said: Dict[str, str] = {}               # role -> last "would"
         self.last: Dict[str, dict] = {}              # farm -> last tick
         self.lock = threading.Lock()
+
+    def _telegram(self, f: dict, text: str):
+        """The farm's Telegram alerts (wizard_eyes.botfarm.alerts: paired
+        chat in its state folder; nothing sent if it isn't set up)."""
+        a = self._alerts.get(f['name'])
+        if a is None:
+            from ..botfarm.alerts import Alerts, Telegram, stored_token
+            from ..botfarm.farm import DEFAULT_CREDENTIAL
+            cred = ((f.get('definition') or {}).get('alerts') or {}).get(
+                'credential') or DEFAULT_CREDENTIAL
+            a = Alerts(Telegram(f['state_dir'], lambda: stored_token(cred)))
+            a.start()
+            self._alerts[f['name']] = a
+        a.say(text)
 
     # ------------------------------------------------------------ state
     def halted(self, group: str) -> Optional[str]:
@@ -123,7 +178,11 @@ class GroupLoop:
                 p['off'] = not runnable
                 continue
             role = p['role'] = runnable[0]
-            p.update(self._running(bots_now.get(role) or {}, now))
+            entry = bots_now.get(role) or {}
+            p.update(self._running(entry, now))
+            if p['running'] and p['state'] in FINE_STATES:
+                self.net.pop(role, None)            # up again: counts over
+            p['tries'] = self.net.get(role, 0)
             if farm['roles'][role]['definition'].get('loop') is False:
                 p['why'] = 'a one-off role (farm.json "loop": false)'
                 continue
@@ -136,7 +195,10 @@ class GroupLoop:
             if vm in open_vms:
                 p['why'] = 'a job is open on its VM'
                 continue
-            if now - self.acted.get(role, 0) < GRACE:
+            acted = self.acted.get(role, 0)
+            said_down = p['state'] in GONE_STATES and float(
+                (entry.get('state') or {}).get('updated') or 0) > acted
+            if now - acted < GRACE and not said_down:
                 p['why'] = 'just acted on: waiting'
                 continue
             if farms_mod.wanted(f['state_dir'], role) == 'stop':
@@ -153,6 +215,10 @@ class GroupLoop:
                         'play time' if st['playing'] else 'rest time')
             if p['state'] in DOWN_STATES and not p['heard']:
                 p['down'] = True
+            if p['want'] and not p['running']:
+                p['cause'] = cause(p, entry, self._failed_start(role, acted))
+                p['down_at'] = float((entry.get('state') or {}).get(
+                    'since') or entry.get('alive') or 0)
 
         # the groups' rules
         for g, gd in farm['groups'].items():
@@ -205,36 +271,75 @@ class GroupLoop:
             elif not p['want'] and p['running']:
                 p['action'] = 'stop'
             if p['action']:
-                self._do(p, act, now)
+                self._do(f, p, act, now)
         return {'at': now, 'act': act, 'bots': list(plans.values()),
                 'halted': {g: self.halted(g) for g in farm['groups']
                            if self.halted(g)},
                 'staggered': sorted(g for g, gd in farm['groups'].items()
                                     if gd.get('rests') == 'staggered')}
 
-    def _do(self, p: dict, act: bool, now: float):
+    def _failed_start(self, role: str, since: float) -> Optional[dict]:
+        """The loop's last start of ``role``, if it failed (its output may
+        say why)."""
+        if not since:
+            return None
+        for j in self.store.jobs(50):
+            if j['role'] == role and j['kind'] in ('bot_start',
+                                                   'bot_restart'):
+                return j if j['state'] in ('failed', 'lost') and \
+                    (j['created'] or 0) >= since - 1 else None
+        return None
+
+    def _do(self, f: dict, p: dict, act: bool, now: float):
         role, action = p['role'], p['action']
-        text = f"{action} {role}: {p['why']}" + (
-            ' (stuck: silent)' if p.get('stuck') and action == 'restart'
-            else '')
+        why = p['why']
+        if action in ('start', 'restart') and p.get('cause') == 'network':
+            # a break before each try, longer each time (from when it went
+            # down, or the last try)
+            n = self.net.get(role, 0)
+            wait = BACKOFF[min(n, len(BACKOFF) - 1)]
+            left = max(self.acted.get(role, 0), p.get('down_at') or 0) \
+                + wait - now
+            if left > 0:
+                p['action'] = None
+                p['why'] = (f'{why}; network trouble: try {n + 1} in '
+                            f'{left / 60:.0f} min')
+                return
+            why += f'; network trouble, try {n + 1}'
+        elif action in ('start', 'restart'):
+            if p.get('stuck'):
+                why += '; stuck (silent)'
+            elif p.get('state') in GONE_STATES:
+                why += f"; it went down ({p['state']})"
+        text = f'{action} {role}: {why}'
         if not act:
             if self.said.get(role) != action:
                 self.said[role] = action
                 self.store.event('loop', role, 'would ' + text)
             return
         self.said.pop(role, None)
-        if action in ('start', 'restart'):
+        if action in ('start', 'restart') and p.get('cause') == 'network':
+            self.net[role] = self.net.get(role, 0) + 1
+            if self.net[role] == ALERT_AFTER:
+                msg = (f'{role}: network trouble, {ALERT_AFTER} tries so '
+                       'far; the planner keeps trying, at most hourly')
+                self.store.event('alarm', role, msg)
+                self.alert(f, msg)
+        elif action in ('start', 'restart'):
             recent = [t for t in self.starts.get(role, [])
                       if now - t < STARTS_WINDOW]
             if len(recent) >= MAX_STARTS:
                 self.gave_up[role] = now
-                p['action'] = None
-                self.store.event('alarm', role,
-                                 f'{len(recent)} starts in '
-                                 f'{STARTS_WINDOW / 3600:.0f} h: the group '
-                                 'loop gives up on it (start it by hand)')
-                return
-            self.starts[role] = recent + [now]
+                p['action'], p['why'] = 'stop', why + '; given up'
+                msg = (f'{role}: {len(recent)} restarts in '
+                       f'{STARTS_WINDOW / 3600:.0f} h and still down '
+                       f"({p.get('state') or 'silent'}): stopped; "
+                       'start it from the planner page')
+                self.store.event('alarm', role, msg)
+                self.alert(f, msg)
+                action, text = 'stop', f'stop {role}: given up'
+            else:
+                self.starts[role] = recent + [now]
         self.acted[role] = now
         try:
             self.jobs.bot(role, action, by=BY)
@@ -246,6 +351,7 @@ class GroupLoop:
         """A person started or stopped it: the loop's count starts over."""
         self.gave_up.pop(role, None)
         self.starts.pop(role, None)
+        self.net.pop(role, None)
 
     # ------------------------------------------------------------- run
     def run(self):

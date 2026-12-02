@@ -367,21 +367,92 @@ class TestGroupLoop(unittest.TestCase):
         self.assertEqual(p['vm1']['why'], 'partner vm2 down: paused')
         self.assertEqual(p['vm2']['action'], 'start')
 
-    def test_gives_up_after_too_many_starts(self):
+    def test_other_trouble_gives_up_after_too_many_starts(self):
+        """Crashed / stuck: at most MAX_STARTS in 2 h, then stopped for
+        good (a stop job), an alarm and a message."""
         from wizard_eyes.planner import loop as loop_mod
+        said = []
+        self.loop.alert = lambda f, text: said.append(text)
         farms.set_loop(self.store, True)
         for _ in range(loop_mod.MAX_STARTS + 1):
             self.store._x("update jobs set state = 'done'")
+            self.alive('cleaner', state='failed')
+            self.store.set_state('cleaner', {'state': 'failed',
+                                             'reason': "KeyError('bank')"})
+            self.clock.t += 200                     # silent since
             self.plans()
             self.clock.t += loop_mod.GRACE + 1
+        cleaner = [j for j in self.jobs() if j[1] == 'cleaner']
+        self.assertEqual(cleaner.count(('bot_start', 'cleaner')),
+                         loop_mod.MAX_STARTS)
+        self.assertEqual(cleaner[0], ('bot_stop', 'cleaner'))   # (newest)
+        said = [t for t in said if t.startswith('cleaner')]   # (the mixer
+        self.assertEqual(len(said), 1, said)                  # never ran)
+        self.assertIn('cleaner: 3 restarts in 2 h', said[0])
+        self.assertNotIn('Afantii', said[0])          # roles, never accounts
+        self.store._x("update jobs set state = 'done'")
         p = self.plans()
         self.assertIn('given up on', p['vm1']['why'])
-        self.assertEqual(len([j for j in self.jobs()
-                              if j == ('bot_start', 'cleaner')]),
-                         loop_mod.MAX_STARTS)
-        self.loop.forget('cleaner')
-        self.store._x("update jobs set state = 'done'")
-        self.assertEqual(self.plans()['vm1']['action'], 'start')
+        self.loop.forget('cleaner')                   # a person's start
+        self.assertEqual(self.plans()['vm1']['action'], 'restart'
+                         if p['vm1'].get('stuck') else 'start')
+
+    def test_network_trouble_backs_off(self):
+        """Network trouble: it keeps trying, with longer breaks (2, 5, 15,
+        30, 60 min), and says so at the 3rd try."""
+        from wizard_eyes.planner import loop as loop_mod
+        said = []
+        self.loop.alert = lambda f, text: said.append(text)
+        farms.set_loop(self.store, True)
+        tries, gaps, last = 0, [], None
+        start = self.clock.t
+
+        def fails():                # it starts, then can't reach the game
+            self.store.beat('cleaner', {'vm': 'cleaner'})
+            self.store.set_state('cleaner', {'state': 'starting'})
+            self.store.set_state('cleaner', {
+                'state': 'failed',
+                'reason': 'network: still connecting after 75s'})
+        fails()
+        while self.clock.t - start < 4 * 3600:
+            self.clock.t += 60
+            self.alive('mixer')
+            self.store._x("update jobs set state = 'done'")
+            p = self.plans()['vm1']
+            self.assertEqual(p.get('cause'), 'network', p['why'])
+            if p['action'] == 'start':
+                tries += 1
+                if last is not None:
+                    gaps.append(self.clock.t - last)
+                last = self.clock.t
+                self.clock.t += 30
+                fails()
+        self.assertGreater(tries, loop_mod.MAX_STARTS)      # never gives up
+        self.assertNotIn('cleaner', self.loop.gave_up)
+        mins = [round(g / 60) for g in gaps]
+        self.assertTrue(all(b >= a for a, b in zip(mins, mins[1:])), mins)
+        self.assertGreaterEqual(mins[0], 2)
+        self.assertGreaterEqual(mins[-1], 55)
+        self.assertEqual(len([t for t in said if 'network trouble' in t]), 1)
+        # working again: the count starts over
+        self.alive('cleaner')
+        self.plans()
+        self.assertNotIn('cleaner', self.loop.net)
+
+    def test_cause(self):
+        from wizard_eyes.planner.loop import cause
+        down = {'state': 'failed', 'stuck': False}
+        e = lambda reason: {'state': {'state': 'failed', 'reason': reason}}
+        self.assertEqual(cause(down, e('network: disconnected'), None),
+                         'network')
+        self.assertEqual(cause(down, e("TimeoutError('timed out')"), None),
+                         'network')
+        self.assertEqual(cause(down, e("KeyError('bank')"), None), 'other')
+        self.assertEqual(cause({'stuck': True}, e('network: x'), None),
+                         'other')
+        job = {'result': {'error': 'the VPN in vm1 is not connected'},
+               'last': ''}
+        self.assertEqual(cause({'state': 'stopping'}, {}, job), 'network')
 
 
 class TestBots(unittest.TestCase):

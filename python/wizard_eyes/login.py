@@ -169,7 +169,8 @@ NAME_BOX_OFFSET = (15, 42, 220, 77)
 
 
 class LoginError(RuntimeError):
-    pass
+    network = False
+    """True: the trouble is reaching the game (see :class:`NetworkTrouble`)."""
 
 
 # --------------------------------------------------------------------------
@@ -890,6 +891,7 @@ def log_in(window: ClientWindow, timeout: float = 300,
     waiting = None
     same_clicks = 0
     gone_at = connecting_since = None
+    disconnected = False
     while time.time() < end:
         current = current_window(window)
         if current is None and username:
@@ -933,10 +935,11 @@ def log_in(window: ClientWindow, timeout: float = 300,
         elif connecting_since is None:
             connecting_since = time.time()
         elif time.time() - connecting_since > CONNECT_SECONDS:
-            raise ClientStuck(f'still connecting after '
-                              f'{CONNECT_SECONDS:.0f}s')
+            raise NetworkTrouble(f'still connecting after '
+                                 f'{CONNECT_SECONDS:.0f}s')
         if state == 'dialog' and state != last_logged_dialog:
             if find(img, 'login_disconnected'):
+                disconnected = True
                 logger.info('Login screen says: You were disconnected from '
                             'the server.')
             elif find(img, 'login_being_updated'):
@@ -954,8 +957,10 @@ def log_in(window: ClientWindow, timeout: float = 300,
                          'dialog': 'Ok',
                          'eula': 'Accept (terms of use / EULA)'}[state]
                 if same_clicks >= MAX_SAME_CLICKS:
-                    raise ClientStuck(f'{label} clicked {same_clicks} times '
-                                      f'and nothing happens')
+                    raise (NetworkTrouble if disconnected else ClientStuck)(
+                        f'{label} clicked {same_clicks} times and nothing '
+                        'happens' + (' (disconnected from the server)'
+                                     if disconnected else ''))
                 same_clicks += 1
                 logger.info(f'Clicking {label}')
                 click_box(*match.screen_box(origin))
@@ -963,12 +968,19 @@ def log_in(window: ClientWindow, timeout: float = 300,
         else:
             seen_at.clear()
         time.sleep(1)
-    raise ClientStuck(f'Not logged in after {timeout:.0f}s (last state: '
-                      f'{last_state})')
+    raise (NetworkTrouble if disconnected else ClientStuck)(
+        f'Not logged in after {timeout:.0f}s (last state: {last_state}'
+        + (', disconnected from the server' if disconnected else '') + ')')
 
 
 class ClientStuck(LoginError):
     """The client is up but doesn't get anywhere."""
+
+
+class NetworkTrouble(ClientStuck):
+    """It can't reach the game: stuck connecting, or disconnected from the
+    server (a farm's planner tries again later, with longer breaks)."""
+    network = True
 
 
 class ClientOutdated(ClientStuck):

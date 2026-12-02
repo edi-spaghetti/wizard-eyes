@@ -397,9 +397,18 @@ class Client(GameObject):
         username = getattr(self.args, 'username', None)
         if username:
             # launch through the Jagex Launcher and log in if needed
-            from .login import ensure_logged_in
-            window = ensure_logged_in(
-                username, timeout=getattr(self.args, 'login_timeout', 300))
+            from .login import LoginError, ensure_logged_in
+            try:
+                window = ensure_logged_in(
+                    username, timeout=getattr(self.args, 'login_timeout', 300))
+            except LoginError as e:
+                # (the bot's reporter isn't up yet: tell a farm's planner why
+                # it goes down, so it knows how to restart it)
+                from .planner_client import report_once
+                report_once('banned' if type(e).__name__ == 'AccountBanned'
+                            else 'failed', ('network: ' if e.network
+                                            else 'login: ') + str(e))
+                raise
             self._win_handle = window.handle
             self.title = window.title
             return
