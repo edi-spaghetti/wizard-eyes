@@ -19,6 +19,7 @@ the character name is read from the launcher window with OCR.
 Only ``JX_DISPLAY_NAME`` and ``JX_CHARACTER_ID`` are ever read from the
 RuneLite process; its session tokens are never touched.
 """
+import difflib
 import json
 import logging
 import os
@@ -603,7 +604,13 @@ def launch_from_launcher(username: str, timeout: float = 120) -> ClientWindow:
     else:
         shown = read_launcher_character(img)
         logger.info(f'Launcher shows character: {shown!r}')
-        if not shown or shown.lower() != username.lower():
+        # OCR slips a letter now and then ('hongryheft' for 'hongryheff', vm5 2026-12-02): a near match is
+        # accepted here, because the RuneLite the launcher starts is checked exactly (JX_DISPLAY_NAME) below
+        close = shown and difflib.SequenceMatcher(
+            None, shown.lower(), username.lower()).ratio() >= 0.85
+        if close and shown.lower() != username.lower():
+            logger.info(f'Taking {shown!r} as {username!r} (OCR); checked again once RuneLite starts')
+        if not close:
             raise LoginError(
                 f'Jagex Launcher has {shown!r} selected, not {username!r}. '
                 'Select the right character in the launcher and try again.')
