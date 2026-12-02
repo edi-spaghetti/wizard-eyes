@@ -317,21 +317,35 @@ class Wizard:
             if not steps:
                 steps = [{'name': 'setup', 'title': 'setup.ps1', 'ok': False,
                           'detail': out.strip()[-800:]}]
-            out = powershell('secrets.ps1', *self.farm_args(),
-                             '-Json').stdout.decode('utf-8', 'replace')
-            start = out.find('[')
-            found = json.loads(out[start:]) if start >= 0 else []
-            names = self.machine_names()
-            for s in found:
-                if s.get('vm'):
-                    s['machine'] = names.get(s['vm'], '')
-            self._mark_bad(found)
+            found = self._look_secrets()
             self._steps, self._secrets = steps, found
             self._others = self.other_runs()
             self.phone_check()
             self.checked = time.time()
         finally:
             self.checking = False
+
+    def _look_secrets(self) -> List[Dict]:
+        out = powershell('secrets.ps1', *self.farm_args(),
+                         '-Json').stdout.decode('utf-8', 'replace')
+        start = out.find('[')
+        found = json.loads(out[start:]) if start >= 0 else []
+        names = self.machine_names()
+        for s in found:
+            if s.get('vm'):
+                s['machine'] = names.get(s['vm'], '')
+        self._mark_bad(found)
+        return found
+
+    def after_save(self):
+        """After something was stored: the credentials list now (a few
+        seconds: the page shows the result), the steps (slow: setup.ps1
+        looks at VMs) in the background."""
+        try:
+            self._secrets = self._look_secrets()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        threading.Thread(target=self.refresh, daemon=True).start()
 
     def state(self) -> Dict:
         return {'farm': self.definition.get('name'), 'folder': self.farm,
@@ -914,5 +928,5 @@ def add_setup_routes(app, wizard: Wizard, key: str,
 
 
 def _stored(wizard: Wizard, note: str) -> Dict:
-    wizard.refresh()
+    wizard.after_save()
     return {'ok': True, 'note': note}

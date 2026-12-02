@@ -70,6 +70,8 @@
   #pill { position:fixed; right:18px; bottom:18px; z-index:9; display:none; background:var(--act); color:var(--card);
           border:0; border-radius:20px; padding:8px 14px; box-shadow:0 4px 14px rgba(0,0,0,.25); font-size:13px; }
   #pill.show { display:block; }
+  .spin { display:inline-block; width:11px; height:11px; border-radius:50%; border:2px solid var(--line);
+          border-top-color:var(--act); animation:spin 0.9s linear infinite; vertical-align:-1px; }
   /* help popup */
   dialog#help { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink);
                 width:min(640px, calc(100% - 32px)); max-height:86vh; padding:16px 20px; box-shadow:0 12px 40px rgba(0,0,0,.25); }
@@ -346,10 +348,22 @@ function showHelp(topic) {
   $('help').showModal();
 }
 
+// a save button while its check runs: disabled, a little spinner + what it's doing in its place
+function busy(b) {
+  if (!(b.dataset.save || b.dataset.saveemail || b.dataset.saveacct || b.dataset.conf)) return () => {};
+  const what = b.dataset.save ? 'Checking it works and storing…' : 'Saving…';
+  const keep = b.innerHTML;
+  b.disabled = true;
+  b.innerHTML = `<span class="spin"></span> ${what}`;
+  return () => { b.disabled = false; b.innerHTML = keep; };
+}
+
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.help) { showHelp(b.dataset.help); return; }
   if (b.id === 'helpclose') { $('help').close(); return; }
+  if (b.disabled) return;
+  const done = busy(b);
   try {
     if (b.dataset.save) {
       const t = b.dataset.save;
@@ -364,7 +378,8 @@ document.addEventListener('click', async (e) => {
       say(b.dataset.target, r.note, 'ok'); await load();
     } else if (b.dataset.saveemail) {
       const i = document.querySelector(`[data-email="${CSS.escape(b.dataset.saveemail)}"]`);
-      await api('/api/setup/email', {role: b.dataset.saveemail, address: i.value}); await load();
+      await api('/api/setup/email', {role: b.dataset.saveemail, address: i.value});
+      say('emails.' + b.dataset.saveemail, 'saved', 'ok'); await load();
     } else if (b.dataset.saveacct) {
       const i = document.querySelector(`[data-account="${CSS.escape(b.dataset.saveacct)}"]`);
       await api('/api/setup/account', {role: b.dataset.saveacct, name: i.value}); await load();
@@ -386,9 +401,10 @@ document.addEventListener('click', async (e) => {
       location.href = (await api('/api/setup/app-link')).link;
     }
   } catch (err) {
-    const t = b.dataset.save || b.dataset.target;
+    const t = b.dataset.save || b.dataset.target
+      || (b.dataset.saveemail && 'emails.' + b.dataset.saveemail) || (b.dataset.saveacct && 'accounts.' + b.dataset.saveacct);
     if (t) say(t, err.message, 'bad'); else alert(err.message);
-  }
+  } finally { done(); }
 });
 
 document.addEventListener('change', async (e) => {
