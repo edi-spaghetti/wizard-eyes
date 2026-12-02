@@ -97,8 +97,11 @@ function Get-Farm([string]$Farm) {
             Args = @($r.args)
             Log = "$($p.Name).log"
             Account = Get-Account $f $p.Name -Quiet
-            # a role plays a game account only if its args name one ({account:ROLE})
-            NeedsAccount = "$($r.args)" -match '\{account:'
+            # a role plays a game account only if its args name one ({account:ROLE} / {account})
+            NeedsAccount = "$($r.args)" -match '\{account[:}]'
+            Kind = $p.Name
+            Group = if ($botHome -and $null -ne $botHome.group) { $botHome.group } elseif ($r.group) { $r.group } else {
+                @($def.groups.PSObject.Properties | Where-Object { $p.Name -in @($_.Value.roles) } | ForEach-Object Name)[0] }
         }
     }
     # bots added on the planner's page with no farm.json role (farm.local.json "bots".<vm>): a role named after
@@ -112,6 +115,8 @@ function Get-Farm([string]$Farm) {
         foreach ($p in $local.bots.PSObject.Properties) {
             if ($p.Name -in $homes -or $f.Roles.Contains($p.Name)) { continue }
             $b = $p.Value
+            # its role from the catalog (bots.<vm>.role, picked on the planner's page): run under the VM's name
+            $cat = if ($b.role -and $def.roles.($b.role)) { $def.roles.($b.role) } else { $null }
             $f.Roles[$p.Name] = [pscustomobject]@{
                 Phase = if ($b.phase) { $b.phase } else { 'new' }
                 VmType = if ($b.vm_type) { $b.vm_type } else { 'windows' }
@@ -119,14 +124,35 @@ function Get-Farm([string]$Farm) {
                 Name = $p.Name
                 Vm = $p.Name
                 Task = "WizardEyes-$($def.name)-$($p.Name)"
-                Script = $null
-                Vpn = $vpn
-                Args = @()
+                Script = if ($cat) { $cat.script } else { $null }
+                Vpn = if ($cat -and (Get-RoleVpnSetting $def $cat)) { Get-RoleVpnSetting $def $cat } else { $vpn }
+                Args = if ($cat) { @($cat.args) } else { @() }
                 Log = "$($p.Name).log"
                 Account = Get-Account $f $p.Name -Quiet
                 NeedsAccount = $true
+                Kind = if ($cat) { $b.role } else { $null }
+                Group = if ($b.group) { $b.group } else { $null }
             }
         }
+    }
+    # {account} / {account:<its kind>} = its own account; for a page bot {account:<other role>} = the account of
+    # the bot in its group with that role (two bots may share a role: user, 2026-12-02)
+    foreach ($r in @($f.Roles.Values)) {
+        if (-not $r.Args) { continue }
+        $own = $r.Name; $kind = $r.Kind; $mine = $r
+        $r.Args = @($r.Args | ForEach-Object {
+            $a = "$_".Replace('{account}', "{account:$own}")
+            [regex]::Replace($a, '\{account:([\w-]+)\}', {
+                param($m)
+                $x = $m.Groups[1].Value
+                if ($x -eq $kind) { return "{account:$own}" }
+                if ($mine.Kind -and $mine.Kind -ne $mine.Name -and $mine.Group) {
+                    $partner = @($f.Roles.Values | Where-Object { $_.Kind -eq $x -and $_.Group -eq $mine.Group -and $_.Name -ne $own })
+                    if ($partner.Count -eq 1) { return "{account:$($partner[0].Name)}" }
+                }
+                $m.Value
+            })
+        })
     }
     $f
 }

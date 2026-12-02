@@ -26,13 +26,13 @@
 </style>
 </head>
 <body>
-<h1>Farm planner <a href="/setup" style="font-size:.5em;font-weight:normal">setup</a></h1>
+<h1>Farm planner <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
 <div class="sub">Watching, plus jobs asked for through the API (run by host agents); the watchdog still acts. <span id="updated"></span></div>
 <div id="blackout"></div>
 <div id="problems"></div>
 <h2>Bots</h2>
 <div class="sub">One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.</div>
-<table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Group</th><th>Runs</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
+<table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Group</th><th>Role</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span>
   <label>its VM <input name="vm" placeholder="wizard-eyes-vm9" required size="18"></label>
   <label>on <select name="host"></select></label>
@@ -86,7 +86,7 @@ function drawBots(o) {
   const farms = Object.keys(o.problems);
   const groupsOf = f => o.groups.filter(g => g.farm === f).map(g => g.name);
   rows('bots', o.bots, b => {
-    const runs = b.runs.map(r => `${esc(r.role)}${r.state ? ` <span class="${stateClass(r.state)}">${esc(r.state)}</span>` : ''}${r.heard ? ' <span class="ok">heard</span>' : ''}`).join('<br>');
+    const runs = b.runs.map(r => `${esc(r.label || r.role)}${r.state ? ` <span class="${stateClass(r.state)}">${esc(r.state)}</span>` : ''}${r.heard ? ' <span class="ok">heard</span>' : ''}`).join('<br>');
     const ctl = (field, html) => `<span data-vm="${esc(b.vm)}" data-farm="${esc(b.farm)}" data-field="${field}">${html}</span>`;
     const where = `${esc(b.vm_type || 'windows')}${b.host && b.host !== o.this_host ? ' on ' + esc(b.host) : ''}`;
     const built = b.vm_state && b.vm_state !== 'missing';
@@ -97,7 +97,10 @@ function drawBots(o) {
       ctl('phase', `<select class="ph-${esc(b.phase)}">${opts(o.phases, b.phase)}</select>`),
       ctl('hand_until', `<input type="date" class="date" value="${esc(b.hand_until || '')}">`),
       ctl('group', `<select>${opts(groupsOf(b.farm), b.grp, 'none')}</select>`),
-      runs || '<span class="muted">no roles yet</span>',
+      (b.source === 'farm' ? (runs + '<br><span class="muted">(farm.json)</span>')
+        : ctl('role', `<select title="what it runs (stop it first to change)"><option value=""${b.role ? '' : ' selected'}>no role</option>` +
+            b.role_options.map(x => `<option value="${esc(x.name)}"${x.name === b.role ? ' selected' : ''}${x.why.length && x.name !== b.role ? ` disabled title="${esc(x.why.join('; '))}"` : ''}>${esc(x.name)}${x.why.length ? ' (can\'t: ' + esc(x.why.join('; ')) + ')' : ''}</option>`).join('') +
+            '</select>') + (runs ? '<br>' + runs : '')),
       ctl('notes', `<input class="notes" value="${esc(b.notes || '')}">`),
       (built ? (handJob ? `<span class="warn">${handJob.kind === 'hand_start' ? 'getting it ready' : 'putting it away'}...</span> `
         : hand ? `<span class="warn">playing by hand</span> <button data-hand="${esc(b.vm)}" data-action="stop" title="put its window away (the VM runs on) and let the account go">Done</button> `
@@ -180,6 +183,7 @@ async function load() {
   try { o = await (await fetch('/api/overview')).json(); }
   catch (e) { document.getElementById('updated').textContent = 'planner unreachable'; return; }
   const now = o.now;
+  document.getElementById('setuplink').style.display = o.setup ? '' : 'none';
   document.getElementById('updated').textContent = 'Updated ' + new Date(now * 1000).toLocaleTimeString();
   document.getElementById('blackout').innerHTML = o.in_blackout.map(b =>
     `<div class="banner">Blackout: ${esc(b.reason)} (since ${time(b.starts)})</div>`).join('');
@@ -191,7 +195,7 @@ async function load() {
       (r.state.reason ? ` <span class="muted">${esc(r.state.reason)}</span>` : '') : '<span class="muted">-</span>';
     const step = r.step ? `${esc(r.step.name)}${r.step.total != null ? ` (${esc(r.step.done)}/${esc(r.step.total)})` : ''} <span class="muted">#${r.step.count}</span>` : '';
     const vm = r.vm ? `${esc(r.vm)}${r.preferred_vm && r.vm !== r.preferred_vm ? ` <span class="bad">(away from ${esc(r.preferred_vm)})</span>` : ''}` : '';
-    return [`<b>${esc(r.name)}</b><br><span class="muted">${esc(r.farm)}${r.group ? ' / ' + esc(r.group) : ''}</span>`,
+    return [`<b>${esc(r.label || r.name)}</b><br><span class="muted">${esc(r.farm)}${r.group ? ' / ' + esc(r.group) : ''}</span>`,
             esc(r.account || ''), vm + (r.vm_state ? `<br><span class="muted">${esc(r.vm_state)}</span>` : ''),
             st, step, esc(r.code_label || '') + (r.code_stale ? ' <span class="warn">(VM has newer: restart)</span>' : ''),
             `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`, esc(r.wanted || '')];

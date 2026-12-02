@@ -90,7 +90,14 @@ Keys
    Extra by-hand items: ``all`` for every role, or per role.
 
 Placeholders in strings: ``{engine}``, ``{farm}``, ``{repo}``, ``{control}`` (the path of
-``bot-control.ps1``) and ``{account:ROLE}`` (from ``farm.local.json``).
+``bot-control.ps1``), ``{account}`` (the role's own account) and ``{account:ROLE}`` (from
+``farm.local.json``).
+
+Roles are also a catalog. A role's optional ``requires`` (``{"members": true, "vm_types":
+["windows"]}``) says what a bot needs to take it. A bot added on the planner page gets one with
+``farm.local.json`` ``bots.<vm>.role`` (picked on the page); two bots may share a role. Such a bot
+runs under its VM's name (task, log, heartbeat), ``{account:<its role>}`` is its own account and
+``{account:<other role>}`` the account of the bot in its group with that role.
 
 A role's bot runs in its VM as a scheduled task running ``C:\wizard-eyes-provision\ROLE.cmd``,
 which ``bot-control.ps1`` writes from ``script`` and ``args`` at every start. Its log:

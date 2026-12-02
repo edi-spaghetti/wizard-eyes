@@ -270,6 +270,58 @@ class TestBots(unittest.TestCase):
         self.assertEqual({h['vm'] for h in again.homes()},
                          {'vm1', 'vm2', 'vm9'})
 
+    def test_giving_a_bot_a_role(self):
+        """Roles are a catalog: a page bot takes one, two bots may share
+        one, it runs under its VM's name; requirements are checked."""
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        d = json.loads((self.folder / 'farm.json').read_text())
+        d['roles']['mixer']['requires'] = {'members': True,
+                                           'vm_types': ['windows']}
+        d['accounts'] = {'Freebie': {'members': False}}
+        (self.folder / 'farm.json').write_text(json.dumps(d))
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        farms.add_bot(self.store, 'vm9', group='herbs', account='Nine')
+        b = farms.set_bot(self.store, 'vm9', role='mixer')
+        self.assertEqual((b['role'], b['roles'], b['source']),
+                         ('mixer', ['vm9'], 'local'))
+        r = self.store.role('vm9')
+        self.assertEqual((r['kind'], r['script'], r['account'], r['vm'],
+                          r['grp']), ('mixer', 'mix.py', 'Nine', 'vm9',
+                                      'herbs'))
+        self.assertEqual(self.store.role('mixer')['vm'], 'vm2')  # still
+        self.assertEqual(self.local()['bots']['vm9']['role'], 'mixer')
+        # what it can't take
+        for bad in (dict(role='nope'), dict(vm_type='linux'),
+                    dict(account='Freebie')):
+            with self.assertRaises(farms.FarmEditRefused, msg=str(bad)):
+                farms.set_bot(self.store, 'vm9', **bad)
+        with self.assertRaises(farms.FarmEditRefused):     # farm.json's
+            farms.set_bot(self.store, 'vm1', role='mixer')
+        # the page shows what it could take, and why not
+        from wizard_eyes.planner.app import overview
+        o = overview(self.store)
+        (h,) = [h for h in o['bots'] if h['vm'] == 'vm9']
+        self.assertEqual([x['name'] for x in h['role_options']],
+                         ['cleaner', 'mixer'])
+        self.assertEqual(h['runs'][0]['label'], 'mixer@vm9')
+        self.assertEqual([x for x in o['bots'] if x['vm'] == 'vm1'][0][
+            'role_options'], [])
+        # it runs (phase bot), and can't be given another role meanwhile
+        farms.set_bot(self.store, 'vm9', phase='bot')
+        self.store.save_vm('vm9', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        j = Jobs(self.store).bot('vm9', 'start')
+        self.assertEqual((j['args']['role'], j['args']['vm']), ('vm9', 'vm9'))
+        self.store.beat('vm9', {'vm': 'vm9'})
+        with self.assertRaises(farms.FarmEditRefused) as e:
+            farms.set_bot(self.store, 'vm9', role='cleaner')
+        self.assertIn('stop it', str(e.exception))
+        self.store.set_state('vm9', {'state': 'stopping'})
+        farms.set_bot(self.store, 'vm9', role='')
+        self.assertIsNone(self.store.role('vm9'))
+        with self.assertRaises(Refused):
+            Jobs(self.store).bot('vm9', 'start')
+
     def test_phases_gate_the_scripts(self):
         from wizard_eyes.planner.jobs import Jobs, Refused
         self.store.save_vm('vm1', host='pc', state='running')
@@ -487,6 +539,17 @@ class TestWatcher(unittest.TestCase):
         self.clock.t += 600
         self.w.poll_bots()
         self.assertEqual(self.store.locks(), [])
+
+    def test_a_stopped_bot_leaves_the_hand_lock_alone(self):
+        self.vbox.on = ['vm1', 'vm2']
+        self.w.poll_vms()
+        self.store.beat('cleaner', {'vm': 'sillygoose'})
+        self.store.set_state('cleaner', {'state': 'stopping'})
+        self.clock.t += 600
+        self.store.lock_account('Afantii', 'vm1', 'by hand')
+        self.w.poll_bots()
+        (lock,) = self.store.locks()
+        self.assertEqual(lock['role'], 'by hand')
 
     def test_heard_away_from_home_is_an_alarm(self):
         self.w.poll_vms()

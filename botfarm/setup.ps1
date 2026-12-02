@@ -559,7 +559,8 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
 }
 
 foreach ($role in $fm.Roles.Values) {
-    $items = @($fm.Def.checklist.all) + @($fm.Def.checklist.($role.Name)) | Where-Object { $_ }
+    $kind = if ($role.Kind) { $role.Kind } else { $role.Name }
+    $items = @($fm.Def.checklist.all) + @($fm.Def.checklist.$kind) | Where-Object { $_ }
     if (-not $items) { continue }
     Add-Step "checklist:$($role.Name)" "By hand in $($role.Vm) for the $($role.Name) ($($items.Count) items)" {
         param($a); $role = $a.Role; $items = $a.Items

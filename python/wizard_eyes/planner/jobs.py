@@ -50,7 +50,7 @@ from typing import Optional
 
 from ..coordination import CoordinationError
 from . import code as code_mod
-from .store import LockConflict, PlannerStore
+from .store import HAND, LockConflict, PlannerStore
 from .watch import GONE_STATES, SILENT_AFTER
 
 KINDS = {
@@ -68,8 +68,6 @@ KINDS = {
     'hand_start': ('vm', 'farm'),
     'hand_stop': ('vm', 'farm'),
 }
-HAND = 'by hand'
-"""The account lock's role while a person plays in the bot's VM."""
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 AGENT_SEEN = 60.0
 """An agent not heard from for this long isn't offered new work."""
@@ -291,6 +289,8 @@ class Jobs:
                          if phase == 'hand' and h.get('hand_until') else '')
                 raise Refused(f"{home}'s bot is {phase}{until}: no scripts "
                               "until its phase is 'bot'")
+            if not r['script']:
+                raise Refused(f'{role} has no script')
         if not vm:
             raise Refused(f'{role} has no VM: say which')
         v = self._vm(vm)

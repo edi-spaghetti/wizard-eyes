@@ -40,6 +40,8 @@ from ..coordination import CoordinationError, Store
 
 COORD_KINDS = ('bots', 'shared', 'meetings', 'commands')
 EVENTS_KEPT = 30 * 24 * 3600
+HAND = 'by hand'
+"""The account lock's role while a person plays in the bot's VM."""
 
 SCHEMA = """
 create table if not exists meta(key text primary key, value text);
@@ -92,7 +94,8 @@ create index if not exists events_at on events(at);
 JSON_COLUMNS = {'definition', 'rules', 'args', 'rests', 'info', 'data',
                 'result', 'problems', 'roles', 'edited'}
 ADDED_COLUMNS = {'farms': {'problems': 'text'}, 'groups': {'source': 'text'},
-                 'homes': {'vm_type': 'text', 'host': 'text'}}
+                 'homes': {'vm_type': 'text', 'host': 'text', 'role': 'text'},
+                 'roles': {'kind': 'text'}}
 """columns added since a table was first made (added to old files)"""
 JOB_STATES = ('queued', 'running', 'cancelling', 'done', 'failed',
               'cancelled', 'lost')
@@ -281,21 +284,26 @@ class PlannerStore(Store):
                     self.db.execute(
                         'insert into homes(vm, farm, account, phase, '
                         'hand_until, grp, notes, roles, source, edited, '
-                        'vm_type, host) values (?,?,?,?,?,?,?,?,?,?,?,?)',
+                        'vm_type, host, role) values '
+                        '(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                         (vm, name, b.get('account'), b.get('phase'),
                          b.get('hand_until'), b.get('group'), b.get('notes'),
                          self._j(b.get('roles') or []),
                          b.get('source') or 'farm',
                          self._j(b.get('edited') or []),
-                         b.get('vm_type') or 'windows', b.get('host')))
+                         b.get('vm_type') or 'windows', b.get('host'),
+                         b.get('role')))
                 for r, rd in roles.items():
                     self.db.execute(
-                        'insert into roles values (?,?,?,?,?,?,?,?,?)',
+                        'insert into roles(name, farm, grp, account, vm, '
+                        'script, args, rests, definition, kind) values '
+                        '(?,?,?,?,?,?,?,?,?,?)',
                         (r, name, rd.get('group'), rd.get('account'),
                          rd.get('vm'), rd.get('script'),
                          self._j(rd.get('args') or []),
                          self._j(rd.get('rests') or []),
-                         self._j(rd.get('definition') or {})))
+                         self._j(rd.get('definition') or {}),
+                         rd.get('kind') or r))
                 self.db.execute('commit')
             except BaseException:
                 self.db.execute('rollback')

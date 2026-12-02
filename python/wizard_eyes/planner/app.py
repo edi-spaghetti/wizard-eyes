@@ -69,8 +69,11 @@ def overview(store: PlannerStore) -> dict:
         seen = max(float(entry.get('alive') or 0),
                    float(entry.get('updated') or 0))
         place = places.get(r['name']) or {}
+        kind = r.get('kind') or r['name']
         roles.append({
-            'name': r['name'], 'farm': r['farm'], 'group': r['grp'],
+            'name': r['name'], 'kind': kind,
+            'label': r['name'] if kind == r['name'] else f"{kind}@{r['vm']}",
+            'farm': r['farm'], 'group': r['grp'],
             'account': r['account'], 'script': r['script'],
             'preferred_vm': r['vm'], 'rests': r['rests'],
             'wanted': farms_mod.wanted(farm_dirs.get(r['farm'], ''),
@@ -98,9 +101,16 @@ def overview(store: PlannerStore) -> dict:
         v['code_label'] = code_mod.label((v['info'] or {}).get('code'))
     by_name = {r['name']: r for r in roles}
     homes = store.homes()
+    defs = {f['name']: f['definition'] or {} for f in store.farms()}
     for h in homes:
         h['vm_state'] = (vms.get(h['vm']) or {}).get('state')
-        h['runs'] = [{'role': n, 'heard': by_name[n]['heard'],
+        d = defs.get(h['farm']) or {}
+        # the roles it could be given (page bots; farm.json bots' are fixed)
+        h['role_options'] = [] if h['source'] == 'farm' else [
+            {'name': n, 'why': farms_mod.unfit(d, n, h)}
+            for n in sorted(d.get('roles') or {})]
+        h['runs'] = [{'role': n, 'label': by_name[n]['label'],
+                      'heard': by_name[n]['heard'],
                       'state': (by_name[n]['state'] or {}).get('state')}
                      for n in h['roles'] or [] if n in by_name]
         for n in h['roles'] or []:
@@ -257,7 +267,9 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     @app.get('/api/overview')
     async def api_overview():
-        return await call(overview, store)
+        o = await call(overview, store)
+        o['setup'] = getattr(app.state, 'wizard', None) is not None
+        return o
 
     @app.get('/api/farms')
     async def api_farms():
@@ -274,7 +286,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     # --------------------------- bots (one per VM) and groups, edited
     # (into the farm's farm.local.json: see farms)
     BOT_FIELDS = ('phase', 'hand_until', 'group', 'account', 'notes',
-                  'vm_type', 'host')
+                  'vm_type', 'host', 'role')
     this_host = socket.gethostname().lower()
     RULE_FIELDS = tuple(farms_mod.RULES) + ('module',)
 

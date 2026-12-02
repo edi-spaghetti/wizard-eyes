@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from .. import game_status
-from .store import LockConflict, PlannerStore
+from .store import HAND, LockConflict, PlannerStore
 
 logger = logging.getLogger('wizard_eyes.planner.watch')
 
@@ -258,8 +258,11 @@ class Watcher:
             elif silent:
                 lock = next((lk for lk in self.store.locks()
                              if lk['account'] == account), None)
-                if lock and (state in GONE_STATES
-                             or vm_states.get(lock['vm']) == 'off'):
+                # (a person playing by hand holds it until Done: a bot that
+                # stopped earlier there must not let it go)
+                if lock and lock['role'] != HAND and (
+                        state in GONE_STATES
+                        or vm_states.get(lock['vm']) == 'off'):
                     self.store.release_account(
                         account, f'{name} {state or "silent"}, '
                                  f"VM {vm_states.get(lock['vm'])}")

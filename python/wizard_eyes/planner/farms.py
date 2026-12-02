@@ -44,6 +44,23 @@ sees the same farm::
 A ``bots`` entry for a VM no role names is a bot with no scripts yet (made
 on the page); a ``groups`` entry overrides a farm.json group's rules, or
 is a group of its own.
+
+**Roles a bot can be given** (user, 2026-12-02): every farm.json role is
+also a job description others may take: its script, args and
+``requires``::
+
+    "roles": {"mixer": {"script": "...", "args": [...],
+                        "requires": {"members": true, "vm_types": ["windows"]}}}
+
+A bot made on the page gets one (``bots.<vm>.role``; picked by hand on the
+page, changed only while it isn't running). Two bots may have the same
+role: the one a page bot runs is named after its VM (heartbeats, logs,
+account locks: ``wizard-eyes-vm9``), its ``kind`` the catalog role
+(shown as ``mixer@wizard-eyes-vm9``). In its args ``{account}`` and
+``{account:<its kind>}`` are its own account, and ``{account:<other
+role>}`` the account of the bot in its group with that role (the
+PowerShell side expands them). A farm.json role that names a VM is that
+VM's bot's own, as before.
 """
 import json
 import os
@@ -106,6 +123,45 @@ def rests(args: List[str]) -> List[dict]:
     return out
 
 
+def requires(definition: dict) -> dict:
+    """What a catalog role asks of the bot that takes it: ``members`` (its
+    account has membership) and ``vm_types`` (its VM is one of)."""
+    req = definition.get('requires') or {}
+    out = {}
+    if req.get('members'):
+        out['members'] = True
+    if req.get('vm_types'):
+        out['vm_types'] = [str(t) for t in req['vm_types']]
+    return out
+
+
+def is_member(definition: dict, account: Optional[str]) -> Optional[bool]:
+    """farm.json ``accounts.<name>.members`` (not said: a member; no
+    account yet: not known)."""
+    if not account:
+        return None
+    a = (definition.get('accounts') or {}).get(account) or {}
+    return True if a.get('members') is None else bool(a['members'])
+
+
+def unfit(definition: dict, role: str, bot: dict) -> List[str]:
+    """Why ``bot`` can't take catalog role ``role`` (empty: it can)."""
+    rd = (definition.get('roles') or {}).get(role)
+    if rd is None:
+        return [f'no role {role}']
+    req = requires(rd)
+    why = []
+    vm_type = bot.get('vm_type') or DEFAULT_VM_TYPE
+    if req.get('vm_types') and vm_type not in req['vm_types']:
+        why.append(f"{role} runs on {' / '.join(req['vm_types'])} VMs, "
+                   f"not {vm_type}")
+    if req.get('members') and is_member(definition, bot.get('account')) \
+            is False:
+        why.append(f"{role} needs membership: {bot.get('account')} is a "
+                   'free account')
+    return why
+
+
 def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     """A farm as the planner keeps it: name, folder, state_dir, definition,
     roles, groups, bots, and ``problems`` (what breaks the one bot per VM
@@ -144,7 +200,31 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
         roles[name] = {'vm': r.get('vm'), 'script': r.get('script'),
                        'args': args, 'account': accounts.get(name),
                        'group': group, 'rests': rests(args),
-                       'definition': r}
+                       'definition': r, 'kind': name}
+    catalog = {name: {'name': name, 'script': r['script'],
+                      'requires': requires(r['definition']),
+                      'home': r['vm']} for name, r in roles.items()}
+
+    # a page bot's role (bots.<vm>.role): run under its VM's name
+    farm_homes = {r['vm'] for r in roles.values() if r['vm']}
+    for vm, lb in local_bots.items():
+        kind = (lb or {}).get('role')
+        if not kind:
+            continue
+        if vm in farm_homes:
+            problems.append(f"{vm}'s bot has roles in farm.json: its role "
+                            f'{kind} on the page is left out')
+        elif kind not in catalog:
+            problems.append(f"{vm}'s role {kind} isn't in farm.json")
+        elif vm in roles:
+            problems.append(f'{vm} is also a role name in farm.json')
+        else:
+            c = roles[kind]
+            roles[vm] = {'vm': vm, 'script': c['script'],
+                         'args': list(c['args']),
+                         'account': accounts.get(vm) or lb.get('account'),
+                         'group': None, 'rests': rests(c['args']),
+                         'definition': c['definition'], 'kind': kind}
 
     # the bots: one per VM a role names, + the page's own
     bots: Dict[str, dict] = {}
@@ -153,7 +233,8 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
             continue
         b = bots.setdefault(r['vm'], {'vm': r['vm'], 'roles': [],
                                       'accounts': [], 'groups': [],
-                                      'source': 'farm'})
+                                      'source': 'local' if r['kind'] != name
+                                      else 'farm'})
         b['roles'].append(name)
         for k, v in (('accounts', r['account']), ('groups', r['group'])):
             if v and v not in b[k]:
@@ -195,6 +276,11 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
         b['host'] = lb.get('host') or None
         b['hand_until'] = lb.get('hand_until')
         b['notes'] = lb.get('notes')
+        b['role'] = roles[vm]['kind'] if vm in roles and \
+            roles[vm]['kind'] != vm else None
+        if b['role']:
+            for why in unfit(d, b['role'], b):
+                problems.append(f'{vm}: {why}')
         b.setdefault('edited', [])
         if b['group'] and b['group'] not in groups:
             problems.append(f"{vm}'s group {b['group']} doesn't exist")
@@ -210,7 +296,7 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     return {'name': d.get('name') or folder.name, 'folder': str(folder),
             'state_dir': str(engine / d.get('state_dir', 'data/botfarm')),
             'definition': d, 'roles': roles, 'groups': groups, 'bots': bots,
-            'problems': problems}
+            'catalog': catalog, 'problems': problems}
 
 
 def import_farm(store: PlannerStore, folder: Union[str, Path],
@@ -286,10 +372,21 @@ def _reload(store: PlannerStore, f: dict) -> dict:
     return import_farm(store, f['folder'], state_dir=f['state_dir'])
 
 
+def running(store: PlannerStore, vm: str) -> bool:
+    """A page bot's script (named after its VM) heard from lately."""
+    from .watch import GONE_STATES, SILENT_AFTER
+    entry = store.bots().get(vm) or {}
+    seen = max(float(entry.get('alive') or 0),
+               float(entry.get('updated') or 0))
+    state = (entry.get('state') or {}).get('state')
+    return bool(seen) and store.clock() - seen <= SILENT_AFTER and \
+        state not in GONE_STATES
+
+
 def _check_bot_fields(fields: dict, farm: dict, vm: str):
     """(empty values: cleared, nothing to check)"""
     unknown = set(fields) - {'phase', 'hand_until', 'group', 'account',
-                             'notes', 'vm_type', 'host'}
+                             'notes', 'vm_type', 'host', 'role'}
     if unknown:
         raise FarmEditRefused(f"can't set {', '.join(sorted(unknown))} on a "
                               'bot')
@@ -316,6 +413,21 @@ def _check_bot_fields(fields: dict, farm: dict, vm: str):
             if other != vm and b['account'] == account:
                 raise FarmEditRefused(f'account {account} already lives in '
                                       f'{other}: one VM per bot')
+    cur = farm['bots'].get(vm) or {}
+    role = fields['role'] if 'role' in fields else cur.get('role')
+    if role:
+        if 'role' in fields and cur.get('source') == 'farm':
+            raise FarmEditRefused(
+                f"{vm}'s bot has its roles in farm.json "
+                f"({', '.join(cur.get('roles') or [])}): change them there")
+        if role not in farm['catalog']:
+            raise FarmEditRefused(f"no role {role} in {farm['name']} (has: "
+                                  f"{', '.join(sorted(farm['catalog']))})")
+        bot = {'vm_type': fields.get('vm_type') or cur.get('vm_type'),
+               'account': account or cur.get('account')}
+        why = unfit(farm['definition'], role, bot)
+        if why:
+            raise FarmEditRefused(f"{vm} can't take it: {'; '.join(why)}")
 
 
 def add_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
@@ -369,6 +481,10 @@ def set_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
                 v['state'] in ('running', 'off', 'saved'):
             raise FarmEditRefused(f"{vm} is built: its VM type and host "
                                   'stay as they are')
+    if 'role' in fields and (fields['role'] or None) != b.get('role') \
+            and running(store, vm):
+        raise FarmEditRefused(f"{vm}'s bot is running {b.get('role')}: "
+                              'stop it before giving it another role')
 
     def change(local):
         entry = local.setdefault('bots', {}).setdefault(vm, {})
@@ -403,10 +519,13 @@ def remove_bot(store: PlannerStore, vm: str,
     b = load(f['folder'])['bots'].get(vm)
     if not b:
         raise FarmEditRefused(f'no bot lives in {vm}')
-    if b['roles']:
+    if b['source'] == 'farm':
         raise FarmEditRefused(f"{vm}'s bot has roles in farm.json "
                               f"({', '.join(b['roles'])}): take them out "
                               'there (or set its phase to retired)')
+    if running(store, vm):
+        raise FarmEditRefused(f"{vm}'s bot is running: stop it first")
+
     def change(local):
         (local.get('bots') or {}).pop(vm, None)
         (local.get('accounts') or {}).pop(vm, None)
