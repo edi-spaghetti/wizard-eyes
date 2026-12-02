@@ -193,6 +193,17 @@ function Get-AccountTeleports($Farm, [string]$Role) {
     @($t)
 }
 
+# Has the account that plays the role membership? farm.json "accounts": {"<name>": {"members": false}} for a free
+# account (user, 2026-12-02: rawdogxtreme, vm9); not said = a member. A free account's bot logs in on a free world
+# (the engine: WIZARD_EYES_MEMBERS=0, login.use_free_world).
+function Test-AccountMember($Farm, [string]$Role) {
+    $acct = Get-Account $Farm $Role -Quiet
+    if (-not $acct -or -not $Farm.Def.accounts) { return $true }
+    $a = $Farm.Def.accounts.$acct
+    if (-not $a -or $null -eq $a.members) { return $true }
+    [bool]$a.members
+}
+
 # the batch file a role's scheduled task runs in its VM (sent at every start)
 function Get-RoleCmd($Farm, $Role) {
     if (Test-LinuxVm $Role.Vm) { return Get-RoleSh $Farm $Role }
@@ -211,6 +222,7 @@ function Get-RoleCmd($Farm, $Role) {
         'rem the engine sends a heartbeat as this role (wizard_eyes.heartbeat)'
         "set WIZARD_EYES_ROLE=$($Role.Name)"
         "set WIZARD_EYES_COORDINATOR=$(Get-GuestCoordination $Farm)"
+        "set WIZARD_EYES_MEMBERS=$(if (Test-AccountMember $Farm $Role.Name) { 1 } else { 0 })"
         'rem bots only run while Num Lock (or Caps Lock) is on'
         'powershell -NoProfile -Command "if(-not [console]::NumberLock){(New-Object -ComObject WScript.Shell).SendKeys(''{NUMLOCK}'')}"'
         "cd /d $repo"
@@ -236,6 +248,7 @@ function Get-RoleSh($Farm, $Role) {
         "export PYTHONPATH=$(& $q "$engine/python:$repo") PYTHONUNBUFFERED=1"
         '# the engine sends a heartbeat as this role (wizard_eyes.heartbeat)'
         "export WIZARD_EYES_ROLE=$(& $q $Role.Name) WIZARD_EYES_COORDINATOR=$(& $q (Get-GuestCoordination $Farm))"
+        "export WIZARD_EYES_MEMBERS=$(if (Test-AccountMember $Farm $Role.Name) { 1 } else { 0 })"
         'export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"'
         "cd $(& $q $repo) || exit 1"
         '# bots only run while Num Lock (or Caps Lock) is on'

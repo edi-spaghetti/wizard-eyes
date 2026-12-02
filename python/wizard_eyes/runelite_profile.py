@@ -296,6 +296,33 @@ def fix_profile(path: str, rules: List['Rule']) -> List[str]:
     return changed
 
 
+def set_values(path: str, values: Dict[str, str]) -> List[str]:
+    """Set keys of a profile file (added if missing). Returns the keys
+    changed. Not while RuneLite runs (it writes its settings as it closes)."""
+    with open(path, 'r', encoding='utf-8', newline='') as f:
+        text = f.read()
+    newline = '\r\n' if '\r\n' in text else '\n'
+    lines = text.split(newline)
+    changed = []
+    for key, value in values.items():
+        for i, line in enumerate(lines):
+            if not line.startswith('#') and line.split('=', 1)[0] == key:
+                if line != f'{key}={value}':
+                    lines[i] = f'{key}={value}'
+                    changed.append(key)
+                break
+        else:
+            if lines and lines[-1] == '':
+                lines.insert(len(lines) - 1, f'{key}={value}')
+            else:
+                lines.append(f'{key}={value}')
+            changed.append(key)
+    if changed:
+        with open(path, 'w', encoding='utf-8', newline='') as f:
+            f.write(newline.join(lines))
+    return changed
+
+
 # --------------------------------------------------------------------------
 # checking settings
 # --------------------------------------------------------------------------

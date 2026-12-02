@@ -89,6 +89,9 @@ TEMPLATES = {
     # "Your account has been involved in serious rule breaking." (a ban;
     # the first line, which other account blocks start the same way)
     'login_banned': 'login/banned.npy',
+    # "You need a members' account to use this world." (a free account on a
+    # members' world); shipped with the code, in login_templates/
+    'login_members_world': 'login/members_world.npy',
     # existing engine assets, only visible once in game
     'ingame_logout_tab': 'tabs/logout.npy',
     'ingame_combat_tab': 'tabs/combat.npy',
@@ -589,6 +592,52 @@ def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
         time.sleep(1)
 
 
+# --------------------------------------------------------------------------
+# membership: a free account plays on free worlds
+# --------------------------------------------------------------------------
+
+FREE_WORLDS = (301, 308, 316, 326, 335)
+"""Long-standing free-to-play worlds (no skill total, no PvP)."""
+
+
+def members() -> bool:
+    """Has the account membership? The farm says so per account (farm.json
+    "accounts".<name>.members, false for a free account): the bot's start
+    script sets WIZARD_EYES_MEMBERS. Unset: a member, as the farm's accounts
+    have been."""
+    return os.environ.get('WIZARD_EYES_MEMBERS', '1').strip().lower() not in (
+        '0', 'false', 'no')
+
+
+def free_world(username: str) -> int:
+    """The free world this account plays on: WIZARD_EYES_WORLD if set,
+    else one of :data:`FREE_WORLDS`, the same one each time for an account."""
+    w = os.environ.get('WIZARD_EYES_WORLD', '').strip()
+    if w.isdigit():
+        return int(w)
+    return FREE_WORLDS[sum(map(ord, username.lower())) % len(FREE_WORLDS)]
+
+
+def use_free_world(username: str) -> Optional[int]:
+    """A free account: RuneLite's next start goes to a free world (its
+    Default World plugin, in the active profile). RuneLite must be closed.
+    Returns the world, or None when there's no profile to set it in."""
+    from .runelite_profile import active_profile, set_values
+    profile = active_profile()
+    if not profile or not os.path.isfile(profile.path):
+        logger.warning('No active RuneLite profile: the free world is not set')
+        return None
+    world = free_world(username)
+    changed = set_values(profile.path, {
+        'runelite.defaultworldplugin': 'true',
+        'defaultworld.defaultWorld': str(world),
+        'defaultworld.useLastWorld': 'false'})
+    if changed:
+        logger.info(f'Free account: RuneLite starts on world {world} '
+                     f'(profile {profile.name})')
+    return world
+
+
 BOLT_TITLE = 'Bolt Launcher'
 BOLT_APP = 'com.adamcake.Bolt'
 
@@ -651,6 +700,8 @@ def launch_from_bolt(username: str, timeout: float = 120) -> ClientWindow:
 
 
 def launch_from_launcher(username: str, timeout: float = 120) -> ClientWindow:
+    if not members():
+        use_free_world(username)
     if desktop.LINUX:
         return launch_from_bolt(username, timeout)
     ensure_runelite_selected()
@@ -725,6 +776,7 @@ def classify(img: numpy.ndarray) -> Tuple[str, Optional[Match]]:
         if m:
             return 'in_game', m
     for state, name in (('banned', 'login_banned'),
+                        ('members_world', 'login_members_world'),
                         ('lobby', 'lobby_click_to_play'),
                         ('eula', 'login_eula_accept'),
                         ('login', 'login_play_now'),
@@ -870,6 +922,9 @@ def log_in(window: ClientWindow, timeout: float = 300,
             return window
         if state == 'banned':
             raise AccountBanned(BANNED_TEXT)
+        if state == 'members_world':
+            raise MembersWorld("the client is on a members' world and the "
+                               'account has no membership')
         if state == 'client_updated':
             raise ClientOutdated('the game has been updated, the client '
                                  'needs restarting')
@@ -924,6 +979,11 @@ BANNED_TEXT = ('the account is banned (login screen: "Your account has been '
                'involved in serious rule breaking.")')
 
 
+class MembersWorld(LoginError):
+    """A free account's client is on a members' world: it can't get in
+    there. The client is restarted on a free world (:func:`use_free_world`)."""
+
+
 class AccountBanned(LoginError):
     """The login screen says the account is banned: nothing will get in."""
 
@@ -956,7 +1016,7 @@ def ensure_logged_in(username: str, timeout: float = 300) -> ClientWindow:
     else:
         window = launch_from_launcher(username)
         logger.info(f'RuneLite started for {username}')
-    stuck, waiting = False, None
+    stuck, waiting, moved = False, None, False
     while True:
         try:
             if window is None:
@@ -966,7 +1026,16 @@ def ensure_logged_in(username: str, timeout: float = 300) -> ClientWindow:
         except LoginError as e:
             if isinstance(e, AccountBanned):
                 raise
-            if isinstance(e, ClientOutdated) or waiting:
+            if isinstance(e, MembersWorld):
+                if members() or moved:
+                    # the farm says it's a member (membership ended?), or a
+                    # free world didn't help: a person must look
+                    raise MembersWorld(
+                        f'{e}: the farm has {username} as a member (farm.json '
+                        '"accounts" members); membership ended?' if members()
+                        else f'{e}, also after moving it to a free world')
+                moved, again = True, False
+            elif isinstance(e, ClientOutdated) or waiting:
                 # RuneLite itself may need a while after a game update, so
                 # whatever goes wrong now is tried again
                 again = waiting is not None
