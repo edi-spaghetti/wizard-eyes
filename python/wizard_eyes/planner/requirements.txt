@@ -3,3 +3,4 @@
 fastapi>=0.115
 uvicorn>=0.32
 segno>=1.6        # QR codes (the setup page's phone link)
+pillow>=11        # the VMs' live screens (JPEGs for the page / app)

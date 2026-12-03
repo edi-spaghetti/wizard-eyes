@@ -331,7 +331,7 @@ function renderPhone() {
       : `<div class="row"><button class="main" id="phoneserve">Serve the planner</button><span class="detail">at https://${esc(p.dns)}:${esc(p.port)} (your Tailscale devices only)</span></div>`);
   const seen = state.phone_seen;
   if (p.served && seen) html += step(true, 'Your phone', `<div class="detail">Last here ${esc(new Date(seen.at * 1000).toLocaleString())}: ${esc(seen.device)} (${esc(seen.via)})${seen.who ? ', ' + esc(seen.who) : ''}.</div>
-      <details><summary class="detail">Another phone: its QR code</summary><div id="qr" style="width:220px"></div>
+      <details id="qrfold"${qrOpen ? ' open' : ''}><summary class="detail">Another phone: its QR code</summary><div id="qr" style="width:220px"></div>
       <div class="detail">The code holds the planner's key: don't share it.</div></details>`);
   else if (p.served) html += step(false, 'Your phone', `<ol class="how">
       <li>Scan this with the phone's camera. It checks Tailscale on the phone first: not installed, it sends you to the store;
@@ -339,7 +339,12 @@ function renderPhone() {
       <li>Once the phone can reach the planner, it opens it there and remembers the key; this step then shows as done.</li></ol>
       <div id="qr" style="width:220px"></div>
       <div class="detail">The code holds the planner's key: don't share it.</div>`);
+  // (the page redraws every few seconds: never under an open QR code, and
+  // the fold stays as it was left)
+  if (box.innerHTML && qrOpen && $('qrfold')) return;
   box.innerHTML = html;
+  const fold = $('qrfold');
+  if (fold) fold.addEventListener('toggle', () => { qrOpen = fold.open; });
   if (p.served) {
     if (qrFor === p.url) { $('qr').innerHTML = qrSvg; return; }
     qrFor = p.url;
@@ -347,7 +352,7 @@ function renderPhone() {
       .then(svg => { qrSvg = svg; const q = $('qr'); if (q) q.innerHTML = svg; });
   }
 }
-let qrSvg = '';
+let qrSvg = '', qrOpen = false;
 
 async function load() { state = await api('/api/setup/state'); render(); }
 document.addEventListener('DOMContentLoaded', () => {

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -36,6 +36,7 @@ from . import plugins as plugins_mod
 from . import schedule as schedule_mod
 from .jobs import Jobs
 from .store import PlannerStore
+from .screen import NoPicture, Screens
 from .timetable import Timetable
 from .watch import SILENT_AFTER
 
@@ -564,6 +565,28 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         return await call(jobs.create_vm, b['name'], b.get('template'),
                           b.get('farm'), b.get('host'), by(request, b),
                           _code(b))
+
+    screens = Screens()
+
+    @app.get('/api/vms/{vm}/screen.jpg')
+    async def api_vm_screen(vm: str):
+        """The VM's screen now (a JPEG, ~1 s fresh): read without touching
+        the VM (.screen). This PC's VMs, not templates."""
+        def go():
+            v = store.vm(vm)
+            if not v or v.get('template'):
+                raise KeyError(f'no VM {vm}')
+            if v.get('host') and v['host'].lower() != this_host:
+                raise farms_mod.FarmEditRefused(
+                    f"{vm} is on {v['host']}: other machines' screens are "
+                    'still to come')
+            return screens.picture(vm)
+        try:
+            jpeg = await call(go)
+        except NoPicture as e:
+            return JSONResponse({'error': str(e)}, 409)
+        return Response(jpeg, media_type='image/jpeg',
+                        headers={'Cache-Control': 'no-store'})
 
     @app.post('/api/vms/{vm}/{action}')
     async def api_vm_action(vm: str, action: str, request: Request):
