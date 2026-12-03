@@ -209,6 +209,7 @@ class Recorder:
         self.panel = PanelReader(self.client) if PanelReader else None
         self.last_panel_check = 0.0
         self.skills_seen = ''
+        self.last_capture = 0.0
         self.sync_requested = False
         self.last_signal = ''
         self.strip = None if args.no_overlay else StatusStrip(
@@ -378,7 +379,19 @@ class Recorder:
             tab = self.panel.open_tab(self.client.original_img)
             if tab != 'skills':
                 return False
-            levels = self.panel.read_skills(self.client.original_img)
+            img = self.client.original_img
+            # keep a picture of the tab for new digit templates: on the
+            # Sync button, or (at most once a minute) when a number has a
+            # digit with no template yet (e.g. a drained Hitpoints 4)
+            now = time.time()
+            if self.sync_requested or (
+                    now - self.last_capture >= 60
+                    and self.panel.unknown_digits(img)):
+                self.last_capture = now
+                saved = self.panel.save_capture(
+                    img, 'sync' if self.sync_requested else 'unknown-digit')
+                self.client.logger.info(f'Route recorder: saved {saved}')
+            levels = self.panel.read_skills(img)
         except Exception as e:
             self.client.logger.debug(f'Route recorder: panel: {e!r}')
             return False

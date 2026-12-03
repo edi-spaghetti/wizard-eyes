@@ -172,11 +172,77 @@ class PanelReader:
                 mask = yellow_text(img[cy + box[1]:cy + box[3],
                                        cx + box[0]:cx + box[2]])
                 text = self.read_number(mask)
-                if text.isdigit() and 1 <= int(text) <= 99:
+                # every glyph must be a known digit (a 14 with no 4
+                # template would otherwise read as 1)
+                if text.isdigit() and 1 <= int(text) <= 99 and \
+                        len(text) == self._glyph_count(mask):
                     levels[name] = int(text)
         if len(levels) == len(SKILLS):
             return self._checked(img, levels)
-        return self._read_skills_fixed(img, levels)
+        levels = self._read_skills_fixed(img, levels)
+        if levels and found:
+            # read with help (and the total agreed): learn the new digits
+            self._learn(img, found, levels)
+        return levels
+
+    TOP_BOX = (64, 4, 100, 30)
+    """The current (boosted / drained) level, relative to a cell."""
+
+    def _glyph_count(self, mask: numpy.ndarray) -> int:
+        from .glyphs import components
+        return len(components(mask, 6))
+
+    def unknown_digits(self, img: numpy.ndarray) -> bool:
+        """Is any number on the open Skills tab (base or current level)
+        made of a digit there is no template for yet?"""
+        boxes = [self.layout['skill_cells']['level_box'], self.TOP_BOX]
+        for cx, cy in self.find_cells(img):
+            for b in boxes:
+                mask = yellow_text(img[cy + b[1]:cy + b[3],
+                                       cx + b[0]:cx + b[2]])
+                if len(self.read_number(mask)) < self._glyph_count(mask):
+                    return True
+        return False
+
+    def save_capture(self, img: numpy.ndarray, why: str) -> Optional[str]:
+        """The side panel as a PNG in ``captures/`` (at most 50 kept), for
+        cutting new templates from."""
+        if self.origin is None:
+            return None
+        import time
+        ox, oy = self.origin
+        folder = os.path.join(self.dir, 'captures')
+        os.makedirs(folder, exist_ok=True)
+        old = sorted(os.listdir(folder))
+        for name in old[:max(0, len(old) - 49)]:
+            os.remove(os.path.join(folder, name))
+        path = os.path.join(folder, time.strftime('%Y%m%d-%H%M%S')
+                            + f'-{why}.png')
+        cv2.imwrite(path, img[max(0, oy - 560):oy + 140,
+                              max(0, ox):ox + 470, :3])
+        return path
+
+    def _learn(self, img: numpy.ndarray, found, levels: Dict[str, int]):
+        """Base levels the templates couldn't read but the (total-checked)
+        fallback did: keep their digits as new templates."""
+        from .glyphs import components
+        box = self.layout['skill_cells']['level_box']
+        ddir = os.path.join(self.dir, 'skill_digits')
+        os.makedirs(ddir, exist_ok=True)
+        for name, (cx, cy) in zip(SKILLS, found):
+            mask = yellow_text(img[cy + box[1]:cy + box[3],
+                                   cx + box[0]:cx + box[2]])
+            text = str(levels[name])
+            if self.read_number(mask) == text:
+                continue
+            parts = components(mask, 6)
+            if len(parts) != len(text):
+                continue
+            for ch, (x1, y1, x2, y2) in zip(text, parts):
+                glyph = numpy.pad(mask[y1:y2, x1:x2], 2)
+                n = sum(1 for d, _ in self.digits if d == ch)
+                cv2.imwrite(os.path.join(ddir, f'{ch}_auto{n}.png'), glyph)
+                self.digits.append((ch, glyph))
 
     def _checked(self, img, levels: Dict[str, int]) -> Dict[str, int]:
         levels['total'] = sum(levels.values())
