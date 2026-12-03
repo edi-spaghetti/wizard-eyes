@@ -127,7 +127,7 @@ class StatusStrip:
             if on_sync is not None:
                 # re-read the Skills tab (if open) and ask for a page update
                 self.sync_button = tk.Label(
-                    self.window, text='Sync', bg='#2f5d3a', fg='white',
+                    self.window, text='Sync levels', bg='#2f5d3a', fg='white',
                     padx=8, font=font, cursor='hand2')
                 self.sync_button.bind('<Button-1>', lambda _e: on_sync())
                 self.sync_button.pack(side='right', fill='y', padx=(0, 2))

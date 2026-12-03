@@ -23,6 +23,8 @@ from .file_path_utils import get_root
 
 LAYOUT = 'good-1920x1200'
 GLYPH_DISTANCE = 5.0
+CELL_MATCH = 0.9
+DIGIT_MATCH = 0.75
 MATCH = 0.7
 
 SKILLS = ('attack', 'hitpoints', 'mining', 'strength', 'agility', 'smithing',
@@ -67,6 +69,67 @@ class PanelReader:
         if os.path.exists(path):
             from .glyphs import GlyphReader
             self.glyphs = GlyphReader(path)
+        # templates: one skill cell (frame + slash) and the yellow digits
+        self.cell = self.cell_mask = None
+        if os.path.exists(os.path.join(self.dir, 'skill_cell.png')):
+            self.cell = cv2.imread(os.path.join(self.dir, 'skill_cell.png'))
+            self.cell_mask = cv2.imread(
+                os.path.join(self.dir, 'skill_cell_mask.png'),
+                cv2.IMREAD_GRAYSCALE)
+        self.digits = []
+        ddir = os.path.join(self.dir, 'skill_digits')
+        if os.path.isdir(ddir):
+            for name in sorted(os.listdir(ddir)):
+                t = cv2.imread(os.path.join(ddir, name), cv2.IMREAD_GRAYSCALE)
+                if t is not None:
+                    self.digits.append((name[0], t))
+
+    def find_cells(self, img: numpy.ndarray):
+        """The 24 skill cells (x, y of each cell's top left), found by the
+        shape of the cell (its frame and the slash between the two numbers),
+        row by row; [] when they aren't all there."""
+        if self.cell is None or self.origin is None:
+            return []
+        ox, oy = self.origin
+        x1, y1 = max(0, ox), max(0, oy - 560)
+        area = img[y1:oy, x1:ox + 470, :3]
+        if area.shape[0] < self.cell.shape[0] or \
+                area.shape[1] < self.cell.shape[1]:
+            return []
+        res = cv2.matchTemplate(area, self.cell, cv2.TM_CCORR_NORMED,
+                                mask=self.cell_mask)
+        res = numpy.nan_to_num(res)
+        found = []
+        h, w = self.cell.shape[:2]
+        for _ in range(len(SKILLS)):
+            _, best, _, (mx, my) = cv2.minMaxLoc(res)
+            if best < CELL_MATCH:
+                break
+            found.append((x1 + mx, y1 + my))
+            res[max(0, my - h // 2):my + h // 2,
+                max(0, mx - w // 2):mx + w // 2] = 0
+        if len(found) != len(SKILLS):
+            return []
+        # row by row: rows are a cell height apart
+        top = min(p[1] for p in found)
+        found.sort(key=lambda p: (round((p[1] - top) / h), p[0]))
+        return found
+
+    def read_number(self, mask: numpy.ndarray) -> str:
+        """Digits in a binary mask by template matching, left to right."""
+        hits = []
+        for digit, t in self.digits:
+            if mask.shape[0] < t.shape[0] or mask.shape[1] < t.shape[1]:
+                continue
+            res = cv2.matchTemplate(mask, t, cv2.TM_CCOEFF_NORMED)
+            ys, xs = numpy.where(res >= DIGIT_MATCH)
+            hits += [(float(res[y, x]), int(x), digit, t.shape[1])
+                     for y, x in zip(ys, xs)]
+        chosen = []
+        for score, x, digit, w in sorted(hits, reverse=True):
+            if all(abs(x - cx) >= 0.6 * min(w, cw) for _, cx, _, cw in chosen):
+                chosen.append((score, x, digit, w))
+        return ''.join(d for _, _, d, _ in sorted(chosen, key=lambda c: c[1]))
 
     def locate(self, img: numpy.ndarray) -> bool:
         gray = cv2.cvtColor(img[..., :3], cv2.COLOR_BGR2GRAY)
@@ -95,7 +158,37 @@ class PanelReader:
         return None
 
     def read_skills(self, img: numpy.ndarray) -> Dict[str, int]:
-        """Base levels from the open Skills tab, plus 'total' (sum)."""
+        """Base levels from the open Skills tab, plus 'total' (sum).
+
+        Each cell is found by its shape and its base level read by digit
+        template matching; only digits without a template fall back to
+        glyph matching / tesseract. The sum must match the tab's own total
+        (when it reads), else nothing is returned."""
+        levels = {}
+        found = self.find_cells(img)
+        if found and self.digits:
+            box = self.layout['skill_cells']['level_box']
+            for name, (cx, cy) in zip(SKILLS, found):
+                mask = yellow_text(img[cy + box[1]:cy + box[3],
+                                       cx + box[0]:cx + box[2]])
+                text = self.read_number(mask)
+                if text.isdigit() and 1 <= int(text) <= 99:
+                    levels[name] = int(text)
+        if len(levels) == len(SKILLS):
+            return self._checked(img, levels)
+        return self._read_skills_fixed(img, levels)
+
+    def _checked(self, img, levels: Dict[str, int]) -> Dict[str, int]:
+        levels['total'] = sum(levels.values())
+        shown = self._total(img)
+        if shown is not None and shown != levels['total']:
+            return {}       # a misread level: the tab's own total disagrees
+        return levels
+
+    def _read_skills_fixed(self, img: numpy.ndarray,
+                           known: Dict[str, int]) -> Dict[str, int]:
+        """The cells at fixed places below the tab strip; levels already
+        read by templates (``known``) are kept."""
         from PIL import Image
         from tesserocr import PSM
         cells = self.layout.get('skills')
@@ -105,9 +198,11 @@ class PanelReader:
         x1, y1 = ox + cells['x'], oy + cells['y']
         cw, ch = cells['w'], cells['h']
         part = cells['level_box']     # where the "base level" number sits
-        levels = {}
+        levels = dict(known)
         ocr = self.client.ocr
         for i, name in enumerate(SKILLS):
+            if name in levels:
+                continue
             r, c = divmod(i, 3)
             cx, cy = x1 + c * cw, y1 + r * ch
             crop = img[cy + part[1]:cy + part[3], cx + part[0]:cx + part[2]]
