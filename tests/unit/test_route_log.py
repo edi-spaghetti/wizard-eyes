@@ -120,6 +120,24 @@ class TestSplit(unittest.TestCase):
         self.assertIn('walking, not running', flags)
 
 
+class TestPause(unittest.TestCase):
+
+    def test_pause_is_a_gap(self):
+        recs = lines({'t': 0, 'tile': [3200, 3200, 0]},
+                     {'t': 0.6, 'tile': [3201, 3200, 0]},
+                     {'t': 1, 'event': 'pause'},
+                     {'t': 1, 'event': 'lost'},
+                     {'t': 600, 'event': 'resume'},
+                     {'t': 601, 'tile': [3300, 3300, 0]},
+                     {'t': 601.6, 'tile': [3301, 3300, 0]},
+                     {'t': 602, 'event': 'skills', 'levels': {'total': 52}})
+        samples, gaps, _ = load(recs)
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0].reason, 'paused')
+        kinds = [type(i).__name__ for i in split(samples, gaps)]
+        self.assertEqual(kinds, ['Leg', 'Leg'])
+
+
 class TestReport(unittest.TestCase):
 
     def test_report_runs(self):

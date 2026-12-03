@@ -10,9 +10,11 @@ File format, one JSON object per line:
 
 - ``{"t": 1733241600.5, "tile": [3222, 3218, 0]}``: the player was first
   seen on this tile at time ``t`` (only changes are written)
-- ``{"t": ..., "event": "start" | "stop" | "lost" | "found" | "state",
-  ...}``: recorder start/stop, coordinates unreadable / readable again,
-  login state while unreadable (``"state": "login"`` etc.)
+- ``{"t": ..., "event": "start" | "stop" | "lost" | "found" | "state" |
+  "pause" | "resume" | "skills", ...}``: recorder start/stop, coordinates
+  unreadable / readable again, login state while unreadable
+  (``"state": "login"`` etc.), paused by hand, skill levels read from the
+  Skills tab (``"levels": {"attack": 1, ..., "total": 32}``)
 """
 
 import json
@@ -203,11 +205,16 @@ def load(lines: Iterable[str]) -> Tuple[List[Sample], List[Gap], dict]:
         event = rec.get('event')
         if event == 'start' and not header:
             header = rec
-        elif event == 'lost':
+        elif event == 'lost' and lost_at is None:
             lost_at, reason = t, ''
-        elif event == 'state' and lost_at is not None:
+        elif event == 'pause':
+            if lost_at is None:
+                lost_at = t
+            reason = 'paused'
+        elif event == 'state' and lost_at is not None and \
+                reason != 'paused':
             reason = rec.get('state', '')
-        elif event in ('found', 'stop') and lost_at is not None:
+        elif event in ('found', 'resume', 'stop') and lost_at is not None:
             gaps.append(Gap(lost_at, t, reason))
             lost_at = None
     return samples, gaps, header

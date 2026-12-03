@@ -44,6 +44,13 @@ from wizard_eyes.route_log import (
     FORMAT_VERSION, Tile, TileFilter, Transport, cheb)
 
 
+try:
+    from wizard_eyes.side_panel import PanelReader
+except ImportError:     # (an engine without it: no skills reading)
+    PanelReader = None
+
+PANEL_EVERY = 3.0
+"""Seconds between looks at which side-panel tab is open."""
 LOST_RETRY = 2.0
 """Seconds between tries while the coordinates are unreadable (a bank or
 other interface over them, logged out)."""
@@ -88,10 +95,11 @@ class StatusStrip:
     """From the window's left edge: clear of the window title."""
     WIDTH = 720
 
-    def __init__(self, client: Client):
+    def __init__(self, client: Client, on_pause=None):
         self.client = client
         self.window = None
         self.label = None
+        self.button = None
         try:
             import tkinter as tk
             self.window = tk.Tk()
@@ -103,10 +111,17 @@ class StatusStrip:
                 self.window.attributes('-alpha', 0.85)
             except tk.TclError:
                 pass
+            font = ('DejaVu Sans Mono', 9)
+            if on_pause is not None:
+                # the strip's only control: pause / resume the recording
+                self.button = tk.Label(self.window, text='Pause', bg='#333',
+                                       fg='white', padx=8, font=font,
+                                       cursor='hand2')
+                self.button.bind('<Button-1>', lambda _e: on_pause())
+                self.button.pack(side='right', fill='y')
             self.label = tk.Label(self.window, bg='black', fg='#9fe89f',
-                                  anchor='w', padx=6,
-                                  font=('DejaVu Sans Mono', 9))
-            self.label.pack(fill='both', expand=True)
+                                  anchor='w', padx=6, font=font)
+            self.label.pack(side='left', fill='both', expand=True)
             self.place()
             self.window.deiconify()
             self.window.update()
@@ -120,11 +135,14 @@ class StatusStrip:
         self.window.geometry(f'{width}x{self.HEIGHT}'
                              f'+{x1 + self.LEFT}+{y1 + 1}')
 
-    def show(self, text: str, ok: bool = True):
+    def show(self, text: str, ok: bool = True, paused: bool = False):
         if self.window is None:
             return
         try:
-            self.label.config(text=text, fg='#9fe89f' if ok else '#ff8a7a')
+            colour = '#f0c850' if paused else '#9fe89f' if ok else '#ff8a7a'
+            self.label.config(text=text, fg=colour)
+            if self.button is not None:
+                self.button.config(text='Resume' if paused else 'Pause')
             self.place()
             self.window.update()
         except Exception:
@@ -172,7 +190,24 @@ class Recorder:
         self.last_jump = ''
         self.error = ''
         self.running = True
-        self.strip = None if args.no_overlay else StatusStrip(self.client)
+        self.paused = False
+        self.panel = PanelReader(self.client) if PanelReader else None
+        self.last_panel_check = 0.0
+        self.skills_seen = ''
+        self.strip = None if args.no_overlay else StatusStrip(
+            self.client, on_pause=self.toggle_pause)
+
+    def toggle_pause(self):
+        """The strip's button: nothing is read or written while paused (the
+        report shows the time as a gap)."""
+        self.paused = not self.paused
+        self.write(event='pause' if self.paused else 'resume')
+        if not self.paused:
+            # don't join up the walk before and after the pause
+            self.filter = TileFilter()
+            self.last_read = time.time()
+        self.client.logger.info(
+            'Route recorder: ' + ('paused' if self.paused else 'resumed'))
 
     def write(self, **record):
         record = {'t': round(time.time(), 2), **record}
@@ -250,10 +285,16 @@ class Recorder:
 
     def step(self):
         now = time.time()
+        if self.paused:
+            return
         if self.lost and now - self.last_attempt < LOST_RETRY:
             return      # (looking for the overlay again is slow)
         self.last_attempt = now
         raw = self.read_tile()
+        if self.panel and not self.error and \
+                now - self.last_panel_check >= PANEL_EVERY:
+            self.last_panel_check = now
+            self.check_panel()
         if raw is not None:
             self.last_read = now
             if self.lost:
@@ -283,8 +324,38 @@ class Recorder:
                     self.last_state = state
                     self.write(event='state', state=state)
 
+    def check_panel(self):
+        """Skills tab open: read the levels; new levels go into the
+        recording and ``data/routes/skills.json`` (for the route page)."""
+        try:
+            tab = self.panel.open_tab(self.client.original_img)
+            if tab != 'skills':
+                return
+            levels = self.panel.read_skills(self.client.original_img)
+        except Exception as e:
+            self.client.logger.debug(f'Route recorder: panel: {e!r}')
+            return
+        if not levels:
+            return
+        key = json.dumps(levels, sort_keys=True)
+        if key == self.skills_seen:
+            return
+        self.skills_seen = key
+        self.write(event='skills', levels=levels)
+        path = os.path.join(os.path.dirname(os.path.abspath(self.path)),
+                            'skills.json')
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'t': round(time.time()), 'window':
+                       self.client.title or '', 'levels': levels}, f)
+        os.replace(tmp, path)
+        self.client.logger.info(f'Route recorder: skills read, total '
+                                f'{levels.get("total", "?")}')
+
     def status(self) -> str:
         mins = int((time.time() - self.started) // 60)
+        if self.paused:
+            return f'PAUSED {mins}m  (nothing is recorded)'
         if self.lost:
             why = self.last_state or 'no coordinates'
             return f'REC {mins}m  coordinates unreadable ({why})'
@@ -308,7 +379,8 @@ class Recorder:
                 t = time.time()
                 self.step()
                 if self.strip:
-                    self.strip.show(self.status(), ok=not self.lost)
+                    self.strip.show(self.status(), ok=not self.lost,
+                                    paused=self.paused)
                 if t - last_status >= 30:
                     last_status = t
                     log.info('Route recorder: ' + self.status())
