@@ -145,7 +145,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let state = null, jobSeen = 0, jobId = null, skips = new Set(['hypervisor']);
+let state = null, jobSeen = 0, jobId = null, skips = new Set();
 
 async function api(path, body) {
   const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
@@ -265,7 +265,7 @@ function renderSecretBox(box, secrets, typed) {
 }
 
 // the farm's own steps (this PC, its planner, templates, alerts...); the rest are the group's bots'
-const FARM_STEPS = ['tools', 'engine', 'secrets', 'hypervisor', 'services', 'alerts', 'phone', 'planner-venv', 'planner'];
+const FARM_STEPS = ['tools', 'engine', 'secrets', 'services', 'alerts', 'phone', 'planner-venv', 'planner'];
 const farmStep = s => FARM_STEPS.includes(s.name) || s.name.startsWith('template');
 function renderSteps() {
   const busy = (state.job && state.job.running) || (state.other_runs || []).length > 0;

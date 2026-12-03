@@ -23,7 +23,7 @@
       checklist:ROLE  what only a person can do in the VM (Jagex login, RuneLite
                     profile, bank layouts, ...), from farm.json; ticked off here,
                     or done when the role's bot is working
-      hypervisor    Windows hypervisor / Memory Integrity back on once the VMs are built
+      (no hypervisor step: it stays off once a VM build switched it off; user, 2026-12-03)
       services      install.ps1: default farm, service tasks, desktop icon
       alerts        Telegram (farm.json "alerts"): token, pairing with the phone, test
       phone         Tailscale (farm.json "phone"): logged in, page host + key, serve
@@ -363,7 +363,7 @@ foreach ($vmName in @($fm.Roles.Values | ForEach-Object Vm | Select-Object -Uniq
             if ((Get-CimInstance Win32_ComputerSystem).HypervisorPresent) {
                 if (-not (Test-Path $HypervisorState)) {
                     Write-Action 'The Windows hypervisor must be off while VMs install (Windows setup hangs under it).'
-                    Write-Info 'This turns Memory Integrity and the hypervisor off (admin prompt); a later step turns them back on.'
+                    Write-Info 'This turns Memory Integrity and the hypervisor off (admin prompt); they stay off (vm\hypervisor.ps1 on, by hand, to undo).'
                     if (-not (Confirm-Yes 'Turn them off now?')) { return }
                     & (Join-Path $Here 'vm\hypervisor.ps1') off
                 }
@@ -591,16 +591,8 @@ foreach ($role in $fm.Roles.Values) {
     } ([pscustomobject]@{ Role = $role; Items = $items })
 }
 
-Add-Step 'hypervisor' 'Windows hypervisor + Memory Integrity back on' {
-    if (Test-Path $HypervisorState) { return NotDone 'switched off for the VM builds; not back on yet' }
-    $hvci = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -ErrorAction SilentlyContinue).Enabled
-    $now = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
-    if ($hvci -eq 1 -and -not $now) { return Done 'on from the next reboot' }
-    Done $(if ($hvci -eq 1) { 'on' } else { 'as it was before (Memory Integrity was off)' })
-} {
-    & (Join-Path $Here 'vm\hypervisor.ps1') on
-    Write-Info 'Takes effect at the next reboot (no hurry: the bots run either way).'
-}
+# (no "hypervisor back on" step since 2026-12-03, user: the Windows hypervisor stays off once a VM build switched it
+# off; under it vm8 never booted. vm\hypervisor.ps1 on|off remains for doing it by hand.)
 
 Add-Step 'services' 'Services as scheduled tasks, desktop icon (install.ps1)' {
     # a test farm (farm.json "test": true) never becomes this PC's default farm and gets no tasks / icon
