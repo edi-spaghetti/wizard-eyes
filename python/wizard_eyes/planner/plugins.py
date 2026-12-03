@@ -207,6 +207,9 @@ def load(path: Path, root: Optional[Path] = None) -> dict:
                   'vm_types': vm_types,
                   'teleports': bool(needs.get('teleports'))},
         'vpn': d.get('vpn'),
+        # only watches and reports (no game input, no login): may run beside
+        # a person playing by hand (farms.is_diagnostic)
+        'diagnostic': bool(d.get('diagnostic')),
         'partners': partners,
         'settings': [_setting(n, s) for n, s in settings.items()],
         'args': args,

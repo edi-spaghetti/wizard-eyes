@@ -115,6 +115,8 @@ function Get-Farm([string]$Farm) {
             Vm = $r.vm
             Task = if ($r.task) { $r.task } else { "WizardEyes-$($def.name)-$($p.Name)" }
             Script = $r.script
+            # only watches and reports (no game input, no login): may run beside a person playing by hand
+            Diagnostic = [bool]$r.diagnostic
             Vpn = Get-RoleVpnSetting $def $r
             Args = @($r.args)
             Log = "$($p.Name).log"
@@ -147,6 +149,7 @@ function Get-Farm([string]$Farm) {
                 Vm = $p.Name
                 Task = "WizardEyes-$($def.name)-$($p.Name)"
                 Script = if ($cat) { $cat.script } else { $null }
+                Diagnostic = [bool]($cat -and $cat.diagnostic)
                 Vpn = if ($cat -and (Get-RoleVpnSetting $def $cat)) { Get-RoleVpnSetting $def $cat } else { $vpn }
                 Args = if ($cat) { @($cat.args) } else { @() }
                 Log = "$($p.Name).log"

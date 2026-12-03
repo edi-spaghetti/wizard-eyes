@@ -28,7 +28,10 @@ $Bot = $fm.Roles[$Role]
 if (-not $Bot) { throw "No role '$Role' in $($fm.Name) (roles: $($fm.Roles.Keys -join ', '))" }
 if ($Action -in 'start', 'restart') {
     if ($Vm -and $Vm -ne $Bot.Vm) { throw "$Role's bot lives in $($Bot.Vm): one bot per VM, it plays nowhere else (asked: $Vm)" }
-    if ($Bot.Phase -ne 'bot') {
+    if ($Bot.Diagnostic) {
+        # (only watches and reports: fine beside a person playing by hand, in any live phase)
+        if ($Bot.Phase -in 'retired', 'banned') { throw "$($Bot.Vm)'s bot is $($Bot.Phase)" }
+    } elseif ($Bot.Phase -ne 'bot') {
         throw "$($Bot.Vm)'s bot is $($Bot.Phase) (farm.local.json bots, the planner's page): no scripts until its phase is 'bot'"
     }
 }
@@ -114,9 +117,15 @@ try {
         Wait-VmLoggedIn $n 6
         if (-not $running) { Start-Sleep 25 }       # the desktop settles
         $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$n*" }
-        if ($Background -and -not $open) { [void](Set-VmScreen $n) }
+        if ($Bot.Diagnostic) {
+            # never an input lock: a person may be playing in its window (user, 2026-12-03)
+            if (-not $open) { [void](Set-VmScreen $n) }
+            Say "diagnostic: no input lock$(if ($open) { ', the VM window left as it is' })"
+        }
+        elseif ($Background -and -not $open) { [void](Set-VmScreen $n) }
         elseif (-not $open) { Show-VmWindow $n; Start-Sleep 12 }
-        if ($Background -and -not $open) { Say 'in the background: no VM window, no input lock' }
+        if ($Bot.Diagnostic) { }
+        elseif ($Background -and -not $open) { Say 'in the background: no VM window, no input lock' }
         else {
             # moving the mouse over the VM's window mustn't move the bot's: vm-lock.ps1 puts a cover over the window
             # (one per VM, runs until the window closes; its strip has the "Unlock (manual step)" button)

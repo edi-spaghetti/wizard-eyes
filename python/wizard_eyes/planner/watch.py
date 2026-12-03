@@ -258,7 +258,10 @@ class Watcher:
                                      f'in {home}')
                 self.away[name] = vm if home and vm != home else ''
             account = role['account']
-            if not account:
+            # (a diagnostic bot plays no account: no lock, and it may run
+            # beside a person who holds it)
+            if not account or (role.get('definition') or {}).get(
+                    'diagnostic'):
                 continue
             state = (entry.get('state') or {}).get('state')
             if not silent and vm:

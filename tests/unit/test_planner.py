@@ -786,6 +786,55 @@ class TestBots(unittest.TestCase):
         with self.assertRaises(Refused):
             jobs.hand('nowhere', 'start')
 
+    def test_diagnostic_bots_run_beside_hand_play(self):
+        """A diagnostic role (only watches) may start while a person plays
+        by hand, in phase 'hand' too, takes no account lock, doesn't stop
+        hand play from starting, and its stop leaves the person's lock."""
+        from unittest import mock
+        from wizard_eyes.agent import COMMANDS  # noqa: F401
+        from wizard_eyes.planner.jobs import HAND, Jobs, Refused
+        write_farm(self.folder, roles={
+            'cleaner': {'vm': 'vm1', 'script': 'clean.py', 'args': []},
+            'watcher': {'vm': 'vm1', 'script': 'watch.py', 'args': [],
+                        'diagnostic': True},
+            'mixer': {'vm': 'vm2', 'script': 'mix.py', 'args': []}})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        jobs = Jobs(self.store)
+        self.store.save_vm('vm1', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        # the loop's: vm1 has one runnable role (the diagnostic one isn't)
+        from wizard_eyes.planner.app import overview
+        diag = {r['name']: r['diagnostic'] for r in overview(self.store)[
+            'roles']}
+        self.assertEqual((diag['watcher'], diag['cleaner']), (True, False))
+        farms.set_bot(self.store, 'vm1', phase='hand')
+        h = jobs.hand('vm1', 'start')
+        self.store.finish_job(h['id'], 'done', {})
+        with self.assertRaises(Refused) as e:
+            jobs.bot('cleaner', 'start')
+        self.assertIn('phase', str(e.exception))
+        farms.set_bot(self.store, 'vm1', phase='bot')
+        with self.assertRaises(Refused) as e:
+            jobs.bot('cleaner', 'start')
+        self.assertIn('diagnostic', str(e.exception))
+        farms.set_bot(self.store, 'vm1', phase='hand')
+        j = jobs.bot('watcher', 'start')
+        self.assertEqual(j['kind'], 'bot_start')
+        (lock,) = self.store.locks()
+        self.assertEqual((lock['account'], lock['role']), ('Afantii', HAND))
+        # hand play may (re)start with only a diagnostic bot heard
+        with mock.patch.object(Jobs, 'heard_on', side_effect=lambda vm, diagnostic=True:
+                               ['watcher'] if diagnostic else []):
+            jobs.hand('vm1', 'start')
+        # its stop keeps the person's lock
+        s = jobs.bot('watcher', 'stop')
+        jobs.finished({**s, 'state': 'done', 'result': {}})
+        self.assertEqual(self.store.locks()[0]['role'], HAND)
+        # retired / banned: not even a diagnostic one
+        farms.set_bot(self.store, 'vm1', phase='retired')
+        with self.assertRaises(Refused):
+            jobs.bot('watcher', 'start')
+
     def test_play_by_hand_in_a_vm_with_no_bot(self):
         """Any VM can be played by hand (user, 2026-12-03): no account to
         lock, no farm; the page sees it playing until Done."""

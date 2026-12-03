@@ -70,7 +70,11 @@ Keys
    it out (:doc:`vpn`).
 ``roles``
    One bot each: ``vm`` (its VirtualBox VM), ``task`` (its scheduled task in the VM),
-   ``script`` (in the bots' repo) and ``args``.
+   ``script`` (in the bots' repo) and ``args``. ``"diagnostic": true`` marks a role that only
+   watches and reports (no game input, no login: no ``{account}`` / ``--username`` in its args):
+   it may run in the bot's VM while a person plays there by hand, in any phase but retired /
+   banned, takes no account lock and gets no input-lock cover; the group loop never starts it
+   (start / stop it on the planner page). A plugin manifest's ``"diagnostic": true`` does the same.
 ``services``
    Host services, run as scheduled tasks by ``install.ps1``; ``check`` is a URL that answers
    when the service is up.

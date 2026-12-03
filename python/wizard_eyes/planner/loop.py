@@ -189,7 +189,9 @@ class GroupLoop:
         open_vms = {j['vm'] for j in self.store.jobs(200, open_only=True)}
         plans: Dict[str, dict] = {}
         for vm, b in farm['bots'].items():
-            runnable = [n for n in b['roles'] if farm['roles'][n]['script']]
+            # (diagnostic roles are a person's to start: never the loop's)
+            runnable = [n for n in b['roles'] if farm['roles'][n]['script']
+                        and not farms_mod.is_diagnostic(farm['roles'][n])]
             p = {'vm': vm, 'group': b['group'], 'role': None, 'want': None,
                  'why': '', 'action': None}
             plans[vm] = p

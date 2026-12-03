@@ -108,6 +108,7 @@ def overview(store: PlannerStore) -> dict:
             'label': r['name'] if kind == r['name'] else f"{kind}@{r['vm']}",
             'farm': r['farm'], 'group': r['grp'],
             'account': r['account'], 'script': r['script'],
+            'diagnostic': farms_mod.is_diagnostic(r),
             'preferred_vm': r['vm'], 'rests': r['rests'],
             'wanted': farms_mod.wanted(farm_dirs.get(r['farm'], ''),
                                        r['name']),

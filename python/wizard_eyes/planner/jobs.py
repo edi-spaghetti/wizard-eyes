@@ -44,7 +44,9 @@ start waits for it: ``after``). Rules kept here, not left to care:
 * one job at a time per VM (the store hands them out in order)
 * playing by hand (:meth:`Jobs.hand`): the bot's account is locked to its VM
   for the person (lock role ``HAND``) until "Done": no script starts there
-  meanwhile, and the hand play doesn't start while a script runs
+  meanwhile, and the hand play doesn't start while a script runs, except a
+  diagnostic one (farm.json role ``"diagnostic": true``: it only watches and
+  reports, takes no account lock; user, 2026-12-03)
 """
 import re
 from typing import Optional
@@ -290,14 +292,17 @@ class Jobs:
                          f"({by or '?'})")
         return self._queue('vm_delete', args, host, by)
 
-    def heard_on(self, vm: str) -> list:
+    def heard_on(self, vm: str, diagnostic: bool = True) -> list:
         """Roles placed on ``vm`` whose bot is heard from and hasn't let go
-        of its account."""
+        of its account (``diagnostic`` False: not the diagnostic ones)."""
         now = self.store.clock()
         bots = self.store.bots()
         out = []
         for p in self.store.placements():
             if p['vm'] != vm:
+                continue
+            if not diagnostic and farms_mod.is_diagnostic(
+                    self.store.role(p['role']) or {}):
                 continue
             b = bots.get(p['role']) or {}
             seen = max(float(b.get('alive') or 0),
@@ -322,10 +327,16 @@ class Jobs:
         while it is new or played by hand). Start and restart take its
         account's lock for that VM first. ``auto``: the group loop asks (a
         rest-time stop isn't a person's stop: bot-control keeps what a person
-        last wanted)."""
+        last wanted).
+
+        A diagnostic role (farm.json ``"diagnostic": true``: it only watches
+        and reports, no game input, no login) may run beside a person playing
+        by hand and in any phase but retired / banned, and takes no account
+        lock (user, 2026-12-03)."""
         if action not in ('start', 'restart', 'stop'):
             raise Refused(f'no bot action {action}')
         r = self._role(role)
+        diag = farms_mod.is_diagnostic(r)
         place = next((p for p in self.store.placements()
                       if p['role'] == role), None)
         if action == 'stop':
@@ -343,7 +354,11 @@ class Jobs:
             vm = home
             h = self.store.home(home) or {}
             phase = h.get('phase') or 'bot'
-            if phase != 'bot':
+            if diag:
+                # (it only watches: fine beside a person, in any live phase)
+                if phase in farms_mod.GONE_PHASES:
+                    raise Refused(f"{home}'s bot is {phase}")
+            elif phase != 'bot':
                 until = (f", by hand until {h['hand_until']}"
                          if phase == 'hand' and h.get('hand_until') else '')
                 raise Refused(f"{home}'s bot is {phase}{until}: no scripts "
@@ -356,20 +371,25 @@ class Jobs:
         if v['template']:
             raise Refused(f'{vm} is a template')
         if action != 'stop':
-            held = self.hand_lock(vm)
+            held = None if diag else self.hand_lock(vm)
             if held:
                 raise Refused(f"{vm} is being played by hand ({held['account']}"
-                              "): press Done on the planner page first")
-            if hand_state(self.store, vm, v['state'] == 'running') in (
+                              "): press Done on the planner page first (only "
+                              'diagnostic bots run beside a person)')
+            if not diag and hand_state(self.store, vm,
+                                       v['state'] == 'running') in (
                     'starting', 'playing'):
                 raise Refused(f'{vm} is being played by hand: press Done on '
-                              'the planner page first')
+                              'the planner page first (only diagnostic bots '
+                              'run beside a person)')
             if place and place['vm'] != vm and role in self.heard_on(
                     place['vm']):
                 raise Refused(f"{role} is running on {place['vm']}: stop it "
                               'there first')
             self._busy(vm)
-            if r['account']:
+            # (a diagnostic bot plays no account: it takes no lock, and never
+            # the one a person playing by hand holds)
+            if r['account'] and not diag:
                 try:
                     self.store.lock_account(r['account'], vm, role)
                 except LockConflict as e:
@@ -417,10 +437,10 @@ class Jobs:
         h = self.store.home(vm)
         if not h:
             if action == 'start':
-                heard = self.heard_on(vm)
+                heard = self.heard_on(vm, diagnostic=False)
                 if heard:
                     raise Refused(f"{', '.join(heard)} running on {vm}: stop "
-                                  'the bot first')
+                                  'the bot first (diagnostic bots may run on)')
                 self._busy(vm)
                 self.store.event('hand', vm, f'hand play asked, no bot '
                                  f'({by or "?"})')
@@ -433,10 +453,10 @@ class Jobs:
         if action == 'start':
             if (h.get('phase') or 'bot') in ('retired', 'banned'):
                 raise Refused(f"{vm}'s bot is {h['phase']}")
-            heard = self.heard_on(vm)
+            heard = self.heard_on(vm, diagnostic=False)
             if heard:
                 raise Refused(f"{', '.join(heard)} running on {vm}: stop the "
-                              'bot first')
+                              'bot first (diagnostic bots may run on)')
             self._busy(vm)
             if h.get('account'):
                 lock = next((lk for lk in self.store.locks()
@@ -485,6 +505,8 @@ class Jobs:
         vm, role = args.get('vm'), args.get('role')
         r = self.store.role(role) if role else None
         account = (r or {}).get('account')
+        if r and farms_mod.is_diagnostic(r):
+            account = None      # (it took no lock: it lets none go)
         if kind in ('clone_vm', 'build_template') and ok:
             self.store.save_vm(vm, host=job['host'],
                                template=kind == 'build_template')
@@ -499,7 +521,9 @@ class Jobs:
             if (self.store.bots().get(role) or {}).get('state'):
                 self.store.set_state(role, {'state': 'stopping',
                                             'reason': 'stopped by the planner'})
-            if account:
+            lock = next((lk for lk in self.store.locks()
+                         if lk['account'] == account), None) if account else None
+            if lock and lock['role'] != HAND:
                 self.store.release_account(account, f'{role} stopped on {vm}')
         elif kind == 'vm_delete' and ok:
             self.store.save_vm(vm, state='missing')

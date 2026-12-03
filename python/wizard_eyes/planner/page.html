@@ -328,6 +328,10 @@ document.addEventListener('click', async e => {
       await api('POST', `/api/vms/${encodeURIComponent(vm)}/decommission`, {reason: why, confirm: name.trim()}).catch(() => {});
       load(); return;
     }
+    if (t.dataset.roleAct) {
+      await api('POST', `/api/roles/${encodeURIComponent(t.dataset.roleAct)}/${t.dataset.action}`, {}).catch(() => {});
+      load(); return;
+    }
     if (t.dataset.vmhand) {
       await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, {}).catch(() => {});
       load(); return;
@@ -566,12 +570,20 @@ function drawFarm(o) {
       const step = r.step && r.heard ? `<br><span class="muted">${esc(r.step.name)}</span>` : '';
       const chores = Object.entries(r.chores || {}).map(([c, at]) =>
         `<br><span class="muted">next ${esc(c.replace(/_/g, ' '))}: ${time(at)}</span>`).join('');
-      return `<b>${esc(r.label || r.name)}</b> ${st}${step}${chores}`;
+      // start / stop by hand; while a person plays only a diagnostic bot (it only watches) may start
+      const on = r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state);
+      const busyJob = o.jobs.some(j => j.role === r.name && ['queued', 'running', 'cancelling'].includes(j.state));
+      const canStart = r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
+        : b.phase === 'bot' && !v.hand);
+      const btn = busyJob ? ' <span class="warn">...</span>'
+        : on ? ` <button data-role-act="${esc(r.name)}" data-action="stop">Stop</button>`
+        : canStart ? ` <button data-role-act="${esc(r.name)}" data-action="start" title="${r.diagnostic ? 'diagnostic: only watches and reports, fine while you play by hand' : 'start its bot'}">Start</button>` : '';
+      return `<b>${esc(r.label || r.name)}</b>${r.diagnostic ? ' <span class="muted">(diagnostic)</span>' : ''} ${st}${btn}${step}${chores}`;
     }).join('<br>');
     const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
     const here = v.state && !v.template && (!v.host || v.host === o.this_host);
     const canSee = here && v.state === 'running';
-    const heardHere = runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
+    const heardHere = runs.some(r => !r.diagnostic && r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
     // play by hand in any VM, a bot's or not: VM on, VPN, its window at its own size, the launcher
     const handBtn = !here ? ''
       : v.hand === 'starting' ? ' <span class="warn">getting it ready...</span>'

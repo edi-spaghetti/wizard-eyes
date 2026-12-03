@@ -206,6 +206,8 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
             'plugin': p['name']}
         if p.get('vpn'):
             roles[role[s]]['vpn'] = {'provider': p['vpn']}
+        if p.get('diagnostic'):
+            roles[role[s]]['diagnostic'] = True
         if p['chores']:
             roles[role[s]]['chores'] = p['chores']
         if p['checklist']:

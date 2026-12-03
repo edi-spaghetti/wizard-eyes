@@ -83,6 +83,17 @@ RULES = {'start': ('any', 'together'),
 ``start`` together = all members or none; ``if_one_stops``: what the others
 do; ``rests``: own windows, staggered so one always plays, or together)."""
 PHASES = ('new', 'hand', 'bot', 'retired', 'banned')
+GONE_PHASES = ('retired', 'banned')
+
+
+def is_diagnostic(role: dict) -> bool:
+    """A diagnostic role (farm.json ``"diagnostic": true``, or its plugin's):
+    it only watches and reports (no game input, no login), so it may run
+    beside a person playing by hand, in any phase but retired / banned, and
+    takes no account lock; the group loop never starts it (user,
+    2026-12-03). ``role``: a store role row or a farm.json role."""
+    d = role.get('definition') if 'definition' in role else role
+    return bool((d or {}).get('diagnostic'))
 VM_TYPES = ('windows', 'linux')
 """What a bot's VM is (user, 2026-12-02): Windows as today, or Linux
 (Debian + Xfce, cloned from a Linux template: Proton through wg-quick with
