@@ -38,6 +38,7 @@
   pre#log { margin:0; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px;
             height:420px; overflow:auto; font:12px/1.4 Consolas, monospace; white-space:pre-wrap; }
   .wide { grid-column: 1 / -1; }
+  section h2.level { font-size:18px; margin:0; justify-content:flex-start; }
   label.skip { font-size:12px; color:var(--dim); display:flex; gap:4px; align-items:center; }
   .conf { margin-top:6px; padding:6px 8px; border:1px dashed var(--act); border-radius:6px; font-size:13px; }
   /* progress dialog */
@@ -93,20 +94,32 @@
   <span class="chip todo" id="other" style="display:none"></span>
 </header>
 <main>
+  <section class="wide"><h2 class="level">The farm <span class="detail">this PC's planner and everything its groups share</span></h2></section>
   <section>
     <h2>1. Your phone <button id="phonecheck">Check again</button></h2>
-    <div class="detail">The planner on your phone through Tailscale (your own devices only). Everything but the credentials can then be done from there.</div>
+    <div class="detail">The farm's planner on your phone through Tailscale (your own devices only). Everything but the credentials can then be done from there.</div>
     <div id="phone"></div>
   </section>
   <section>
-    <h2>2. Credentials <button id="recheck">Check again</button></h2>
+    <h2>2. Farm credentials <button id="recheck">Check again</button></h2>
     <div class="detail">Typed in on the farm PC only, kept in its Credential Manager. Never shown again.</div>
     <div id="secrets"></div>
   </section>
   <section class="wide">
-    <h2>3. Steps <button class="main" id="runall">Run everything</button></h2>
-    <div class="detail">Each step checks itself first; "Run everything" stops at the first one that still needs a person.</div>
+    <h2>3. Farm steps <button class="main" id="runall">Run everything</button></h2>
+    <div class="detail">Each step checks itself first; "Run everything" (farm and group steps) stops at the first one that still needs a person.</div>
     <div id="steps"></div>
+  </section>
+  <section class="wide"><h2 class="level"><span id="grouptitle">Group</span> <span class="detail">its bots: their VMs, VPNs and game accounts</span></h2></section>
+  <section>
+    <h2>4. Its bots' credentials</h2>
+    <div class="detail">The same: typed in on the farm PC only.</div>
+    <div id="botsecrets"></div>
+  </section>
+  <section>
+    <h2>5. Its steps</h2>
+    <div class="detail">Per bot: VM, VPN, the account's mailbox and launcher sign-in, then the bots working.</div>
+    <div id="groupsteps"></div>
   </section>
   <section class="wide">
     <h2><span>Output <span class="detail" id="jobtitle"></span></span> <button id="stop" disabled>Stop</button></h2>
@@ -206,34 +219,41 @@ function secretForm(s) {
 function fieldKey(i) {
   const d = i.dataset;
   for (const a of ['user', 'secret', 'part', 'email', 'account']) if (d[a] !== undefined) {
-    const same = [...document.querySelectorAll(`#secrets input[data-${a}="${CSS.escape(d[a])}"]`)];
+    const same = [...document.querySelectorAll(`#secrets input[data-${a}="${CSS.escape(d[a])}"], #botsecrets input[data-${a}="${CSS.escape(d[a])}"]`)];
     return `${a}:${d[a]}:${same.indexOf(i)}`;
   }
   return null;
 }
 function typedValues() {
   const out = {};
-  for (const i of $('secrets').querySelectorAll('input')) {
+  for (const i of document.querySelectorAll('#secrets input, #botsecrets input')) {
     const k = fieldKey(i);
     if (k && i.type !== 'file' && i.value !== i.defaultValue) out[k] = i.value;
   }
   return out;
 }
 
+// a bot's own credentials (its VM's VPN, its game account) vs the farm's (Telegram, R2...)
+const BOT_KINDS = ['vpn', 'jagex', 'mail', 'totp', 'email', 'account'];
 function renderSecrets() {
-  const box = $('secrets');
+  const boxes = [$('secrets'), $('botsecrets')];
   // never redraw under the cursor
-  const typing = box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
-  if (typing) return;
+  if (boxes.some(b => b.contains(document.activeElement)) && document.activeElement.tagName === 'INPUT') return;
   const typed = typedValues();
+  for (const box of boxes) {
+    const mine = state.secrets.filter(s => BOT_KINDS.includes(s.kind) === (box.id === 'botsecrets'));
+    renderSecretBox(box, mine, typed);
+  }
+}
+function renderSecretBox(box, secrets, typed) {
   const msgs = [...box.querySelectorAll('.msg')].filter(m => m.textContent).map(m => [m.dataset.msg, m.className, m.textContent]);
-  box.innerHTML = state.secrets.map(s => `<div class="item">
+  box.innerHTML = secrets.map(s => `<div class="item">
       <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}${s.stage ? ' &middot; asked for at the ' + esc(s.stage) + ' step (you can fill it in now)' : ''}</div>
       ${(['missing','bad'].includes(s.state) || (['totp', 'mail', 'jagex', 'account'].includes(s.kind) && s.state === 'optional')) ? (state.credentials_here || ['account', 'email'].includes(s.kind) ? secretForm(s)
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
-    || '<div class="detail">Checking&hellip;</div>';
+    || `<div class="detail">${state.checked ? 'None needed.' : 'Checking&hellip;'}</div>`;
   for (const i of box.querySelectorAll('input')) {
     const k = fieldKey(i);
     if (k && k in typed) i.value = typed[k];
@@ -244,9 +264,17 @@ function renderSecrets() {
   }
 }
 
+// the farm's own steps (this PC, its planner, templates, alerts...); the rest are the group's bots'
+const FARM_STEPS = ['tools', 'engine', 'secrets', 'hypervisor', 'services', 'alerts', 'phone', 'planner-venv', 'planner'];
+const farmStep = s => FARM_STEPS.includes(s.name) || s.name.startsWith('template');
 function renderSteps() {
   const busy = (state.job && state.job.running) || (state.other_runs || []).length > 0;
-  $('steps').innerHTML = state.steps.map(s => {
+  for (const [id, mine] of [['steps', true], ['groupsteps', false]])
+    $(id).innerHTML = stepItems(state.steps.filter(s => farmStep(s) === mine), busy);
+  $('runall').disabled = busy;
+}
+function stepItems(steps, busy) {
+  return steps.map(s => {
     const items = (s.items || []).map(i => `<div class="row"><label><input type="checkbox" data-tick="${esc(i.key)}" ${i.ticked ? 'checked disabled' : ''}> ${esc(i.text)}</label></div>`).join('');
     return `<div class="item">
       <div class="row">${s.ok ? '<span class="chip ok">done</span>' : (s.skipped ? '<span class="chip opt">skipped</span>' : '<span class="chip todo">to do</span>')}
@@ -257,12 +285,12 @@ function renderSteps() {
 </div>
       <div class="detail">${esc(s.title)}</div>
       <div class="detail">${esc(s.detail)}</div>${items}</div>`;
-  }).join('') || '<div class="detail">Checking&hellip;</div>';
-  $('runall').disabled = busy;
+  }).join('') || `<div class="detail">${state.checked ? 'Nothing here.' : 'Checking&hellip;'}</div>`;
 }
 
 function render() {
-  $('title').textContent = `${state.farm} setup`;
+  $('title').textContent = `${state.farm_name || 'Farm'} setup`;
+  $('grouptitle').textContent = `Group ${state.farm}`;
   const f = $('focus'), want = state.focused ? state.roles.join(',') : '';
   if (document.activeElement !== f) {
     f.innerHTML = `<option value="">everything (${esc(state.choices.join(', '))})</option>` +
@@ -296,7 +324,7 @@ function renderPhone() {
       : `<div class="detail">Sign in with the Tailscale icon in the taskbar${p.auth_url ? ' or ' + link(p.auth_url, 'here') : ''}, then Check again.</div>`);
   if (p.state === 'Running') html += step(p.served, 'Planner served to your devices', p.served
       ? `<div class="detail">${esc(p.url)}</div>`
-      : `<div class="row"><button class="main" id="phoneserve">Serve the planner</button><span class="detail">at https://${esc(p.dns)}:${esc(p.port)} (tailnet only; the herb page on 443 is left alone)</span></div>`);
+      : `<div class="row"><button class="main" id="phoneserve">Serve the planner</button><span class="detail">at https://${esc(p.dns)}:${esc(p.port)} (your Tailscale devices only)</span></div>`);
   if (p.served) html += step(false, 'Your phone', `<ol class="how">
       <li>Install Tailscale on the phone (${link((p.links || {}).android, 'Play Store')}) and sign in with the same account.</li>
       <li>Scan this with the phone's camera: it opens the planner there and remembers the key.</li></ol>

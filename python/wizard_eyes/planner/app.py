@@ -130,7 +130,9 @@ def overview(store: PlannerStore) -> dict:
         for n in h['roles'] or []:
             if n in by_name:
                 by_name[n]['phase'] = h['phase']
-    return {'now': now, 'roles': roles, 'bots': homes,
+    from ..botfarm.farm import farm_config
+    return {'now': now, 'farm': farm_config()['name'],
+            'roles': roles, 'bots': homes,
             'groups': store.groups(),
             'problems': {f['name']: f['problems'] or []
                          for f in store.farms()},

@@ -26,6 +26,33 @@ def machine_file() -> Path:
         'botfarm.json'
 
 
+AGENT_VMS = ('wizard-eyes-vm*',)
+"""The VMs a farm's host agent may touch by default (never a template)."""
+
+
+def farm_config() -> dict:
+    """The FARM: the whole planner on this PC, above its groups (user,
+    2026-12-03). Kept in the machine file beside ``default``::
+
+        {"name": "Farm", "port": 18766,
+         "groups": ["<group folder>", ...],   # each with its farm.json
+         "planner_args": [], "agent_vms": ["wizard-eyes-vm*"]}
+
+    Missing keys get defaults; ``groups`` empty: no farm set up yet."""
+    try:
+        d = json.loads(machine_file().read_text('utf-8-sig'))
+        if not isinstance(d, dict):
+            d = {}
+    except (OSError, ValueError):
+        d = {}
+    groups = [str(g) for g in d.get('groups') or [] if g]
+    return {'name': d.get('name') or 'Farm',
+            'port': int(d.get('port') or 0) or None,
+            'groups': groups,
+            'planner_args': list(d.get('planner_args') or []),
+            'agent_vms': list(d.get('agent_vms') or AGENT_VMS)}
+
+
 def farm_folder(folder: Union[str, Path, None] = None) -> Path:
     if not folder:
         folder = os.environ.get(ENV)

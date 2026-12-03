@@ -23,13 +23,15 @@ def main(argv=None):
     sub = p.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('serve', help='run the planner')
     s.add_argument('--farm', action='append', default=[],
-                   help='a farm folder (farm.json); repeat for several. '
-                        'Default: $WIZARD_EYES_FARM or this PC\'s default '
-                        'farm')
+                   help='a group folder (farm.json); repeat for several. '
+                        "Default: this PC's farm's groups (the machine file's "
+                        '"groups"), else $WIZARD_EYES_FARM or its default')
     s.add_argument('--host', default='127.0.0.1',
                    help='address to listen on (VMs reach the host\'s '
                         '127.0.0.1 as 10.0.2.2)')
-    s.add_argument('--port', type=int, default=DEFAULT_PORT)
+    s.add_argument('--port', type=int, default=None,
+                   help="default: the farm's port, else "
+                        f'{DEFAULT_PORT}')
     s.add_argument('--db', default=default_db(), help='the SQLite file')
     s.add_argument('--token', default=os.environ.get(
         'WIZARD_EYES_COORD_TOKEN'))
@@ -56,7 +58,7 @@ def main(argv=None):
                    help='open the setup page (Chrome) once the planner is up')
     o = sub.add_parser('open', help="open a running planner's setup page "
                        '(with its key) in Chrome')
-    o.add_argument('--port', type=int, default=DEFAULT_PORT)
+    o.add_argument('--port', type=int, default=None)
     a = sub.add_parser('add-agent', help="a new token for a host's agent "
                        '(replaces its old one)')
     a.add_argument('host', help='the host name the agent runs as')
@@ -69,6 +71,10 @@ def main(argv=None):
     r.add_argument('host')
     r.add_argument('--db', default=default_db())
     args = p.parse_args(argv)
+    from ..botfarm.farm import farm_config
+    farm = farm_config()
+    if getattr(args, 'port', 0) is None:
+        args.port = farm['port'] or DEFAULT_PORT
     if args.cmd in ('add-agent', 'revoke-agent'):
         return agent_token(args)
     if args.cmd == 'open':
@@ -90,7 +96,10 @@ def main(argv=None):
 
     from .claims import ClaimRefused, Claims, planner_id
     store = PlannerStore(args.db)
-    folders = [farm_folder(f) for f in (args.farm or [None])]
+    folders = [farm_folder(f) for f in
+               (args.farm or farm['groups'] or [None])]
+    logger.info(f"Farm {farm['name']}: groups "
+                f"{', '.join(f.name for f in folders)}")
     claims = Claims(planner_id(args.db), args.port)
     acts = []
     if args.import_coordination:

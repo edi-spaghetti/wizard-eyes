@@ -1017,6 +1017,32 @@ class TestWatcher(unittest.TestCase):
         self.assertIn('vms', self.w.errors)
 
 
+class TestFarmConfig(unittest.TestCase):
+    """The FARM (the whole planner, above its groups) in the machine file."""
+
+    def test_defaults_and_values(self):
+        from unittest import mock
+        from wizard_eyes.botfarm import farm as farm_mod
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'botfarm.json'
+            with mock.patch.object(farm_mod, 'machine_file', lambda: f):
+                c = farm_mod.farm_config()          # no file
+                self.assertEqual((c['name'], c['port'], c['groups'],
+                                  c['agent_vms']),
+                                 ('Farm', None, [], ['wizard-eyes-vm*']))
+                f.write_text(json.dumps({
+                    'default': 'x', 'name': 'motherbear', 'port': 18766,
+                    'groups': ['C:/g/herbitrage', ''],
+                    'planner_args': ['--no-setup']}), 'utf-8-sig')
+                c = farm_mod.farm_config()
+                self.assertEqual((c['name'], c['port'], c['groups'],
+                                  c['planner_args']),
+                                 ('motherbear', 18766, ['C:/g/herbitrage'],
+                                  ['--no-setup']))
+                f.write_text('[1, 2]')
+                self.assertEqual(farm_mod.farm_config()['groups'], [])
+
+
 class TestTimetable(unittest.TestCase):
     """The planner owns each bot's timetable: chores drawn once, in play
     hours, kept across the bot's restarts (user, 2026-12-03)."""
@@ -1200,7 +1226,7 @@ class TestApi(unittest.TestCase):
         self.assertEqual({r['name'] for r in o['roles']},
                          {'cleaner', 'mixer'})
         with urlrequest.urlopen(self.served.url + '/', timeout=5) as r:
-            self.assertIn(b'Farm planner', r.read())
+            self.assertIn(b'VMs and bots', r.read())
 
     def test_bots_and_groups(self):
         o = self.get('/api/overview')

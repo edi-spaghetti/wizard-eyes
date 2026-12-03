@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Farm planner</title>
+<title>Farm</title>
 <style>
   :root { color-scheme: light dark; --muted: #888; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828; }
   body { font: 14px/1.4 system-ui, sans-serif; margin: 1rem; max-width: 70rem; }
@@ -48,13 +48,17 @@
 </style>
 </head>
 <body>
-<h1>Farm planner <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
-<div class="sub">Watching, plus jobs asked for through the page and the group loop (run by host agents). <span id="updated"></span></div>
+<h1><span id="farmname">Farm</span> <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
+<div class="sub">The farm: every VM on its machines, the bot living in each and the group it plays in. <span id="updated"></span></div>
 <div id="blackout"></div>
 <div id="problems"></div>
-<h2>Bots</h2>
+<h2>VMs and bots</h2>
+<table id="farmvms"><thead><tr><th>VM</th><th>VM state</th><th>Bot</th><th>Group</th><th>Doing</th><th>Heard</th></tr></thead><tbody></tbody></table>
+<h2>Groups</h2>
+<div id="farmgroups" class="sub"></div>
+<h2>Bots: settings</h2>
 <div class="sub">One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.</div>
-<table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Group</th><th>Role</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
+<table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Set</th><th>Role</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span>
   <label>its VM <input name="vm" placeholder="wizard-eyes-vm9" required size="18"></label>
   <label>on <select name="host"></select></label>
@@ -70,13 +74,12 @@
 <h2>Group loop</h2>
 <div class="sub">Every 30 s it works out what each bot should be doing (its play hours, its group's rules) and compares it with what it is doing. While it only watches it says what it <i>would</i> do (also in the events); switched to act, it starts, stops and restarts bots through the same jobs as the buttons. A bot a person stopped, one played by hand, one with a job open, and everything in a blackout are left alone. Restarts go by why it went down: network trouble = it keeps trying with longer breaks (2, 5, 15, 30, then 60 min; a Telegram message at the 3rd try); anything else (crashed, stuck) = 3 starts in 2 h at most, then it's stopped and you get a message.</div>
 <div id="loop"></div>
-<h2>Groups</h2>
-<table id="groups"><thead><tr><th>Group</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
-<form class="add" id="addgroup"><b>Add a group</b> <span class="farmpick"></span><input name="name" placeholder="name" required> <button>Add</button></form>
+<h2>Sets</h2>
+<div class="sub">Bots of a group that follow rules together (start together, if one stops...). To be folded into the groups themselves.</div>
+<table id="groups"><thead><tr><th>Set</th><th>Bots</th><th>Start</th><th>If one stops</th><th>Rests</th><th>Module</th><th></th></tr></thead><tbody></tbody></table>
+<form class="add" id="addgroup"><b>Add a set</b> <span class="farmpick"></span><input name="name" placeholder="name" required> <button>Add</button></form>
 <h2>Roles</h2>
 <table id="roles"><thead><tr><th>Role</th><th>Account</th><th>Home VM</th><th>Status</th><th>Step</th><th>Runs</th><th>Heard</th><th>Wanted</th></tr></thead><tbody></tbody></table>
-<h2>VMs</h2>
-<table id="vms"><thead><tr><th>VM</th><th>Computer</th><th>User</th><th>State</th><th>Code</th><th>Host</th></tr></thead><tbody></tbody></table>
 <h2>Jobs</h2>
 <table id="jobs"><thead><tr><th>Asked</th><th>Job</th><th>State</th><th>Last line</th></tr></thead><tbody></tbody></table>
 <h2>Account locks</h2>
@@ -393,6 +396,42 @@ gantt.addEventListener('pointerdown', e => {
   };
   track.addEventListener('pointermove', move); track.addEventListener('pointerup', up); track.addEventListener('pointercancel', up);
 });
+// -------------------------------------------- the farm: every VM + its bot
+const vmNum = n => +((/(\d+)$/.exec(n) || [])[1] || 0);
+function drawFarm(o) {
+  const now = o.now;
+  document.getElementById('farmname').textContent = o.farm || 'Farm';
+  document.title = o.farm || 'Farm';
+  const botOf = Object.fromEntries(o.bots.map(b => [b.vm, b]));
+  const roleBy = Object.fromEntries(o.roles.map(r => [r.name, r]));
+  const vmBy = Object.fromEntries(o.vms.filter(v => v.state !== 'missing').map(v => [v.name, v]));
+  const names = [...new Set([...Object.keys(vmBy), ...o.bots.map(b => b.vm)])]
+    .sort((a, b) => (!!(vmBy[a] || {}).template - !!(vmBy[b] || {}).template) || vmNum(a) - vmNum(b) || a.localeCompare(b));
+  rows('farmvms', names, n => {
+    const v = vmBy[n] || {}, b = botOf[n];
+    const vmState = v.state ? `<span class="${v.state === 'running' ? 'ok' : 'muted'}">${esc(v.state)}</span>` : '<span class="muted">not built</span>';
+    const where = [v.template ? 'template' : '', v.host && v.host !== o.this_host ? 'on ' + v.host : '', (b && b.vm_type) || ''].filter(x => x).join(', ');
+    const runs = b ? (b.roles || []).map(r => roleBy[r]).filter(r => r) : [];
+    const doing = runs.map(r => {
+      const st = r.state ? `<span class="${stateClass(r.state.state)}">${esc(r.state.state)}</span>` +
+        (r.state.reason ? ` <span class="muted">${esc(r.state.reason)}</span>` : '') : '<span class="muted">not running</span>';
+      const step = r.step && r.heard ? `<br><span class="muted">${esc(r.step.name)}</span>` : '';
+      const chores = Object.entries(r.chores || {}).map(([c, at]) =>
+        `<br><span class="muted">next ${esc(c.replace(/_/g, ' '))}: ${time(at)}</span>`).join('');
+      return `<b>${esc(r.label || r.name)}</b> ${st}${step}${chores}`;
+    }).join('<br>');
+    const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
+    return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}`,
+      vmState + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
+      b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`
+        : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,
+      b ? esc(b.farm) : '', doing || (b ? '<span class="muted">-</span>' : ''), heard];
+  });
+  const groups = Object.keys(o.problems);
+  document.getElementById('farmgroups').innerHTML = groups.length
+    ? groups.map(g => `<b>${esc(g)}</b>: ${o.bots.filter(b => b.farm === g).map(b => esc(b.vm)).join(', ') || 'no bots'}`).join('<br>')
+    : 'No groups yet.';
+}
 async function load(force) {
   let o;
   try { o = await (await fetch('/api/overview')).json(); }
@@ -419,8 +458,7 @@ async function load(force) {
             st, step, esc(r.code_label || '') + (r.code_stale ? ' <span class="warn">(VM has newer: restart)</span>' : ''),
             `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`, esc(r.wanted || '')];
   });
-  rows('vms', o.vms, v => [esc(v.name) + (v.template ? ' <span class="muted">(template)</span>' : ''),
-    esc(v.computer_name || ''), esc(v.windows_user || ''), `<span class="${v.state === 'running' ? 'ok' : 'muted'}">${esc(v.state || '?')}</span>`, esc(v.code_label || ''), esc(v.host || '')]);
+  drawFarm(o);
   const jobClass = s => ({done: 'ok', running: 'warn', queued: 'muted', cancelling: 'warn', failed: 'bad', lost: 'bad', cancelled: 'muted'}[s] || '');
   rows('jobs', o.jobs, j => [time(j.created), `<b>${esc(j.kind)}</b> ${esc(j.vm || '')} ${esc(j.role || '')}<br><span class="muted">${esc(j.host)} #${esc(j.id)}</span>`,
     `<span class="${jobClass(j.state)}">${esc(j.state)}</span>` + (j.ended && j.started ? ` <span class="muted">${Math.round((j.ended - j.started) / 60)} min</span>` : ''),

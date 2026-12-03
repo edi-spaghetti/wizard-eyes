@@ -384,7 +384,9 @@ class Wizard:
         return {'ok': True, 'roles': roles}
 
     def state(self) -> Dict:
+        from ..botfarm.farm import farm_config
         return {'farm': self.definition.get('name'), 'folder': self.farm,
+                'farm_name': farm_config()['name'],
                 'roles': self.roles or self.choices(),
                 'focused': bool(self.roles), 'choices': self.choices(),
                 'steps': self._steps, 'secrets': self._secrets,

@@ -42,6 +42,27 @@ function Set-DefaultFarm([string]$Folder) {
     Write-Utf8 $script:MachineFile ($s | ConvertTo-Json)
 }
 
+# The FARM: the whole planner on this PC, above its groups (user, 2026-12-03); in the machine file beside "default"
+# (wizard_eyes.botfarm.farm.farm_config has the same defaults).
+function Get-FarmConfig {
+    $s = Get-MachineSettings
+    $groups = @($s.groups | Where-Object { $_ })
+    [pscustomobject]@{
+        Name        = if ($s.name) { $s.name } else { 'Farm' }
+        Port        = if ($s.port) { [int]$s.port } else { 0 }
+        Groups      = $groups
+        PlannerArgs = @($s.planner_args | Where-Object { $_ -ne $null })
+        AgentVms    = if ($s.agent_vms) { @($s.agent_vms) } else { @('wizard-eyes-vm*') }
+    }
+}
+
+function Set-FarmConfig([hashtable]$Values) {
+    $s = Get-MachineSettings
+    foreach ($k in $Values.Keys) { $s | Add-Member -NotePropertyName $k -NotePropertyValue $Values[$k] -Force }
+    New-Item -ItemType Directory -Force (Split-Path $script:MachineFile) | Out-Null
+    Write-Utf8 $script:MachineFile ($s | ConvertTo-Json -Depth 5)
+}
+
 function Resolve-FarmFolder([string]$Farm) {
     if (-not $Farm) { $Farm = $env:WIZARD_EYES_FARM }
     if (-not $Farm) { $Farm = (Get-MachineSettings).default }
