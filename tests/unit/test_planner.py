@@ -251,7 +251,7 @@ class TestSchedule(unittest.TestCase):
                          {'playing': True, 'until': t(1, day=1)})
         self.assertEqual(s.state_at([], 'vm9', t(3)),
                          {'playing': True, 'until': None})
-        # jitter: within ± its minutes, the same every time, not the same
+        # jitter: within Â± its minutes, the same every time, not the same
         # every day or for every bot
         j = s.check([{'from': '07:00', 'to': '23:00', 'jitter': 30}])
         a = s.windows(j, 'vm9', t(12), days=7)
@@ -830,6 +830,69 @@ class TestBots(unittest.TestCase):
         self.store.save_vm('tpl', host='pc', state='off', template=True)
         with self.assertRaises(Refused):
             jobs.hand('tpl', 'start')
+
+    def test_decommission(self):
+        """A VM and its account done with for good: phase set at once, the
+        VM deleted by the job, then the bot written down (a page bot
+        forgotten; a farm.json bot stays at its phase)."""
+        from unittest import mock
+        from wizard_eyes.agent import COMMANDS
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        jobs = Jobs(self.store)
+        self.store.save_host('pc', 'agent', {})
+        # a page bot with an account, banned
+        farms.add_bot(self.store, 'vm7', phase='hand', account='Gone')
+        self.store.save_vm('vm7', host='pc', state='running')
+        self.store.lock_account('Gone', 'vm7', 'vm7')
+        with self.assertRaises(Refused):
+            jobs.decommission('vm7', 'bored')
+        with mock.patch.object(Jobs, 'heard_on', return_value=['vm7']):
+            with self.assertRaises(Refused) as e:
+                jobs.decommission('vm7', 'banned')
+        self.assertIn('stop the bot', str(e.exception))
+        j = jobs.decommission('vm7', 'banned')
+        self.assertEqual(j['args'], {'vm': 'vm7', 'account': 'Gone',
+                                     'forget_account': True,
+                                     'farm_name': 'Herbs'})
+        self.assertEqual(self.homes()['vm7']['phase'], 'banned')
+        cmd = COMMANDS['vm_delete'](j['args'])
+        self.assertEqual(cmd[-5:], ['-Vm', 'vm7', '-Account', 'Gone',
+                                    '-ForgetAccount'])
+        with self.assertRaises(Refused) as e:      # (a job open on it)
+            jobs.decommission('vm7', 'banned')
+        jobs.finished({**self.store.finish_job(j['id'], 'done', {}),
+                       'state': 'done', 'result': {}})
+        self.assertEqual(self.store.vm('vm7')['state'], 'missing')
+        self.assertNotIn('vm7', self.homes())
+        self.assertEqual(self.store.locks(), [])
+        loc = self.local()
+        self.assertNotIn('vm7', loc.get('bots', {}))
+        self.assertNotIn('vm7', loc.get('accounts', {}))
+        (d,) = loc['decommissioned']
+        self.assertEqual((d['vm'], d['account'], d['reason']),
+                         ('vm7', 'Gone', 'banned'))
+        with self.assertRaises(Refused):           # (gone)
+            jobs.decommission('vm7', 'banned')
+        # a farm.json bot, retired: logins kept, it stays at 'retired'
+        self.store.save_vm('vm1', host='pc', state='off')
+        j = jobs.decommission('vm1', 'retired')
+        self.assertFalse(j['args']['forget_account'])
+        self.assertNotIn('-ForgetAccount', COMMANDS['vm_delete'](j['args']))
+        jobs.finished({**j, 'state': 'done', 'result': {}})
+        self.assertEqual(self.homes()['vm1']['phase'], 'retired')
+        self.assertEqual(self.local()['decommissioned'][1]['account'],
+                         'Afantii')
+        with self.assertRaises(Refused):
+            jobs.bot('cleaner', 'start')
+        # a VM with no bot; a template never
+        self.store.save_vm('spare', host='pc', state='off')
+        j = jobs.decommission('spare', 'retired')
+        self.assertEqual(j['args'], {'vm': 'spare'})
+        self.assertEqual(COMMANDS['vm_delete'](j['args'])[-2:],
+                         ['-Vm', 'spare'])
+        self.store.save_vm('tpl', host='pc', state='off', template=True)
+        with self.assertRaises(Refused):
+            jobs.decommission('tpl', 'retired')
 
     def test_no_hand_play_under_a_running_bot(self):
         from unittest import mock

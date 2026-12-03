@@ -94,6 +94,12 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
         '-Vm', a['vm'], '-Action', 'start'],
     'vm_stop': lambda a: _ps('vm-control.ps1') + [
         '-Vm', a['vm'], '-Action', 'stop'],
+    # (decommission: the VM, its disks, its VPN config; a banned account's
+    # logins too)
+    'vm_delete': lambda a: _ps('vm-delete.ps1') + ['-Vm', a['vm']] + (
+        ['-Account', a['account']] if a.get('account') else []) + (
+        ['-ForgetAccount'] if a.get('account') and a.get('forget_account')
+        else []),
     'vpn_up': lambda a: _ps('vpn.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'up',
         '-Farm', a['farm']],

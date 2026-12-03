@@ -628,8 +628,15 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     @app.post('/api/vms/{vm}/{action}')
     async def api_vm_action(vm: str, action: str, request: Request):
         """start / stop (``{"force": true}``: even under a heard bot) /
-        provision / deploy"""
+        provision / deploy / decommission (``{"reason": "banned" |
+        "retired", "confirm": <the VM's name>}``: the VM deleted for good)"""
         b = await _body(request) or {}
+        if action == 'decommission':
+            if b.get('confirm') != vm:
+                raise CoordinationError(f'type {vm} to confirm: it is '
+                                        'deleted for good')
+            return await call(jobs.decommission, vm, str(b.get('reason')),
+                              by(request, b))
         if action == 'provision':
             return await call(jobs.provision_vm, vm, b.get('farm'),
                               by(request, b), _code(b))

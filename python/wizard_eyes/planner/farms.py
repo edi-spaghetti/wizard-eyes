@@ -585,6 +585,43 @@ def remove_bot(store: PlannerStore, vm: str,
     return _reload(store, f)
 
 
+DECOMMISSION_REASONS = ('banned', 'retired')
+
+
+def decommissioned(store: PlannerStore, vm: str, reason: str,
+                   farm: Optional[str] = None) -> dict:
+    """Its VM is gone for good (decommissioned): the bot and its account are
+    written down in farm.local.json ``decommissioned`` (vm, account, email,
+    reason, date), then a page bot is forgotten; one farm.json gives roles
+    to stays, at phase ``reason`` (take its roles out of farm.json)."""
+    import datetime
+    f = _farm_row(store, farm)
+    b = load(f['folder'])['bots'].get(vm)
+    if not b:
+        raise FarmEditRefused(f'no bot lives in {vm}')
+
+    def change(local):
+        emails = local.get('emails') or {}
+        local.setdefault('decommissioned', []).append({
+            'vm': vm, 'account': b.get('account'),
+            'email': emails.get(vm) or next(
+                (emails[r] for r in b['roles'] if emails.get(r)), None),
+            'reason': reason, 'roles': list(b['roles']),
+            'date': datetime.date.today().isoformat()})
+        if b['source'] == 'local':
+            (local.get('bots') or {}).pop(vm, None)
+            (local.get('accounts') or {}).pop(vm, None)
+            emails.pop(vm, None)
+        else:
+            local.setdefault('bots', {}).setdefault(vm, {})['phase'] = reason
+    _edit_local(f['folder'], change)
+    store.event('bot', vm, f"decommissioned ({reason}"
+                + (f", account {b['account']}" if b.get('account') else '')
+                + ')' + ('' if b['source'] == 'local'
+                         else ": its roles stay in farm.json"))
+    return _reload(store, f)
+
+
 def _check_rules(rules: dict):
     for k, v in rules.items():
         if k == 'module':

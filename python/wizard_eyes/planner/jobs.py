@@ -15,6 +15,7 @@ provision_vm    vm, farm                 vm\\new-bot-vm.ps1 (repos, venv again)
 deploy_vm       vm, farm                 vm\\deploy-vm.ps1 (committed HEAD in)
 vm_start        vm                       vm-control.ps1 -Action start
 vm_stop         vm                       vm-control.ps1 -Action stop
+vm_delete       vm[, account]            vm-delete.ps1 (decommission: for good)
 vpn_up          role, vm, farm           vpn.ps1 -Action up
 vpn_down        role, vm, farm           vpn.ps1 -Action down
 bot_start       role, vm, farm           bot-control.ps1 -Action start -Vm
@@ -50,6 +51,7 @@ from typing import Optional
 
 from ..coordination import CoordinationError
 from . import code as code_mod
+from . import farms as farms_mod
 from .store import HAND, LockConflict, PlannerStore
 from .watch import GONE_STATES, SILENT_AFTER
 
@@ -60,6 +62,7 @@ KINDS = {
     'deploy_vm': ('vm', 'farm'),
     'vm_start': ('vm',),
     'vm_stop': ('vm',),
+    'vm_delete': ('vm',),     # (+ account, forget_account, farm_name)
     'vpn_up': ('role', 'vm', 'farm'),
     'vpn_down': ('role', 'vm', 'farm'),
     'bot_start': ('role', 'vm', 'farm'),
@@ -251,6 +254,41 @@ class Jobs:
         self._busy(name)
         return self._queue(f'vm_{action}', {'vm': name},
                            self.pick_host(vm=name), by)
+
+    def decommission(self, name: str, reason: str, by: str = '') -> dict:
+        """A VM and its bot's account done with for good (user, 2026-12-03):
+        ``reason`` ``banned`` or ``retired``. The bot's phase is set to it
+        now (no script starts meanwhile); the job shuts the VM down, deletes
+        it with its disks and its VPN config, and for a banned account its
+        logins (Credential Manager); when it's done the bot and account are
+        written down and a page bot forgotten (:func:`.farms.decommissioned`)."""
+        if reason not in farms_mod.DECOMMISSION_REASONS:
+            raise Refused('why: ' + ' or '.join(
+                farms_mod.DECOMMISSION_REASONS))
+        v = self._vm(name)
+        if v['template']:
+            raise Refused(f'{name} is a template: never decommissioned')
+        heard = self.heard_on(name)
+        if heard:
+            raise Refused(f"{', '.join(heard)} still running on {name}: stop "
+                          'the bot(s) first')
+        if hand_state(self.store, name, v['state'] == 'running') in (
+                'starting', 'playing'):
+            raise Refused(f'{name} is being played by hand: press Done first')
+        for j in self.store.jobs(open_only=True, vm=name):
+            raise Refused(f"{name} has a job open ({j['kind']} {j['id']})")
+        host = self.pick_host(vm=name)
+        args = {'vm': name}
+        h = self.store.home(name)
+        if h:
+            if h.get('account'):
+                args['account'] = h['account']
+                args['forget_account'] = reason == 'banned'
+            args['farm_name'] = h['farm']
+            farms_mod.set_bot(self.store, name, h['farm'], phase=reason)
+        self.store.event('vm', name, f"decommission asked: {reason} "
+                         f"({by or '?'})")
+        return self._queue('vm_delete', args, host, by)
 
     def heard_on(self, vm: str) -> list:
         """Roles placed on ``vm`` whose bot is heard from and hasn't let go
@@ -463,6 +501,20 @@ class Jobs:
                                             'reason': 'stopped by the planner'})
             if account:
                 self.store.release_account(account, f'{role} stopped on {vm}')
+        elif kind == 'vm_delete' and ok:
+            self.store.save_vm(vm, state='missing')
+            self.store.event('vm', vm, 'decommissioned: deleted with its '
+                             'disks')
+            for lk in self.store.locks():
+                if lk['vm'] == vm or lk['account'] == args.get('account'):
+                    self.store.release_account(lk['account'],
+                                               f'{vm} decommissioned')
+            if args.get('farm_name') and self.store.home(vm):
+                h = self.store.home(vm)
+                farms_mod.decommissioned(self.store, vm, h['phase'] if
+                                         h['phase'] in farms_mod.
+                                         DECOMMISSION_REASONS else 'retired',
+                                         args['farm_name'])
         elif kind == 'hand_stop' and ok:
             held = self.hand_lock(vm)
             if held:
