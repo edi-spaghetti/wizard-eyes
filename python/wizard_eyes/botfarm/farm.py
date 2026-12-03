@@ -47,6 +47,10 @@ def farm_config() -> dict:
         d = {}
     groups = [str(g) for g in d.get('groups') or [] if g]
     return {'name': d.get('name') or 'Farm',
+            # where the planner keeps the groups made on its page (default
+            # %LOCALAPPDATA%\wizard-eyes\groups; a folder in a repo puts
+            # their farm.json under version control, user 2026-12-03)
+            'groups_dir': d.get('groups_dir') or None,
             'port': int(d.get('port') or 0) or None,
             'groups': groups,
             'planner_args': list(d.get('planner_args') or []),

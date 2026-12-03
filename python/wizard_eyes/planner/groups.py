@@ -39,6 +39,12 @@ GUEST_HOST = '10.0.2.2'
 
 
 def groups_dir() -> Path:
+    """The farm config's ``groups_dir`` (e.g. the experiments repo's
+    ``groups``: their farm.json then under version control, the
+    farm.local.json git-ignored), else %LOCALAPPDATA%\\wizard-eyes\\groups."""
+    configured = farm_config().get('groups_dir')
+    if configured:
+        return Path(configured)
     return Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
         'wizard-eyes' / 'groups'
 
@@ -215,7 +221,6 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
                            f"made on the planner page: "
                            f"{', '.join(m['plugin']['title'] for m in slots.values())}"),
         'made_by': 'planner page',
-        'repo': next(iter(repos)),
         'state_dir': f'data/groups/{gslug}',
         'coordination': f'http://127.0.0.1:{port}',
         'page': f'http://127.0.0.1:{port}',
@@ -232,6 +237,15 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
     }
     if template:
         definition['template'] = template
+    # (a groups folder in a repo: that repo is the group's; elsewhere farm.json
+    # names its plugins' repo, a path on this PC)
+    home_repo = plugins_mod.repo_root(groups_dir())
+    plugin_repo = next(iter(repos))
+    if home_repo is None:
+        definition['repo'] = plugin_repo
+    elif Path(home_repo).resolve() != Path(plugin_repo).resolve():
+        raise FarmEditRefused(f'its plugins are in {plugin_repo}, the groups '
+                              f'folder is in {home_repo}: one repo for now')
     local = {
         'accounts': {role[s]: m['account'] for s, m in slots.items()
                      if m['account']},
@@ -386,8 +400,12 @@ def adopt(store, name: str, catalog: Dict[str, dict], claims=None) -> dict:
             'settings': plugins_mod.settings_from_args(p, r.get('args') or []),
             'partners': {}}
     d['made_by'] = 'planner page'
-    d['repo'] = str(repo)
-    d['moved_from'] = str(src)
+    d.pop('repo', None)
+    d.pop('moved_from', None)
+    home_repo = plugins_mod.repo_root(groups_dir())
+    if home_repo is None:
+        d['repo'] = str(repo)
+        d['moved_from'] = str(src)
     d['plugins'] = plugins_def
     dst.mkdir(parents=True)
     try:

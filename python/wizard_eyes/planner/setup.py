@@ -385,6 +385,43 @@ class Wizard:
             out.append({'name': name, 'folder': folder})
         return out
 
+    # ------------------------------------------------- the phone, seen
+    PHONE_SEEN = HOST_DATA / 'phone-seen.json'
+
+    def phone_seen(self) -> Optional[Dict]:
+        """The last time a device came to the planner with its key through
+        Tailscale (the phone's browser or the app): the "Your phone" step is
+        done once it has."""
+        try:
+            d = json.loads(self.PHONE_SEEN.read_text('utf-8'))
+            return d if isinstance(d, dict) and d.get('at') else None
+        except (OSError, ValueError):
+            return None
+
+    def saw_phone(self, headers):
+        """A keyed request through the proxy: note who, at most once a
+        minute."""
+        now = time.time()
+        if now - getattr(self, '_phone_noted', 0) < 60:
+            return
+        self._phone_noted = now
+        ua = headers.get('user-agent', '')
+        m = re.search(r'Android [\d.]+; ([^;)]+)', ua)
+        device = (m.group(1).strip() if m else
+                  'iPhone' if 'iPhone' in ua else
+                  'Android' if 'Android' in ua else (ua[:40] or 'a device'))
+        if device == 'K':           # (Chrome's reduced user agent)
+            device = 'Android'
+        via = 'the app' if ('; wv)' in ua or 'Dalvik' in ua
+                            or not ua) else 'its browser'
+        seen = {'at': now, 'device': device, 'via': via,
+                'who': headers.get('tailscale-user-login', '')}
+        try:
+            self.PHONE_SEEN.parent.mkdir(parents=True, exist_ok=True)
+            self.PHONE_SEEN.write_text(json.dumps(seen), 'utf-8')
+        except OSError:
+            pass
+
     def use_group(self, folder: str):
         """Set up another of the farm's groups (its folder)."""
         folder = str(Path(folder).resolve())
@@ -426,6 +463,7 @@ class Wizard:
                 'roles': self.roles or self.choices(),
                 'focused': bool(self.roles), 'choices': self.choices(),
                 'groups': self.groups(),
+                'phone_seen': self.phone_seen(),
                 'steps': self._steps, 'secrets': self._secrets,
                 'checked': self.checked, 'checking': self.checking,
                 'other_runs': self._others,
@@ -853,6 +891,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         if request.method == 'GET' and k:
             if not _secrets.compare_digest(k.encode(), key.encode()):
                 return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
+            if not from_this_pc(request.headers):
+                wizard.saw_phone(request.headers)
             r = RedirectResponse(request.url.path, 303, headers=headers())
             # Lax, not Strict: a link opened from another app (the phone's QR
             # scanner) is a cross-site navigation, and Strict would drop the
@@ -864,6 +904,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             return r
         ok = has_key(request)
         request.state.page_key_ok = ok
+        if ok and not from_this_pc(request.headers):
+            wizard.saw_phone(request.headers)   # (the "Your phone" step)
         name = host_name(request.headers.get('host', ''))
         if (name in public() and not request.url.path.startswith('/api/agent/')
                 and not ok):

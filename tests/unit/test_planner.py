@@ -1181,6 +1181,22 @@ class TestNewGroups(unittest.TestCase):
         with self.assertRaises(farms.FarmEditRefused):
             self.groups.adopt(self.store, 'Herbs', self.catalog)   # done
 
+    def test_groups_folder_in_the_plugins_repo(self):
+        """farm.json under version control: no machine paths in it."""
+        from unittest import mock
+        with mock.patch.object(self.groups, 'groups_dir',
+                               lambda: self.repo / 'groups'):
+            p = self.groups.plan(self.store, self.body(), self.catalog, 18766)
+            self.assertNotIn('repo', p['definition'])
+            self.assertEqual(Path(p['folder']), self.repo / 'groups' / 'alchemy')
+        other = Path(self.tmp.name) / 'other-repo'
+        (other / '.git').mkdir(parents=True)
+        with mock.patch.object(self.groups, 'groups_dir',
+                               lambda: other / 'groups'):
+            with self.assertRaises(farms.FarmEditRefused) as e:
+                self.groups.plan(self.store, self.body(), self.catalog, 18766)
+            self.assertIn('one repo', str(e.exception))
+
     def test_settings_read_back_from_args(self):
         m = self.catalog['potion-mixer']
         self.assertEqual(self.plugins.settings_from_args(

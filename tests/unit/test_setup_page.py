@@ -261,6 +261,25 @@ class TestRoutes(WizardCase):
             pass
         return r.status, data, r
 
+    def test_the_phone_is_seen_when_it_comes_with_the_key(self):
+        seen = Path(self.dir, 'phone-seen.json')
+        with mock.patch.object(wz.Wizard, 'PHONE_SEEN', seen):
+            self.assertIsNone(self.w.state()['phone_seen'])
+            # this PC, keyed: not the phone
+            self.call('GET', '/setup', key='sekrit')
+            self.assertFalse(seen.exists())
+            # through tailscale serve, no key: not seen either
+            self.call('GET', '/api/health', host='planner.example.ts.net')
+            self.assertFalse(seen.exists())
+            ua = ('Mozilla/5.0 (Linux; Android 16; Pixel 10a Build/X; wv) '
+                  'AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36')
+            self.call('GET', '/api/health', host='planner.example.ts.net',
+                      key='sekrit', **{'User-Agent': ua,
+                                       'Tailscale-User-Login': 'me@x'})
+            s = self.w.state()['phone_seen']
+            self.assertEqual((s['device'], s['via'], s['who']),
+                             ('Pixel 10a Build/X', 'the app', 'me@x'))
+
     def test_page_key_into_a_cookie(self):
         self.assertEqual(self.call('GET', '/setup')[0], 403)
         self.assertEqual(self.call('GET', '/setup?k=wrong')[0], 403)
