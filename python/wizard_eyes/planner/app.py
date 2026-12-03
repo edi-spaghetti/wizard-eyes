@@ -174,7 +174,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         # (host agents carry their own token: see agent_host)
         # (and the setup page its own key: see setup.add_setup_routes)
         # (a person's browser / the phone app with the page key needs no bot token)
-        if request.url.path.startswith(('/api/agent/', '/api/setup/', '/app/')) \
+        if request.url.path.startswith(('/api/agent/', '/api/setup/', '/app/',
+                                        '/api/ping.gif')) \
                 or request.url.path == '/setup' \
                 or getattr(request.state, 'page_key_ok', False):
             return await call_next(request)

@@ -349,6 +349,43 @@ class TestRoutes(WizardCase):
         self.assertEqual(self.call('GET', '/bots', host='10.0.2.2:1',
                                    **{'X-Token': 'bot-token'})[0], 200)
 
+    def test_the_qr_code_goes_to_the_join_page(self):
+        """The planner is only reachable through Tailscale: the QR code opens
+        the join page (from anywhere), everything else in its #fragment."""
+        from urllib.parse import parse_qs, urlsplit
+        self.w.phone = {'url': 'https://pc.example.ts.net:8443/',
+                        'login': 'me@example.com'}
+        with mock.patch.object(wz, 'HOST_DATA', Path(self.dir)):
+            link = urlsplit(self.w.phone_link('sekrit'))
+            self.assertEqual(link._replace(fragment='').geturl(), wz.JOIN_PAGE)
+            self.assertEqual(link.query, '')            # nothing sent anywhere
+            f = parse_qs(link.fragment)
+            self.assertEqual((f['u'], f['k'], f['a']),
+                             (['https://pc.example.ts.net:8443/'], ['sekrit'],
+                              ['me@example.com']))
+            Path(self.dir, 'botfarm.json').write_text(
+                json.dumps({'join_page': 'https://x.example/join/'}))
+            self.assertTrue(self.w.phone_link('k').startswith(
+                'https://x.example/join/#'))
+
+    def test_the_ping_image_needs_no_key(self):
+        """The join page's sign the phone reached the planner itself."""
+        status, body, r = self.call('GET', '/api/ping.gif',
+                                    host='planner.example.ts.net',
+                                    **{'Tailscale-User-Login': 'x'})
+        self.assertEqual((status, r.getheader('Content-Type')),
+                         (200, 'image/gif'))
+        self.assertEqual(body[:6], b'GIF89a')
+        try:
+            from PIL import Image
+        except ImportError:
+            return
+        import io
+        self.assertEqual(Image.open(io.BytesIO(body)).size, (1, 1))
+        # everything else there still needs the key
+        self.assertEqual(self.call('GET', '/api/overview',
+                                   host='planner.example.ts.net')[0], 403)
+
     def test_phone_qr_and_serving(self):
         self.w.phone = {'url': 'https://pc.example.ts.net:8443/'}
         status, svg, r = self.call('GET', '/api/setup/phone-qr', key='sekrit')

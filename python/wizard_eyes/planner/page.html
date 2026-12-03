@@ -54,6 +54,9 @@
 <body>
 <h1><span id="farmname">Farm</span> <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
 <div class="sub">The farm: every VM on its machines, the bot living in each and the group it plays in. <span id="updated"></span></div>
+<div id="phonebar" class="card" style="display:none">You're on the planner from your phone.
+  <a href="/app/planner.apk">Get the Android app</a> (allow installs from your browser when asked), then
+  <button id="openapp">Open in the app</button> to connect it (it also tells you when the planner can't be reached).</div>
 <div id="blackout"></div>
 <div id="problems"></div>
 <h2>VMs and bots</h2>
@@ -614,6 +617,13 @@ async function load(force) {
   rows('locks', o.locks, l => [esc(l.account), esc(l.vm), esc(l.role), time(l.since)]);
   rows('events', o.events.slice().reverse(), e => [time(e.at), `${esc(e.kind)} <b>${esc(e.subject)}</b>`,
     `<span class="${e.kind === 'alarm' ? 'bad' : ''}">${esc(e.text)}</span>`]);
+}
+// on the phone's browser (not this PC, not the app's WebView): offer the app
+if (!['127.0.0.1', 'localhost'].includes(location.hostname) && !/; wv\)/.test(navigator.userAgent)) {
+  document.getElementById('phonebar').style.display = '';
+  document.getElementById('openapp').addEventListener('click', async () => {
+    try { location.href = (await api('GET', '/api/setup/app-link')).link; } catch (_) {}
+  });
 }
 load();
 setInterval(load, 10000);

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Connect to the farm</title>
+<!--
+  The farm planner's QR code lands here (published with GitHub Pages; the
+  source is botfarm/phone-join/index.html in the engine repo). The planner is
+  only reachable through Tailscale, so this page has to load first, from
+  anywhere: it checks the phone can reach the planner, and if it can't, sends
+  the person to the Tailscale app (or the store when it isn't installed) to
+  sign in with the right account; once the planner answers, it goes there.
+
+  Everything it needs is in the link's #fragment, which the browser never
+  sends to any server (GitHub included): u = the planner's address (tailnet
+  only), k = its page key, a = the Tailscale account to sign in with,
+  n = the farm's name. The key leaves this page only to the planner.
+-->
+<style>
+  :root { color-scheme: light dark; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828; --muted: #888; }
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 0 auto; padding: 1.2rem; max-width: 34rem;
+    box-sizing: border-box; overflow-wrap: anywhere; }
+  h1 { font-size: 1.3rem; margin: 0 0 .3rem; }
+  .muted { color: var(--muted); }
+  .step { display: flex; gap: .7rem; align-items: flex-start; margin: 1rem 0; }
+  .dot { flex: none; width: 1.6rem; height: 1.6rem; border-radius: 50%; border: 2px solid var(--muted);
+    display: grid; place-items: center; font-weight: 700; font-size: .9rem; }
+  .dot.ok { border-color: var(--ok); color: var(--ok); } .dot.now { border-color: var(--warn); color: var(--warn); }
+  .dot.bad { border-color: var(--bad); color: var(--bad); }
+  .btn { display: inline-block; margin: .5rem .5rem 0 0; padding: .65rem 1rem; border-radius: 8px; border: 0;
+    background: #2e63d6; color: #fff; font: inherit; text-decoration: none; }
+  .btn.plain { background: none; color: inherit; border: 1px solid #8886; }
+  code { font-size: .95em; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1 id="title">Connect to the farm</h1>
+<div class="muted" id="sub">Checking this phone can reach the planner&hellip;</div>
+<div id="steps"></div>
+<script>
+const P = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const $ = id => document.getElementById(id);
+const android = /Android/i.test(navigator.userAgent), ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+const PLAY = 'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
+const APPSTORE = 'https://apps.apple.com/app/tailscale/id1470499037';
+// Android: opens the Tailscale app if it's installed, else its Play Store page
+const OPEN_TS = 'intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;' +
+  'package=com.tailscale.ipn;S.browser_fallback_url=' + encodeURIComponent(PLAY) + ';end';
+
+function planner() {
+  try { const u = new URL(P.u); return u.protocol === 'https:' && /\.ts\.net$/.test(u.hostname) ? u : null; }
+  catch (_) { return null; }
+}
+
+// Reachable = the planner itself answers (its keyless 1x1 image loads: the
+// phone is on the right tailnet and the planner is up; a proxy error from
+// Tailscale with the planner down doesn't count).
+function reachable(u) {
+  return new Promise(done => {
+    const img = new Image(), t = setTimeout(() => { img.src = ''; done(false); }, 6000);
+    img.onload = () => { clearTimeout(t); done(true); };
+    img.onerror = () => { clearTimeout(t); done(false); };
+    img.referrerPolicy = 'no-referrer';
+    img.src = new URL('api/ping.gif?' + Date.now(), u).toString();
+  });
+}
+
+function step(state, n, title, body) {
+  const mark = {ok: '&#10003;', now: n, bad: '!', todo: n}[state];
+  return `<div class="step"><div class="dot ${state === 'todo' ? '' : state}">${mark}</div><div><b>${title}</b>${body ? '<div>' + body + '</div>' : ''}</div></div>`;
+}
+
+let tries = 0, checking = false, going = false;
+async function check() {
+  if (checking || going) return;
+  checking = true;
+  try { await look(); } finally { checking = false; }
+}
+async function look() {
+  const u = planner();
+  if (P.n) $('title').textContent = `Connect to ${P.n}`;
+  if (!u || !P.k) {
+    $('sub').textContent = '';
+    $('steps').innerHTML = step('bad', 1, 'This link is incomplete',
+      'Scan the QR code on the farm PC\'s setup page again (planner &rarr; setup &rarr; The farm &rarr; Your phone).');
+    return;
+  }
+  if (await reachable(u)) {
+    going = true;
+    $('sub').textContent = '';
+    $('steps').innerHTML = step('ok', 1, 'Tailscale is on and signed in') +
+      step('ok', 2, 'The planner answers', 'Opening it&hellip;');
+    // (the planner takes the key from ?k=, keeps it in a cookie, and drops it from the address)
+    setTimeout(() => location.replace(new URL('?k=' + encodeURIComponent(P.k), u).toString()), 600);
+    return;
+  }
+  tries++;
+  $('sub').innerHTML = `The planner (<code>${esc(u.host)}</code>) is only reachable through Tailscale, and this phone can't reach it yet.`;
+  const store = ios ? `<a class="btn" href="${APPSTORE}">Get Tailscale (App Store)</a>`
+    : `<a class="btn" href="${PLAY}">Get Tailscale (Play Store)</a>`;
+  const open = android ? `<a class="btn" href="${OPEN_TS}">Open Tailscale</a>` : '';
+  const acct = P.a ? `Sign in with <b>${esc(P.a)}</b> (the account the farm PC uses), then switch Tailscale on.`
+    : 'Sign in with the same account as the farm PC, then switch Tailscale on.';
+  $('steps').innerHTML =
+    step('now', 1, 'Tailscale on this phone', (android
+      ? 'If it isn\'t installed, this button takes you to the Play Store; if it is, it opens it.<br>' + open
+      : 'Install it, or open it if you have it.<br>' + store) +
+      (android ? `<div class="muted" style="margin-top:.4rem">Or: <a href="${PLAY}">Play Store page</a></div>` : '')) +
+    step('todo', 2, 'Signed in to the right account', acct +
+      ' <span class="muted">Signed in with another account? Switch accounts in Tailscale\'s menu.</span>') +
+    step('todo', 3, 'Then come back here', `This page checks again by itself every few seconds` +
+      ` <span class="muted">(${tries} ${tries === 1 ? 'try' : 'tries'} so far)</span>.<br>` +
+      '<button class="btn plain" id="again">Check now</button>');
+  $('again').onclick = () => { $('sub').textContent = 'Checking...'; check(); };
+}
+check();
+setInterval(() => { if (planner() && P.k && !document.hidden) check(); }, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+</script>
+</body>
+</html>

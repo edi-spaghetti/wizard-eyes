@@ -334,8 +334,9 @@ function renderPhone() {
       <details><summary class="detail">Another phone: its QR code</summary><div id="qr" style="width:220px"></div>
       <div class="detail">The code holds the planner's key: don't share it.</div></details>`);
   else if (p.served) html += step(false, 'Your phone', `<ol class="how">
-      <li>Install Tailscale on the phone (${link((p.links || {}).android, 'Play Store')}) and sign in with the same account.</li>
-      <li>Scan this with the phone's camera: it opens the planner there and remembers the key.</li></ol>
+      <li>Scan this with the phone's camera. It checks Tailscale on the phone first: not installed, it sends you to the store;
+        not signed in to ${p.login ? '<b>' + esc(p.login) + '</b>' : 'this PC\'s account'}, it opens Tailscale for you to sign in.</li>
+      <li>Once the phone can reach the planner, it opens it there and remembers the key; this step then shows as done.</li></ol>
       <div id="qr" style="width:220px"></div>
       <div class="detail">The code holds the planner's key: don't share it.</div>`);
   box.innerHTML = html;

@@ -714,10 +714,18 @@ class Wizard:
         return {'ok': True, 'note': f"the planner is at {state['url']} (your devices only)"}
 
     def phone_link(self, key: str) -> str:
-        """The address the phone opens (with the key: the QR code)."""
+        """What the QR code opens: the join page (it loads without
+        Tailscale, gets the phone onto it, then goes on to the planner),
+        with the planner's address, key, Tailscale account and the farm's
+        name in the #fragment, which the browser sends to no server."""
+        from urllib.parse import urlencode
+        from ..botfarm.farm import farm_config
         if not self.phone.get('url'):
             raise ValueError('not served to the phone yet')
-        return f"{self.phone['url']}?k={key}"
+        frag = urlencode({'u': self.phone['url'], 'k': key,
+                          'a': self.phone.get('login') or '',
+                          'n': farm_config()['name']})
+        return f"{join_page()}#{frag}"
 
 
 # --------------------------------------------------------------------------
@@ -755,12 +763,37 @@ def _tailscale_json(*args: str) -> Optional[Dict]:
         return None
 
 
+PING_PATH = '/api/ping.gif'
+"""A 1x1 image anyone who reaches the planner may load (no key: it says only
+"the planner is here"): how the join page knows the phone is on Tailscale."""
+PING_GIF = (b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!'
+            b'\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00'
+            b'\x00\x02\x02D\x01\x00;')
+JOIN_PAGE = 'https://edi-spaghetti.github.io/wizard-eyes/join/'
+"""The QR code's landing page (botfarm/phone-join, published with GitHub
+Pages from the engine repo's gh-pages branch): reachable without Tailscale."""
+
+
+def join_page() -> str:
+    """The farm config's ``join_page``, else :data:`JOIN_PAGE`."""
+    try:
+        d = json.loads((HOST_DATA / 'botfarm.json').read_text('utf-8-sig'))
+        if isinstance(d, dict) and d.get('join_page'):
+            return str(d['join_page'])
+    except (OSError, ValueError):
+        pass
+    return JOIN_PAGE
+
+
 def tailscale_info() -> Dict:
     """{installed, state (Running / NeedsLogin / Stopped ...), dns, auth_url}"""
     if not tailscale_exe():
         return {'installed': False, 'state': 'not installed', 'dns': ''}
     st = _tailscale_json('status', '--json') or {}
+    me = str((st.get('Self') or {}).get('UserID') or '')
+    login = ((st.get('User') or {}).get(me) or {}).get('LoginName') or ''
     return {'installed': True, 'state': st.get('BackendState') or 'not running',
+            'login': login,
             'dns': ((st.get('Self') or {}).get('DNSName') or '').rstrip('.').lower()
             if st.get('BackendState') == 'Running' else '',
             'auth_url': st.get('AuthURL') or ''}
@@ -908,7 +941,7 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             wizard.saw_phone(request.headers)   # (the "Your phone" step)
         name = host_name(request.headers.get('host', ''))
         if (name in public() and not request.url.path.startswith('/api/agent/')
-                and not ok):
+                and request.url.path != PING_PATH and not ok):
             return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
         return await call_next(request)
 
@@ -995,6 +1028,11 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             return JSONResponse({'ok': False, 'error': 'not served to the phone yet'}, 400)
         return JSONResponse({'link': f'{APP_SCHEME}://connect?' + urlencode(
             {'u': base, 'k': key})}, headers=headers())
+
+    @app.get(PING_PATH)
+    async def ping_gif():
+        return Response(PING_GIF, media_type='image/gif',
+                        headers={'Cache-Control': 'no-store'})
 
     @app.get('/app/planner.apk')
     async def app_file(request: Request):
