@@ -45,9 +45,9 @@ from wizard_eyes.route_log import (
 
 
 try:
-    from wizard_eyes.side_panel import PanelReader
+    from wizard_eyes.side_panel import LAYOUT, PanelReader
 except ImportError:     # (an engine without it: no skills reading)
-    PanelReader = None
+    PanelReader, LAYOUT = None, 'good-1920x1200'
 
 PANEL_EVERY = 3.0
 """Seconds between looks at which side-panel tab is open."""
@@ -164,8 +164,11 @@ class Recorder:
         self.client = Client('RuneLite')
         self.client.post_init()
         self.grid_info = self.client.gauges.grid_info
-        self.grid_text = GridText(self.client.ocr) if self.client.ocr \
-            else None
+        glyphs = os.path.join(get_root(), 'data', 'side_panel', LAYOUT,
+                              'glyphs.npz')
+        self.grid_text = GridText(
+            self.client.ocr, glyphs=glyphs if os.path.exists(glyphs) else None,
+        ) if self.client.ocr else None
         if args.reader == 'ocr' and self.grid_text is None:
             sys.exit('No tesseract data (tessdata beside the engine): '
                      'the OCR reader cannot run.')

@@ -36,6 +36,7 @@ DWELL_SECONDS = 8.0
 """Standing still at least this long is a stop (talking, skilling, fighting,
 banking) and ends a leg."""
 LUMBRIDGE_SPAWN = (3222, 3218, 0)
+TRIP_TILES = 10
 
 RUN_SPEED = MAX_STEP_PER_TICK / TICK
 WALK_SPEED = 1 / TICK
@@ -153,15 +154,25 @@ class Leg:
         return None if self.shortest is None else self.walked - self.shortest
 
     @property
+    def is_trip(self) -> bool:
+        """Going somewhere (its end at least TRIP_TILES from its start), not
+        moving about in one place (a puzzle room, a fight, skilling): only
+        trips are judged for detours and pace."""
+        return cheb(self.start.tile, self.end.tile) >= TRIP_TILES
+
+    @property
     def slack_seconds(self) -> float:
-        """Time a run straight along the shortest walk would have saved."""
+        """Time a run straight along the shortest walk would have saved
+        (trips only)."""
+        if not self.is_trip:
+            return 0.0
         best = (self.shortest if self.shortest is not None
                 else self.walked) / RUN_SPEED
         return max(0.0, self.seconds - best)
 
     def flags(self, min_tiles: int = 10) -> List[str]:
         out: List[str] = []
-        if self.walked < min_tiles:
+        if self.walked < min_tiles or not self.is_trip:
             return out
         if self.extra is not None and self.extra >= 8 \
                 and self.walked > 1.2 * self.shortest:

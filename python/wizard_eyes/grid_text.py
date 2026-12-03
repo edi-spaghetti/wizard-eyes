@@ -53,6 +53,10 @@ def for_ocr(mask: numpy.ndarray, line_height: int,
                               value=255)
 
 
+GLYPH_DISTANCE = 5.0
+"""A glyph read whose worst character is farther than this from every
+reference falls back to tesseract (left-one-out tests: right reads <= 2.7,
+wrong ones >= 8)."""
 BORDER_BGR = (51, 63, 73)
 """RuneLite's overlay panels have an opaque edge in this colour (as drawn
 in vm9's stretched client); the inside is see-through."""
@@ -133,9 +137,13 @@ def parse(text: str) -> Optional[Tile]:
 class GridText:
     """``read(client_img)`` -> the player's tile, or None."""
 
-    def __init__(self, ocr, search=SEARCH):
+    def __init__(self, ocr, search=SEARCH, glyphs: Optional[str] = None):
         self.ocr = ocr
         self.search = search
+        self.glyphs = None
+        if glyphs:
+            from .glyphs import GlyphReader
+            self.glyphs = GlyphReader(glyphs)
         self.line: Optional[BBox] = None
         """The "Tile ..." line in client image coordinates, once found
         (the fallback without panel edges)."""
@@ -234,22 +242,31 @@ class GridText:
         return self._vote(crop, ly2 - ly1) if crop.size else None
 
     def _vote(self, crop: numpy.ndarray, line_height: int) -> Optional[Tile]:
-        """Read the line a few ways; a tile two of them agree on.
+        """The tile on a line: by the font's own glyphs when there are
+        references for this client, else tesseract read a few ways, taking a
+        tile three readings agree on.
 
-        One reading alone mixes up 3 / 5 / 6 now and then in the stretched
-        font, and a 3205 read as 3203 would look like a real step."""
+        Tesseract mixes up 3 / 5 / 6 / 8 in the stretched font, often the
+        same way frame after frame (1615 / 1815 / 1615 ...), which looks like
+        the player teleporting back and forth."""
+        if self.glyphs is not None:
+            text, worst = self.glyphs.read(white_text(crop, 120))
+            if worst <= GLYPH_DISTANCE:
+                return self._tile(text)
         from tesserocr import PSM
         seen = []
         for lowest, height in VARIANTS:
             self._ocr(for_ocr(white_text(crop, lowest), line_height,
                               height), PSM.SINGLE_LINE, 'Tile0123456789, ')
-            text = self.ocr.GetUTF8Text() or ''
-            # the remembered place may now hold another line of the box
-            # ("Chunk 400, 434, 5, 0"): only the Tile line counts
-            tile = parse(text) if TILE_LINE.match(text) else None
-            if tile is not None and not plausible(tile):
-                tile = None
-            if tile is not None and tile in seen:
+            tile = self._tile(self.ocr.GetUTF8Text() or '')
+            if tile is not None and seen.count(tile) >= 2:
                 return tile
             seen.append(tile)
         return None
+
+    @staticmethod
+    def _tile(text: str) -> Optional[Tile]:
+        # the remembered place may now hold another line of the box
+        # ("Chunk 400, 434, 5, 0"): only the Tile line counts
+        tile = parse(text) if TILE_LINE.match(text) else None
+        return tile if tile is not None and plausible(tile) else None
