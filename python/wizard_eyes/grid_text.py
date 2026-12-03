@@ -26,7 +26,7 @@ TEXT_HEIGHT = 30
 capitals about 20-30 px tall)."""
 TILE_LINE = re.compile(r'\s*T[il1]?[il1e]')
 """The line read starts with "Tile" (OCR sometimes drops a letter)."""
-VARIANTS = ((120, 30), (120, 45), (120, 60), (135, 30))
+VARIANTS = ((120, 40), (120, 30), (120, 50), (120, 45), (135, 40), (120, 60))
 """(lowest white level, line height) tried in turn until two readings
 agree (tuned on a Stretched Mode screenshot from vm9)."""
 
@@ -53,6 +53,76 @@ def for_ocr(mask: numpy.ndarray, line_height: int,
                               value=255)
 
 
+BORDER_BGR = (51, 63, 73)
+"""RuneLite's overlay panels have an opaque edge in this colour (as drawn
+in vm9's stretched client); the inside is see-through."""
+BORDER_TOLERANCE = 10
+MIN_BOX_HEIGHT = 30
+EDGE = 5
+"""Pixels to step inside the outer edge (2 px, stretched and smoothed)."""
+
+
+def border_mask(img: numpy.ndarray) -> numpy.ndarray:
+    diff = numpy.abs(img[..., :3].astype(numpy.int16)
+                     - numpy.array(BORDER_BGR, dtype=numpy.int16))
+    return (diff <= BORDER_TOLERANCE).all(axis=2)
+
+
+def runs(flags: numpy.ndarray, min_length: int):
+    """(start, end) of each run of True at least ``min_length`` long."""
+    out, start = [], None
+    for i, f in enumerate(list(flags) + [False]):
+        if f and start is None:
+            start = i
+        elif not f and start is not None:
+            if i - start >= min_length:
+                out.append((start, i))
+            start = None
+    return out
+
+
+def find_boxes(img: numpy.ndarray, area: BBox):
+    """The overlay panels stacked in ``area`` (client coordinates), as
+    (x1, y1, x2, y2) of their opaque edges, top to bottom.
+
+    RuneLite stacks them in one column, so their left edges line up: the
+    column with the most edge pixels is that edge; each long vertical run of
+    it is one panel, and the panel's top edge row gives its width."""
+    x1, y1, x2, y2 = area
+    mask = border_mask(img[y1:y2, x1:x2])
+    if not mask.any():
+        return []
+    # (the left edge is near the left of the area)
+    cols = mask[:, :min(mask.shape[1], 60)].sum(axis=0)
+    left = int(cols.argmax())
+    if cols[left] < MIN_BOX_HEIGHT:
+        return []
+    boxes = []
+    for top, bottom in runs(mask[:, left], MIN_BOX_HEIGHT):
+        row = mask[top + 1, left:]
+        width = runs(row, 20)
+        if not width or width[0][0] > 3:
+            continue
+        right = left + width[0][1]
+        boxes.append((x1 + left, y1 + top, x1 + right, y1 + bottom))
+    return boxes
+
+
+def first_line(img: numpy.ndarray, box: BBox, lowest: int = 120):
+    """(crop, line height) of the first line of writing inside a panel."""
+    x1, y1, x2, y2 = box
+    inner = img[y1 + EDGE:y2 - EDGE, x1 + EDGE:x2 - EDGE]
+    if inner.size == 0:
+        return None, 0
+    rows = white_text(inner, lowest).any(axis=1)
+    bands = runs(rows, 6)
+    if not bands:
+        return None, 0
+    top, bottom = bands[0]
+    pad = max(3, (bottom - top) // 3)
+    return inner[max(0, top - pad):bottom + pad], bottom - top + 2 * pad
+
+
 def parse(text: str) -> Optional[Tile]:
     m = TILE.search(text.replace(' ', ' '))
     if not m:
@@ -67,7 +137,10 @@ class GridText:
         self.ocr = ocr
         self.search = search
         self.line: Optional[BBox] = None
-        """The "Tile ..." line in client image coordinates, once found."""
+        """The "Tile ..." line in client image coordinates, once found
+        (the fallback without panel edges)."""
+        self.box_top: Optional[int] = None
+        """Top of the panel the tile was last read from."""
 
     def _ocr(self, img: numpy.ndarray, psm: int, whitelist: str = ''):
         from PIL import Image
@@ -116,9 +189,35 @@ class GridText:
         return False
 
     def read(self, img: numpy.ndarray) -> Optional[Tile]:
+        """Find the panels by their opaque edges (every frame: the grid
+        info panel moves when the ones above it change size) and read the
+        first line of the one that says "Tile". Only the first line: the
+        lines below can wrap (in some regions the Region numbers are
+        listed one under the other). Without panel edges, falls back to
+        searching for the word "Tile"."""
+        h, w = img.shape[:2]
+        area = (int(self.search[0] * w), int(self.search[1] * h),
+                int(self.search[2] * w), int(self.search[3] * h))
+        boxes = find_boxes(img, area)
+        if boxes:
+            # the panel it was in last time first
+            if self.box_top is not None:
+                boxes.sort(key=lambda b: abs(b[1] - self.box_top))
+            for box in boxes:
+                crop, height = first_line(img, box)
+                if crop is None:
+                    continue
+                tile = self._vote(crop, height)
+                if tile is not None:
+                    self.box_top = box[1]
+                    self.line = None
+                    return tile
+            return None
+        return self._read_by_word(img)
+
+    def _read_by_word(self, img: numpy.ndarray) -> Optional[Tile]:
         """Read the remembered line; if that fails, find the line again
-        (the box moves when other top-left overlays change size) and read
-        it once more."""
+        and read it once more."""
         for _ in range(2):
             if self.line is None and not self.locate(img):
                 return None
