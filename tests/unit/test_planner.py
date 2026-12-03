@@ -368,7 +368,25 @@ class TestGroupLoop(unittest.TestCase):
         for vm in ('vm1', 'vm2'):
             self.store.save_vm(vm, host='pc', state='running')
         self.store.save_host('pc', 'agent', {})
+        self.loop = GroupLoop(self.store, warmup=0)
+
+    def test_watches_first_after_the_planner_starts(self):
+        from wizard_eyes.planner.loop import GroupLoop, WARMUP
+        farms.set_loop(self.store, True)
+        self.store.beat('mixer', {'vm': 'mixer'})   # working all along...
+        self.store.set_state('mixer', {'state': 'working'})
+        self.clock.t += 600                         # ...planner was down
         self.loop = GroupLoop(self.store)
+        p = self.plans()
+        self.assertIn('planner just started', p['vm2']['why'])
+        self.assertIsNone(p['vm2']['action'])
+        self.assertEqual(self.jobs(), [])
+        self.store.beat('mixer', {'vm': 'mixer'})   # heard from again
+        self.clock.t += WARMUP
+        self.store.beat('mixer', {'vm': 'mixer'})
+        p = self.plans()
+        self.assertEqual((p['vm2']['action'], p['vm2']['why']),
+                         (None, 'no play hours: any time'))
 
     def plans(self):
         (r,) = self.loop.tick().values()

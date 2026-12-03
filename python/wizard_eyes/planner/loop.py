@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 INTERVAL = 30.0
 GRACE = 300.0
 """After the loop starts a bot, it waits this long before judging it."""
+WARMUP = SILENT_AFTER + 2 * INTERVAL
+"""After the planner starts, it only watches this long: until then a bot
+that kept working while the planner was down looks silent (2026-12-03: a
+planner restart nearly restarted the working mixer as "stuck")."""
 MAX_STARTS = 3
 STARTS_WINDOW = 2 * 3600.0
 BACKOFF = (2 * 60.0, 5 * 60.0, 15 * 60.0, 30 * 60.0, 60 * 60.0)
@@ -94,8 +98,10 @@ class GroupLoop:
                  jobs: Optional[Jobs] = None,
                  alert: Optional[Callable[[dict, str], None]] = None,
                  claims=None,
-                 stale: Optional[Callable[[], Optional[str]]] = None):
+                 stale: Optional[Callable[[], Optional[str]]] = None,
+                 warmup: float = WARMUP):
         self.store = store
+        self.awake_at = store.clock() + warmup  # (acts from then on)
         self.stale = stale          # (why the bots' reports are old, if)
         self.claims = claims        # (.claims: one planner acts on a farm)
         self.interval = interval
@@ -212,6 +218,10 @@ class GroupLoop:
                 continue
             if old_news:
                 p['why'] = old_news
+                continue
+            if now < self.awake_at:
+                p['why'] = ('planner just started: watching for '
+                            f'{self.awake_at - now:.0f} s first')
                 continue
             if vm in open_vms:
                 p['why'] = 'a job is open on its VM'
