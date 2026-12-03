@@ -41,7 +41,7 @@ from wizard_eyes.client import Client
 from wizard_eyes.file_path_utils import get_root
 from wizard_eyes.grid_text import GridText
 from wizard_eyes.route_log import (
-    FORMAT_VERSION, Tile, TileFilter, Transport, cheb)
+    FORMAT_VERSION, Tile, TileFilter, Transport, cheb, plausible)
 
 
 try:
@@ -259,8 +259,8 @@ class Recorder:
         self.grid_info.update()
         if not self.grid_info.located:
             return None
-        x, y, z = self.grid_info.tile.coordinates()
-        return None if x < 0 else (x, y, z)
+        tile = self.grid_info.tile.coordinates()
+        return tile if plausible(tile) else None
 
     def relocate(self):
         """The overlay may have moved (or a menu covered it): find it

@@ -12,6 +12,8 @@ from typing import Optional, Tuple
 import cv2
 import numpy
 
+from .route_log import plausible
+
 Tile = Tuple[int, int, int]
 BBox = Tuple[int, int, int, int]
 
@@ -22,7 +24,8 @@ RuneLite draws it top left, under any other top-left overlays."""
 TEXT_HEIGHT = 30
 """Line height the crop is scaled to before reading (tesseract likes
 capitals about 20-30 px tall)."""
-MAX_FAILS = 3
+TILE_LINE = re.compile(r'\s*T[il1]?[il1e]')
+"""The line read starts with "Tile" (OCR sometimes drops a letter)."""
 VARIANTS = ((120, 30), (120, 45), (120, 60), (135, 30))
 """(lowest white level, line height) tried in turn until two readings
 agree (tuned on a Stretched Mode screenshot from vm9)."""
@@ -65,7 +68,6 @@ class GridText:
         self.search = search
         self.line: Optional[BBox] = None
         """The "Tile ..." line in client image coordinates, once found."""
-        self.fails = 0
 
     def _ocr(self, img: numpy.ndarray, psm: int, whitelist: str = ''):
         from PIL import Image
@@ -114,19 +116,23 @@ class GridText:
         return False
 
     def read(self, img: numpy.ndarray) -> Optional[Tile]:
-        if self.line is None and not self.locate(img):
-            return None
+        """Read the remembered line; if that fails, find the line again
+        (the box moves when other top-left overlays change size) and read
+        it once more."""
+        for _ in range(2):
+            if self.line is None and not self.locate(img):
+                return None
+            tile = self._read_line(img)
+            if tile is not None:
+                return tile
+            self.line = None
+        return None
+
+    def _read_line(self, img: numpy.ndarray) -> Optional[Tile]:
         lx1, ly1, lx2, ly2 = self.line
         h, w = img.shape[:2]
         crop = img[max(0, ly1):min(h, ly2), max(0, lx1):min(w, lx2)]
-        tile = self._vote(crop, ly2 - ly1) if crop.size else None
-        if tile is None:
-            self.fails += 1
-            if self.fails >= MAX_FAILS:
-                self.line, self.fails = None, 0
-        else:
-            self.fails = 0
-        return tile
+        return self._vote(crop, ly2 - ly1) if crop.size else None
 
     def _vote(self, crop: numpy.ndarray, line_height: int) -> Optional[Tile]:
         """Read the line a few ways; a tile two of them agree on.
@@ -138,7 +144,12 @@ class GridText:
         for lowest, height in VARIANTS:
             self._ocr(for_ocr(white_text(crop, lowest), line_height,
                               height), PSM.SINGLE_LINE, 'Tile0123456789, ')
-            tile = parse(self.ocr.GetUTF8Text() or '')
+            text = self.ocr.GetUTF8Text() or ''
+            # the remembered place may now hold another line of the box
+            # ("Chunk 400, 434, 5, 0"): only the Tile line counts
+            tile = parse(text) if TILE_LINE.match(text) else None
+            if tile is not None and not plausible(tile):
+                tile = None
             if tile is not None and tile in seen:
                 return tile
             seen.append(tile)
