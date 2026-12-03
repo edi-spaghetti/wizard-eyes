@@ -1043,6 +1043,136 @@ class TestFarmConfig(unittest.TestCase):
                 self.assertEqual(farm_mod.farm_config()['groups'], [])
 
 
+class TestNewGroups(unittest.TestCase):
+    """Groups made on the page from the plugin catalog (restructure step
+    3): their own folder, the farm's list, the store."""
+
+    def setUp(self):
+        from unittest import mock
+        from wizard_eyes.botfarm import farm as farm_mod
+        from wizard_eyes.planner import groups, plugins
+        self.groups, self.plugins = groups, plugins
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.repo = root / 'experiments'
+        (self.repo / '.git').mkdir(parents=True)
+        bots = self.repo / 'bots' / 'herblore'
+        bots.mkdir(parents=True)
+        for name, partner in (('potion-mixer', 'herb-cleaner'),
+                              ('herb-cleaner', 'potion-mixer')):
+            (bots / f'{name}.py').write_text('# bot')
+            (bots / f'{name}.plugin.json').write_text(json.dumps({
+                'plugin': 1, 'name': name, 'title': name.title(),
+                'script': f'{name}.py',
+                'needs': {'members': True, 'teleports': True},
+                'vpn': 'proton',
+                'partners': {'other': {'plugin': partner, 'optional': True,
+                                       'arg': '--partner'}},
+                'settings': {'herbs': {'type': 'choices', 'multiple': True,
+                                       'arg': '--herbs',
+                                       'choices': ['irit', 'guam'],
+                                       'default': ['irit']}},
+                'args': ['--username', '{account}', '--teleports',
+                         '{teleports}', '--coordinator', '{planner}'],
+                'chores': {'bank_move': {'every': [4, 8]}},
+                'checklist': ['bank tags']}))
+        self.catalog, problems = plugins.discover([self.repo])
+        self.assertEqual(problems, [])
+        self.machine = root / 'botfarm.json'
+        self.machine.write_text(json.dumps({'default': 'x', 'groups': ['x']}))
+        for target, value in ((groups, 'groups_dir'), (groups, 'machine_file'),
+                              (farm_mod, 'machine_file')):
+            p = mock.patch.object(target, value, (lambda: root / 'groups')
+                                  if value == 'groups_dir'
+                                  else (lambda: self.machine))
+            p.start()
+            self.addCleanup(p.stop)
+        self.store = PlannerStore()
+        farms.import_farm(self.store, write_farm(root / 'herbs'),
+                          engine=root)        # Herbs: cleaner vm1, mixer vm2
+        for vm, tpl in (('vm1', 0), ('vm2', 0), ('vm5', 0), ('tpl1', 1)):
+            self.store.save_vm(vm, state='poweroff', template=tpl)
+
+    def body(self, **kw):
+        b = {'name': 'Alchemy', 'members': [
+            {'plugin': 'potion-mixer', 'vm': 'vm5', 'account': 'Newbie',
+             'teleports': 'minigame_a minigame_b',
+             'settings': {'herbs': ['guam']}},
+            {'plugin': 'herb-cleaner', 'vm': 'wizard-eyes-vm10'}]}
+        b.update(kw)
+        return b
+
+    def test_made_from_plugins(self):
+        p = self.groups.create(self.store, self.body(), self.catalog, 18766)
+        self.assertEqual(p['to_build'], ['wizard-eyes-vm10'])
+        folder = Path(p['folder'])
+        d = json.loads((folder / 'farm.json').read_text())
+        mixer = d['roles']['alchemy-potion-mixer']
+        self.assertEqual(mixer['vm'], 'vm5')
+        self.assertEqual(mixer['script'], 'bots\\herblore\\potion-mixer.py')
+        self.assertEqual(mixer['args'], [
+            '--herbs', 'guam', '--username', '{account}', '--teleports',
+            '{teleports}', '--coordinator', 'http://10.0.2.2:18766',
+            '--partner', '{account:alchemy-herb-cleaner}'])
+        cleaner = d['roles']['alchemy-herb-cleaner']
+        self.assertNotIn('--teleports', cleaner['args'])   # none given
+        self.assertEqual(d['repo'], str(self.repo.resolve()))
+        self.assertEqual(d['accounts'], {'Newbie': {'teleports': [
+            'minigame_a', 'minigame_b']}})
+        self.assertEqual(d['template'], 'tpl1')
+        local = json.loads((folder / 'farm.local.json').read_text())
+        self.assertEqual(local['accounts'], {'alchemy-potion-mixer': 'Newbie'})
+        self.assertEqual(local['bots']['vm5']['phase'], 'bot')
+        self.assertEqual(local['bots']['wizard-eyes-vm10']['phase'], 'new')
+        self.assertFalse(local['loop']['act'])
+        # in the farm and the store
+        self.assertIn(str(folder), json.loads(self.machine.read_text())['groups'])
+        self.assertEqual({h['vm'] for h in self.store.homes()
+                          if h['farm'] == 'Alchemy'},
+                         {'vm5', 'wizard-eyes-vm10'})
+        self.assertEqual(self.store.role('alchemy-potion-mixer')['account'],
+                         'Newbie')
+        # and out again
+        self.groups.remove(self.store, 'Alchemy', lambda s, vm: False)
+        self.assertNotIn('Alchemy', [f['name'] for f in self.store.farms()])
+        self.assertNotIn(str(folder),
+                         json.loads(self.machine.read_text())['groups'])
+        self.assertFalse(folder.exists())
+        with self.assertRaises(farms.FarmEditRefused):     # a repo's group
+            self.groups.remove(self.store, 'Herbs', lambda s, vm: False)
+
+    def test_refused(self):
+        bad = [
+            ({'name': '9lives'}, 'group name'),
+            ({'name': 'herbs'}, 'already'),
+            ({'members': []}, 'at least one'),
+            ({'members': [{'plugin': 'nope', 'vm': 'vm5'}]}, 'no plugin'),
+            ({'members': [{'plugin': 'potion-mixer', 'vm': 'vm2'}]},
+             'home to a bot of group Herbs'),
+            ({'members': [{'plugin': 'potion-mixer', 'vm': 'tpl1'}]},
+             'template'),
+            ({'members': [{'plugin': 'potion-mixer', 'vm': 'vm5',
+                           'account': 'Goblin'}]}, 'one group at a time'),
+            ({'members': [{'plugin': 'potion-mixer', 'vm': 'vm5'},
+                          {'plugin': 'herb-cleaner', 'vm': 'vm5'}]},
+             'one bot per VM'),
+            ({'members': [{'plugin': 'potion-mixer', 'vm': 'vm5',
+                           'settings': {'herbs': ['snapdragon']}}]},
+             'not among'),
+            ({'members': [{'plugin': 'potion-mixer', 'vm': 'vm5',
+                           'teleports': 'a b'}]}, 'give its name'),
+            ({'rules': {'start': 'whenever'}}, 'start'),
+        ]
+        for change, said in bad:
+            with self.assertRaises(farms.FarmEditRefused) as e:
+                self.groups.plan(self.store, self.body(**change),
+                                 self.catalog, 18766)
+            self.assertIn(said, str(e.exception), change)
+        self.assertEqual([v['name'] for v in self.groups.free_vms(self.store)],
+                         ['vm5'])
+
+
 class TestTimetable(unittest.TestCase):
     """The planner owns each bot's timetable: chores drawn once, in play
     hours, kept across the bot's restarts (user, 2026-12-03)."""

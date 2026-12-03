@@ -89,6 +89,7 @@
 <header>
   <h1 id="title">Farm setup</h1>
   <span class="sub" id="sub"></span>
+  <label class="sub">Group <select id="groupsel"></select></label>
   <label class="sub">Setting up <select id="focus"></select></label>
   <a class="sub" href="/">planner</a>
   <span class="chip todo" id="other" style="display:none"></span>
@@ -291,6 +292,9 @@ function stepItems(steps, busy) {
 function render() {
   $('title').textContent = `${state.farm_name || 'Farm'} setup`;
   $('grouptitle').textContent = `Group ${state.farm}`;
+  const gs = $('groupsel');
+  if (document.activeElement !== gs)
+    gs.innerHTML = (state.groups || []).map(g => `<option value="${esc(g.name)}"${g.folder === state.folder ? ' selected' : ''}>${esc(g.name)}</option>`).join('');
   const f = $('focus'), want = state.focused ? state.roles.join(',') : '';
   if (document.activeElement !== f) {
     f.innerHTML = `<option value="">everything (${esc(state.choices.join(', '))})</option>` +
@@ -341,12 +345,19 @@ function renderPhone() {
 let qrSvg = '';
 
 async function load() { state = await api('/api/setup/state'); render(); }
-document.addEventListener('DOMContentLoaded', () => $('focus').addEventListener('change', async e => {
-  const v = e.target.value;
-  try { await api('/api/setup/focus', {roles: v ? v.split(',') : []}); }
-  catch (err) { alert(err.message); }
-  e.target.blur(); load();
-}));
+document.addEventListener('DOMContentLoaded', () => {
+  $('focus').addEventListener('change', async e => {
+    const v = e.target.value;
+    try { await api('/api/setup/focus', {roles: v ? v.split(',') : []}); }
+    catch (err) { alert(err.message); }
+    e.target.blur(); load();
+  });
+  $('groupsel').addEventListener('change', async e => {
+    try { await api('/api/setup/focus', {roles: [], group: e.target.value}); }
+    catch (err) { alert(err.message); }
+    e.target.blur(); load();
+  });
+});
 
 function say(target, text, cls) {
   const el = document.querySelector(`[data-msg="${CSS.escape(target)}"]`);

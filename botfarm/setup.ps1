@@ -219,8 +219,11 @@ Add-Step 'engine' 'Engine: Python, venv, packages, R2 asset config' {
 Add-Step 'accounts' "Accounts ($(Split-Path $fm.LocalPath -Leaf), not in git)" {
     $playing = @($fm.Roles.Values | Where-Object NeedsAccount | ForEach-Object Name)
     if (-not $playing) { return Done 'no role plays a game account' }
-    git -C $fm.Repo check-ignore -q $fm.LocalPath
-    if ($LASTEXITCODE -ne 0) { return NotDone "$($fm.LocalPath) is NOT git-ignored: add *.local.json to the repo's .gitignore" }
+    # (a group made on the planner page lives outside the repos: nothing to ignore)
+    if ($fm.Dir.StartsWith($fm.Repo, [StringComparison]::OrdinalIgnoreCase)) {
+        git -C $fm.Repo check-ignore -q $fm.LocalPath
+        if ($LASTEXITCODE -ne 0) { return NotDone "$($fm.LocalPath) is NOT git-ignored: add *.local.json to the repo's .gitignore" }
+    }
     # (the accounts themselves are made during the setup, at each role's launcher step)
     $miss = @($playing | Where-Object { -not (Get-Account $fm $_ -Quiet) })
     Done "$($playing.Count) roles, git-ignored$(if ($miss) { "; made at the launcher step: $($miss -join ', ')" })"

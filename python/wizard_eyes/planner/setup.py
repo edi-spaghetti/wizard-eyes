@@ -367,16 +367,52 @@ class Wizard:
     def known(self, role: str) -> bool:
         return role in self.choices()
 
-    def focus(self, roles: List[str]) -> Dict:
+    def groups(self) -> List[Dict]:
+        """The farm's groups ({name, folder}) the page can set up."""
+        from ..botfarm.farm import farm_config
+        out, seen = [], set()
+        for folder in [self.farm] + farm_config()['groups']:
+            folder = str(Path(folder).resolve())
+            if folder in seen:
+                continue
+            seen.add(folder)
+            try:
+                with open(os.path.join(folder, 'farm.json'),
+                          encoding='utf-8-sig') as f:
+                    name = json.load(f).get('name') or Path(folder).name
+            except (OSError, ValueError):
+                continue
+            out.append({'name': name, 'folder': folder})
+        return out
+
+    def use_group(self, folder: str):
+        """Set up another of the farm's groups (its folder)."""
+        folder = str(Path(folder).resolve())
+        if folder == self.farm:
+            return
+        if self.job and self.job.running:
+            raise ValueError(f'busy with: {self.job.title}')
+        with open(os.path.join(folder, 'farm.json'), encoding='utf-8-sig') as f:
+            definition = json.load(f)
+        self.farm, self.definition, self.roles = folder, definition, []
+
+    def focus(self, roles: List[str], group: Optional[str] = None) -> Dict:
         """Set the page up for these roles / bots only (none: all), e.g. a
-        bot just added on the planner page. Checks again in the
-        background."""
+        bot just added on the planner page; ``group``: of that group (its
+        folder). Checks again in the background."""
+        if self.job and self.job.running:
+            raise ValueError(f'busy with: {self.job.title}')
+        if group:
+            # (a group's folder, or its name)
+            hit = next((g['folder'] for g in self.groups()
+                        if g['name'] == group), group)
+            if not os.path.isfile(os.path.join(hit, 'farm.json')):
+                raise ValueError(f'no group {group}')
+            self.use_group(hit)
         roles = [str(r) for r in roles or []]
         bad = [r for r in roles if not self.known(r)]
         if bad:
             raise ValueError(f"no role or bot {', '.join(bad)}")
-        if self.job and self.job.running:
-            raise ValueError(f'busy with: {self.job.title}')
         self.roles = roles
         self._steps, self._secrets = [], []
         self.checked = 0.0
@@ -389,6 +425,7 @@ class Wizard:
                 'farm_name': farm_config()['name'],
                 'roles': self.roles or self.choices(),
                 'focused': bool(self.roles), 'choices': self.choices(),
+                'groups': self.groups(),
                 'steps': self._steps, 'secrets': self._secrets,
                 'checked': self.checked, 'checking': self.checking,
                 'other_runs': self._others,
@@ -947,7 +984,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                                       'note': wizard.show_vm(b['vm'])}),
         'phone-check': (False, lambda b: wizard.phone_check()),
         'phone-serve': (True, lambda b: wizard.phone_serve()),
-        'focus': (False, lambda b: wizard.focus(list(b.get('roles') or []))),
+        'focus': (False, lambda b: wizard.focus(list(b.get('roles') or []),
+                                                b.get('group'))),
     }
     app.state.wizard = wizard
 

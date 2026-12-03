@@ -339,6 +339,22 @@ class PlannerStore(Store):
                 self.db.execute('rollback')
                 raise
 
+    def remove_farm(self, name: str):
+        """A group taken out of the farm: its roles, sets and bots too."""
+        with self.dblock:
+            self.db.execute('begin')
+            try:
+                self.db.execute('delete from placements where role in '
+                                '(select name from roles where farm = ?)',
+                                (name,))
+                for t in ('roles', 'groups', 'homes'):
+                    self.db.execute(f'delete from {t} where farm = ?', (name,))
+                self.db.execute('delete from farms where name = ?', (name,))
+                self.db.execute('commit')
+            except BaseException:
+                self.db.execute('rollback')
+                raise
+
     def farms(self) -> List[dict]:
         return self._q('select * from farms order by name')
 

@@ -66,9 +66,12 @@ def resolve(repo: Path, ref: Optional[str]) -> dict:
             'version': _git(repo, 'describe', '--tags', '--always', commit)}
 
 
-def repos(farm_folder: str, engine: Optional[Path] = None) -> Dict[str, Path]:
+def repos(farm_folder: str, engine: Optional[Path] = None,
+          repo: Optional[str] = None) -> Dict[str, Path]:
+    """``repo``: farm.json "repo" (a group made on the planner page lives
+    outside the repos and names its plugins' repo)."""
     return {'engine': Path(engine or get_root()),
-            'farm': repo_of(Path(farm_folder))}
+            'farm': Path(repo) if repo else repo_of(Path(farm_folder))}
 
 
 def wanted(farm: dict, refs: Optional[dict] = None,
@@ -77,7 +80,8 @@ def wanted(farm: dict, refs: Optional[dict] = None,
     farm's ``code`` pin, else HEAD; resolved."""
     refs = dict(refs or {})
     pin = (farm.get('definition') or {}).get('code') or {}
-    where = repos(farm['folder'], engine)
+    where = repos(farm['folder'], engine,
+                  (farm.get('definition') or {}).get('repo'))
     return {name: resolve(where[name], refs.get(name) or pin.get(name))
             for name in REPOS}
 

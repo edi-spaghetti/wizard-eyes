@@ -44,6 +44,10 @@
   .nowline { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--bad); pointer-events: none; }
   .anytime { position: absolute; left: .5rem; top: 8px; font-size: .75rem; color: var(--muted); pointer-events: none; }
   #blockedit { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .6rem 0; min-height: 1.8rem; }
+  .card { border: 1px solid #8886; border-radius: 6px; padding: .6rem .8rem; margin: .5rem 0; }
+  .row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; margin: .3rem 0; }
+  .member { border-left: 3px solid var(--ok); padding: .3rem .6rem; margin: .5rem 0; }
+  .member .choices { display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
   #msg { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; max-width: 40rem; padding: .6rem .8rem; border-radius: 6px; background: #c62828; color: #fff; display: none; }
 </style>
 </head>
@@ -55,7 +59,21 @@
 <h2>VMs and bots</h2>
 <table id="farmvms"><thead><tr><th>VM</th><th>VM state</th><th>Bot</th><th>Group</th><th>Doing</th><th>Heard</th></tr></thead><tbody></tbody></table>
 <h2>Groups</h2>
-<div id="farmgroups" class="sub"></div>
+<table id="farmgroups"><thead><tr><th>Group</th><th>Bots</th><th></th></tr></thead><tbody></tbody></table>
+<div class="row" style="margin:.5rem 0"><button id="newgroupbtn">New group</button></div>
+<div id="newgroup" class="card" style="display:none">
+  <div class="sub">A group is one or more bots, each running a plugin, with its own settings, play hours and rules. Each bot lives in a VM of its own (one with no bot yet, or a new one built for it) and plays one game account (no other group's: an account is in one group at a time; leave it empty if the account isn't made yet). The group starts with its loop switched off (watching only).</div>
+  <form id="ngform">
+    <div class="row"><label>Name <input name="name" required maxlength="32" placeholder="e.g. Alchemy"></label>
+      <label>Start <select name="start"></select></label>
+      <label>If one stops <select name="if_one_stops"></select></label>
+      <label>Rests <select name="rests"></select></label></div>
+    <div id="ngmembers"></div>
+    <div class="row"><label>Add a bot running <select id="ngplugin"></select></label> <button type="button" id="ngadd">Add</button></div>
+    <div class="row"><button class="main">Make the group</button> <button type="button" id="ngcancel">Cancel</button></div>
+  </form>
+  <div id="ngdone"></div>
+</div>
 <h2>Plugins</h2>
 <div class="sub">The bot scripts a group can be made of: each has a manifest beside it (<code>&lt;script&gt;.plugin.json</code>) under the repos' <code>bots/</code> folders.</div>
 <table id="plugins"><thead><tr><th>Plugin</th><th>Needs</th><th>Settings</th><th>Chores</th><th>Works with</th></tr></thead><tbody></tbody></table>
@@ -404,6 +422,7 @@ gantt.addEventListener('pointerdown', e => {
 const vmNum = n => +((/(\d+)$/.exec(n) || [])[1] || 0);
 function drawFarm(o) {
   const now = o.now;
+  window.lastO = o;
   document.getElementById('farmname').textContent = o.farm || 'Farm';
   document.title = o.farm || 'Farm';
   const botOf = Object.fromEntries(o.bots.map(b => [b.vm, b]));
@@ -431,11 +450,103 @@ function drawFarm(o) {
         : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,
       b ? esc(b.farm) : '', doing || (b ? '<span class="muted">-</span>' : ''), heard];
   });
-  const groups = Object.keys(o.problems);
-  document.getElementById('farmgroups').innerHTML = groups.length
-    ? groups.map(g => `<b>${esc(g)}</b>: ${o.bots.filter(b => b.farm === g).map(b => esc(b.vm)).join(', ') || 'no bots'}`).join('<br>')
-    : 'No groups yet.';
+  if (!busy('farmgroups')) rows('farmgroups', o.farm_groups || [], g => [
+    `<b>${esc(g.name)}</b>${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
+    o.bots.filter(b => b.farm === g.name).map(b => `${esc(b.vm)} <span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>${b.account ? ' · ' + esc(b.account) : ''}`).join('<br>') || '<span class="muted">no bots</span>',
+    g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>` : '<span class="muted">(its folder is in a repo)</span>']);
 }
+// ------------------------------------------------------------ new group
+let NG = null;      // the form's offer: plugins, free VMs, rules
+async function openNewGroup() {
+  NG = await (await fetch('/api/farm/new-group')).json();
+  const f = document.getElementById('ngform');
+  for (const k of ['start', 'if_one_stops', 'rests']) f[k].innerHTML = opts(NG.rules[k], NG.rules[k][0]);
+  document.getElementById('ngplugin').innerHTML = NG.plugins.map(p => `<option value="${esc(p.name)}">${esc(p.title)}</option>`).join('');
+  document.getElementById('ngmembers').innerHTML = '';
+  document.getElementById('ngdone').innerHTML = '';
+  f.style.display = '';
+  document.getElementById('newgroup').style.display = '';
+}
+function nextNewVm() {
+  const all = [...document.querySelectorAll('#ngmembers [name=newvm]')].map(i => i.value);
+  const names = [...(window.lastO ? window.lastO.vms.map(v => v.name) : []), ...(window.lastO ? window.lastO.bots.map(b => b.vm) : []), ...all];
+  const n = Math.max(0, ...names.map(v => +((/^wizard-eyes-vm(\d+)$/.exec(v) || [])[1] || 0)));
+  return `wizard-eyes-vm${n + 1}`;
+}
+function settingInput(s) {
+  const nm = `s:${s.name}`;
+  if (s.type === 'flag') return `<label><input type="checkbox" name="${esc(nm)}"${s.default ? ' checked' : ''}> ${esc(s.label)}</label>`;
+  if (s.type === 'choices' && s.multiple) return `<div><b>${esc(s.label)}</b> <span class="muted">(<a href="#" data-all="${esc(nm)}">all</a> / <a href="#" data-none="${esc(nm)}">none</a>)</span><div class="choices">` +
+    s.choices.map(c => `<label><input type="checkbox" name="${esc(nm)}" value="${esc(c)}"${(s.default || []).includes(c) ? ' checked' : ''}> ${esc(c.replace(/_/g, ' '))}</label>`).join('') + '</div></div>';
+  if (s.type === 'choices') return `<label>${esc(s.label)} <select name="${esc(nm)}">${opts(s.choices, s.default)}</select></label>`;
+  return `<label>${esc(s.label)} <input name="${esc(nm)}" ${s.type === 'number' ? 'type="number"' : ''} value="${esc(s.default ?? '')}"></label>`;
+}
+function addMember(name) {
+  const p = NG.plugins.find(x => x.name === name);
+  if (!p) return;
+  const free = NG.free_vms;
+  const div = document.createElement('div');
+  div.className = 'member';
+  div.dataset.plugin = p.name;
+  div.innerHTML = `<div class="row"><b>${esc(p.title)}</b> <span class="muted">${esc(p.description)}</span> <button type="button" data-drop-member>Remove</button></div>
+    <div class="row"><label>Its VM <select name="vm">${free.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.state)}, no bot)</option>`).join('')}<option value="" selected>a new VM:</option></select></label>
+      <input name="newvm" value="${esc(nextNewVm())}" size="18">
+      <label>type <select name="vm_type">${opts(p.needs.vm_types.filter(t => NG.vm_types.includes(t)), 'windows')}</select></label></div>
+    <div class="row"><label>Account <input name="account" maxlength="12" size="14" placeholder="not made yet"></label>
+      ${p.needs.teleports ? '<label>its teleports <input name="teleports" size="40" placeholder="e.g. minigame_soul_wars minigame_castle_wars (none: it walks)"></label>' : ''}
+      <span class="muted">${p.needs.members ? 'needs a members account' : ''}</span></div>
+    ${p.settings.map(settingInput).join('')}
+    ${p.checklist.length ? `<div class="muted">By hand once in its VM: ${p.checklist.map(esc).join(' · ')}</div>` : ''}`;
+  const vmSel = div.querySelector('[name=vm]'), newVm = div.querySelector('[name=newvm]');
+  vmSel.addEventListener('change', () => { newVm.style.display = vmSel.value ? 'none' : ''; });
+  document.getElementById('ngmembers').appendChild(div);
+}
+function readMember(div) {
+  const p = NG.plugins.find(x => x.name === div.dataset.plugin);
+  const q = n => div.querySelector(`[name="${n}"]`);
+  const settings = {};
+  for (const s of p.settings) {
+    const nm = `s:${s.name}`;
+    if (s.type === 'flag') settings[s.name] = q(nm).checked;
+    else if (s.type === 'choices' && s.multiple) settings[s.name] = [...div.querySelectorAll(`[name="${nm}"]:checked`)].map(i => i.value);
+    else if (s.type === 'number') settings[s.name] = q(nm).value === '' ? null : +q(nm).value;
+    else settings[s.name] = q(nm).value || null;
+  }
+  const isNew = !q('vm').value;
+  return {plugin: p.name, vm: isNew ? q('newvm').value.trim() : q('vm').value,
+          vm_type: q('vm_type').value, account: q('account').value.trim() || null,
+          teleports: q('teleports') ? q('teleports').value : '', settings};
+}
+document.getElementById('newgroupbtn').addEventListener('click', () => openNewGroup().catch(e => say(String(e))));
+document.getElementById('ngadd').addEventListener('click', () => addMember(document.getElementById('ngplugin').value));
+document.getElementById('ngcancel').addEventListener('click', () => { document.getElementById('newgroup').style.display = 'none'; });
+document.getElementById('ngmembers').addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.dropMember !== undefined) { t.closest('.member').remove(); return; }
+  if (t.dataset.all || t.dataset.none) {
+    e.preventDefault();
+    for (const i of t.closest('.member').querySelectorAll(`[name="${t.dataset.all || t.dataset.none}"]`)) i.checked = !!t.dataset.all;
+  }
+});
+document.getElementById('ngform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  const body = {name: f.name.value.trim(), rules: {start: f.start.value, if_one_stops: f.if_one_stops.value, rests: f.rests.value},
+                members: [...document.querySelectorAll('#ngmembers .member')].map(readMember)};
+  let out;
+  try { out = await api('POST', '/api/farm/groups', body); } catch (_) { return; }
+  f.style.display = 'none';
+  document.getElementById('ngdone').innerHTML = `<div><b>Group ${esc(out.group)} made.</b> Its loop only watches until you switch it to act (Group loop, below); set its bots' play hours in the Schedule.</div>` +
+    (out.to_build.length ? `<div class="row">VMs to build: ${out.to_build.map(v => `<button data-build-bot="${esc(v)}">Set up ${esc(v)}</button>`).join(' ')} <span class="muted">(the setup page: VM, VPN, the account made by hand)</span></div>` : '') +
+    '<div class="row"><button type="button" onclick="document.getElementById(\'newgroup\').style.display=\'none\'">Close</button></div>';
+  load();
+});
+document.addEventListener('click', async e => {
+  const g = e.target.dataset && e.target.dataset.removeFarmGroup;
+  if (!g || !confirm(`Take group ${g} out of the farm? (Its bots' VMs are left alone; its folder is kept, renamed.)`)) return;
+  try { await api('DELETE', `/api/farm/groups/${encodeURIComponent(g)}`); } catch (_) {}
+  load();
+});
 // -------------------------------------------------- the plugin catalog
 let pluginsAt = 0;
 async function loadPlugins() {

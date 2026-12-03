@@ -85,7 +85,8 @@ function Get-Farm([string]$Farm) {
     $def = Get-Content (Join-Path $dir 'farm.json') -Raw | ConvertFrom-Json
     $localPath = Join-Path $dir 'farm.local.json'
     $local = if (Test-Path $localPath) { Get-Content $localPath -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
-    $repo = Get-RepoRoot $dir
+    # (a group made on the planner page lives outside the repos: farm.json "repo" names its plugins' repo)
+    $repo = if ($def.repo) { (Resolve-Path $def.repo).Path } else { Get-RepoRoot $dir }
     $f = [pscustomobject]@{
         Name = $def.name
         Dir = $dir

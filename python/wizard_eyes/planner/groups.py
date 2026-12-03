@@ -1,0 +1,341 @@
+"""New groups, made on the planner's main page from the plugin catalog
+(restructure step 3; user, 2026-12-03: "provision a new group and then
+configure it with the bot or bots that we want to be running in that group,
+picking from a list of supported plugins").
+
+A group made here is a folder of the farm's own (not in a repo)::
+
+    %LOCALAPPDATA%\\wizard-eyes\\groups\\<name>\\farm.json        (made here)
+                                               farm.local.json  (accounts,
+                                                                  bots, loop)
+
+so everything that already works on a group folder (the planner's import,
+bot-control, setup, deploys) works on it. Its farm.json names the repo its
+plugins come from (``"repo"``) and keeps each bot's plugin and settings
+(``"plugins"``); its roles are generated from them. Each member is a bot:
+a VM (one with no bot yet, or a new one to build) and a game account (one no
+other group has: an account belongs to one group at a time; empty: made
+later). Role names are ``<group>-<slot>`` (bots report by role name, unique
+in the farm). The group's loop starts switched off (watching only).
+"""
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..botfarm.farm import farm_config, machine_file
+from . import farms as farms_mod
+from . import plugins as plugins_mod
+from .farms import FarmEditRefused
+
+NAME = re.compile(r'^[A-Za-z][A-Za-z0-9 _-]{0,31}$')
+VM = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+ACCOUNT = farms_mod.ACCOUNT
+TELEPORT = re.compile(r'^[a-z0-9_]{1,64}$')
+GUEST_HOST = '10.0.2.2'
+"""The host as a VM sees it (VirtualBox NAT)."""
+
+
+def groups_dir() -> Path:
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
+        'wizard-eyes' / 'groups'
+
+
+def slug(name: str) -> str:
+    return re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
+
+
+def _taken(store) -> Dict[str, Dict[str, str]]:
+    """What the farm's groups already have: VMs (home to a bot) and accounts
+    -> the group."""
+    vms, accounts = {}, {}
+    for h in store.homes():
+        vms[h['vm']] = h['farm']
+        if h.get('account'):
+            accounts[h['account'].lower()] = h['farm']
+    for r in store.roles():
+        if r.get('account'):
+            accounts.setdefault(r['account'].lower(), r['farm'])
+        if r.get('vm'):
+            vms.setdefault(r['vm'], r['farm'])
+    return {'vms': vms, 'accounts': accounts}
+
+
+def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
+    """Check a new group (``body``: name, rules, members) and work out its
+    farm.json / farm.local.json; :class:`FarmEditRefused` says what's
+    wrong."""
+    name = str(body.get('name') or '').strip()
+    if not NAME.match(name):
+        raise FarmEditRefused('group name: a letter, then letters, digits, '
+                              'spaces, - or _ (32 at most)')
+    if any(f['name'].lower() == name.lower() for f in store.farms()):
+        raise FarmEditRefused(f'there is a group {name} already')
+    folder = groups_dir() / slug(name)
+    if folder.exists():
+        raise FarmEditRefused(f'{folder} exists already')
+    rules = {}
+    for k, choices in farms_mod.RULES.items():
+        v = (body.get('rules') or {}).get(k) or farms_mod.GROUP_DEFAULTS[k]
+        if v not in choices:
+            raise FarmEditRefused(f'{k}: one of {", ".join(choices)}')
+        rules[k] = v
+    members = body.get('members') or []
+    if not isinstance(members, list) or not members:
+        raise FarmEditRefused('a group needs at least one bot')
+    taken = _taken(store)
+    vms_now = {v['name']: v for v in store.vms() if v['state'] != 'missing'}
+    slots: Dict[str, dict] = {}
+    used_vms, used_accounts = set(), set()
+    for i, m in enumerate(members):
+        if not isinstance(m, dict):
+            raise FarmEditRefused(f'bot {i + 1}: not an object')
+        p = catalog.get(m.get('plugin'))
+        if not p:
+            raise FarmEditRefused(f"bot {i + 1}: no plugin {m.get('plugin')!r}")
+        slot = p['name']
+        n = 2
+        while slot in slots:
+            slot, n = f"{p['name']}-{n}", n + 1
+        who = f"bot {i + 1} ({p['title']})"
+        vm = str(m.get('vm') or '').strip()
+        if not VM.match(vm):
+            raise FarmEditRefused(f'{who}: its VM, e.g. wizard-eyes-vm10')
+        if vm in used_vms:
+            raise FarmEditRefused(f'{who}: {vm} is another bot\'s VM: one bot '
+                                  'per VM')
+        if vm in taken['vms']:
+            raise FarmEditRefused(f"{who}: {vm} is home to a bot of group "
+                                  f"{taken['vms'][vm]}")
+        existing = vms_now.get(vm)
+        if existing and existing.get('template'):
+            raise FarmEditRefused(f'{who}: {vm} is a template (clone source)')
+        vm_type = m.get('vm_type') or farms_mod.DEFAULT_VM_TYPE
+        if vm_type not in p['needs']['vm_types']:
+            raise FarmEditRefused(f"{who}: runs on {' / '.join(p['needs']['vm_types'])} "
+                                  f'VMs, not {vm_type}')
+        if vm_type not in farms_mod.BUILT_VM_TYPES:
+            raise FarmEditRefused(f"{who}: {vm_type} VMs can't be built yet")
+        used_vms.add(vm)
+        account = str(m.get('account') or '').strip() or None
+        if account:
+            if not ACCOUNT.match(account):
+                raise FarmEditRefused(f'{who}: account {account!r}: the '
+                                      'display name, 12 characters at most')
+            if account.lower() in taken['accounts']:
+                raise FarmEditRefused(
+                    f"{who}: account {account} is in group "
+                    f"{taken['accounts'][account.lower()]} (an account is in "
+                    'one group at a time)')
+            if account.lower() in used_accounts:
+                raise FarmEditRefused(f'{who}: account {account} twice')
+            used_accounts.add(account.lower())
+        teleports = m.get('teleports') or []
+        if isinstance(teleports, str):
+            teleports = [t for t in re.split(r'[\s,]+', teleports) if t]
+        if not isinstance(teleports, list) or not all(
+                isinstance(t, str) and TELEPORT.match(t) for t in teleports):
+            raise FarmEditRefused(f'{who}: teleports: names like '
+                                  'minigame_soul_wars')
+        if teleports and not account:
+            raise FarmEditRefused(f"{who}: teleports belong to an account: "
+                                  'give its name too')
+        settings = m.get('settings') or {}
+        if not isinstance(settings, dict):
+            raise FarmEditRefused(f'{who}: settings: not an object')
+        known = {s['name']: s for s in p['settings']}
+        values = {}
+        for k, v in settings.items():
+            if k not in known:
+                raise FarmEditRefused(f'{who}: no setting {k}')
+            try:
+                values[k] = plugins_mod.check_value(known[k], v)
+            except plugins_mod.BadPlugin as e:
+                raise FarmEditRefused(f'{who}: {e}')
+        slots[slot] = {'plugin': p, 'vm': vm, 'vm_type': vm_type,
+                       'account': account, 'teleports': teleports,
+                       'settings': values, 'built': bool(existing)}
+    # partners: a slot's partner = the first other bot running that plugin
+    gslug = slug(name)
+    role = {s: f'{gslug}-{s}' for s in slots}
+    for s, m in slots.items():
+        m['partners'] = {}
+        for ps, want in m['plugin']['partners'].items():
+            other = next((o for o, om in slots.items() if o != s
+                          and om['plugin']['name'] == want['plugin']), None)
+            if other:
+                m['partners'][ps] = other
+            elif not want.get('optional'):
+                raise FarmEditRefused(
+                    f"{m['plugin']['title']} needs a "
+                    f"{catalog.get(want['plugin'], {}).get('title', want['plugin'])} "
+                    'in the group')
+    for r in role.values():
+        if store.role(r):
+            raise FarmEditRefused(f'there is a role {r} already')
+    repos = {m['plugin']['repo'] for m in slots.values()}
+    if len(repos) > 1:
+        raise FarmEditRefused('its plugins come from different repos: one '
+                              'repo per group for now')
+    template = next((v['name'] for v in store.vms() if v.get('template')
+                     and v['state'] != 'missing'
+                     and 'ltpl' not in v['name']), None)
+    planner = f'http://{GUEST_HOST}:{port}'
+    roles, accounts_def, checklist, plugins_def = {}, {}, {}, {}
+    for s, m in slots.items():
+        p = m['plugin']
+        args = plugins_mod.command_args(p, m['settings'], {
+            # (bot-control fills these in from the account; no teleports
+            # given: the option is left out, the bot walks)
+            'account': '{account}',
+            'teleports': ['{teleports}'] if m['teleports'] else [],
+            'planner': planner,
+            'partners': {ps: '{account:%s}' % role[o]
+                         for ps, o in m['partners'].items()}})
+        roles[role[s]] = {
+            'vm': m['vm'], 'script': p['script'], 'args': args,
+            'requires': {'members': True} if p['needs']['members'] else {},
+            'plugin': p['name']}
+        if p.get('vpn'):
+            roles[role[s]]['vpn'] = {'provider': p['vpn']}
+        if p['chores']:
+            roles[role[s]]['chores'] = p['chores']
+        if p['checklist']:
+            checklist[role[s]] = p['checklist']
+        if m['account'] and m['teleports']:
+            accounts_def[m['account']] = {'teleports': m['teleports']}
+        plugins_def[role[s]] = {'plugin': p['name'], 'settings': m['settings'],
+                                'partners': {ps: role[o] for ps, o
+                                             in m['partners'].items()}}
+    definition = {
+        'name': name,
+        'description': str(body.get('description') or
+                           f"made on the planner page: "
+                           f"{', '.join(m['plugin']['title'] for m in slots.values())}"),
+        'made_by': 'planner page',
+        'repo': next(iter(repos)),
+        'state_dir': f'data/groups/{gslug}',
+        'coordination': f'http://127.0.0.1:{port}',
+        'page': f'http://127.0.0.1:{port}',
+        'planner': {'args': []},
+        'deploy_paths': ['bots'],
+        'vm_defaults': {'memory_mb': 6144, 'cpus': 6, 'disk_gb': 64,
+                        'width': 1920, 'height': 1200},
+        'accounts': accounts_def,
+        'plugins': plugins_def,
+        'roles': roles,
+        'groups': {name: {'roles': list(roles), **rules}},
+        'alerts': {'telegram': 'wizard_eyes.botfarm.alerts'},
+        'checklist': checklist,
+    }
+    if template:
+        definition['template'] = template
+    local = {
+        'accounts': {role[s]: m['account'] for s, m in slots.items()
+                     if m['account']},
+        'bots': {m['vm']: {'phase': 'bot' if (m['built'] and m['account'])
+                           else 'new', 'vm_type': m['vm_type'],
+                           'group': name}
+                 for m in slots.values()},
+        'loop': {'act': False},
+    }
+    return {'name': name, 'folder': str(folder), 'definition': definition,
+            'local': local,
+            'to_build': [m['vm'] for m in slots.values() if not m['built']]}
+
+
+def _add_to_farm(folder: str):
+    path = machine_file()
+    try:
+        d = json.loads(path.read_text('utf-8-sig'))
+        if not isinstance(d, dict):
+            d = {}
+    except (OSError, ValueError):
+        d = {}
+    groups = [g for g in d.get('groups') or [] if g]
+    if folder not in groups:
+        groups.append(folder)
+    d['groups'] = groups
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(d, indent=4), 'utf-8')
+    os.replace(tmp, path)
+
+
+def _remove_from_farm(folder: str):
+    path = machine_file()
+    try:
+        d = json.loads(path.read_text('utf-8-sig'))
+    except (OSError, ValueError):
+        return
+    if not isinstance(d, dict):
+        return
+    keep = [g for g in d.get('groups') or []
+            if g and Path(g).resolve() != Path(folder).resolve()]
+    d['groups'] = keep
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(d, indent=4), 'utf-8')
+    os.replace(tmp, path)
+
+
+def create(store, body: dict, catalog: Dict[str, dict], port: int,
+           claims=None) -> dict:
+    """Make the group: its folder, the farm's list of groups, the planner's
+    store. Returns the plan (``to_build``: VMs still to make)."""
+    p = plan(store, body, catalog, port)
+    folder = Path(p['folder'])
+    folder.mkdir(parents=True)
+    try:
+        (folder / 'farm.json').write_text(
+            json.dumps(p['definition'], indent=2), 'utf-8')
+        (folder / 'farm.local.json').write_text(
+            json.dumps(p['local'], indent=2), 'utf-8')
+        farm = farms_mod.import_farm(store, folder)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    _add_to_farm(str(folder))
+    if claims is not None:
+        claims.register(farm['name'], farm['definition'], list(farm['bots']))
+        claims.save()
+    store.event('farm', p['name'], 'group made on the page: ' + ', '.join(
+        f"{r['plugin']} in {r['vm']}" for r in p['definition']['roles']
+        .values()))
+    return p
+
+
+def remove(store, name: str, running) -> dict:
+    """Take a group made on the page out of the farm (none of its bots may
+    be running). Its folder is kept, renamed ``<folder>.removed-<n>``."""
+    f = next((x for x in store.farms() if x['name'] == name), None)
+    if not f:
+        raise FarmEditRefused(f'no group {name}')
+    if (f.get('definition') or {}).get('made_by') != 'planner page':
+        raise FarmEditRefused(f'{name} was not made on the page (its folder '
+                              'is in a repo): not removed here')
+    busy = [h['vm'] for h in store.homes()
+            if h['farm'] == name and running(store, h['vm'])]
+    if busy:
+        raise FarmEditRefused(f"its bots in {', '.join(busy)} are running: "
+                              'stop them first')
+    store.remove_farm(name)
+    _remove_from_farm(f['folder'])
+    folder = Path(f['folder'])
+    if folder.exists():
+        n = 1
+        while folder.with_name(f'{folder.name}.removed-{n}').exists():
+            n += 1
+        folder.rename(folder.with_name(f'{folder.name}.removed-{n}'))
+    store.event('farm', name, 'group removed on the page')
+    return {'ok': True}
+
+
+def free_vms(store) -> List[dict]:
+    """VMs a new group's bot can live in: built, not a template, home to no
+    bot."""
+    taken = _taken(store)['vms']
+    return [{'name': v['name'], 'state': v['state']} for v in store.vms()
+            if v['state'] != 'missing' and not v.get('template')
+            and v['name'] not in taken]

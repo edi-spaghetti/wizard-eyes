@@ -31,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..coordination import CoordinationError
 from . import farms as farms_mod
 from . import code as code_mod
+from . import groups as groups_mod
 from . import plugins as plugins_mod
 from . import schedule as schedule_mod
 from .jobs import Jobs
@@ -132,7 +133,12 @@ def overview(store: PlannerStore) -> dict:
             if n in by_name:
                 by_name[n]['phase'] = h['phase']
     from ..botfarm.farm import farm_config
+    farm_groups = [{'name': f['name'],
+                    'description': (f['definition'] or {}).get('description'),
+                    'page': (f['definition'] or {}).get('made_by')
+                    == 'planner page'} for f in store.farms()]
     return {'now': now, 'farm': farm_config()['name'],
+            'farm_groups': farm_groups,
             'roles': roles, 'bots': homes,
             'groups': store.groups(),
             'problems': {f['name']: f['problems'] or []
@@ -287,8 +293,11 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     # ------------------------------------------------- the planner's
     def catalog():
-        roots = [r for r in (plugins_mod.repo_root(Path(f['folder']))
-                             for f in store.farms()) if r]
+        roots = [r for r in (
+            Path((f.get('definition') or {})['repo'])
+            if (f.get('definition') or {}).get('repo')
+            else plugins_mod.repo_root(Path(f['folder']))
+            for f in store.farms()) if r]
         found, problems = plugins_mod.discover(roots)
         return {'plugins': sorted(found.values(), key=lambda p: p['title']),
                 'problems': problems}
@@ -297,6 +306,37 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_plugins():
         """The plugin catalog: bot scripts with a manifest (.plugins)."""
         return await call(catalog)
+
+    # ----------------------------- groups made on the page (.groups)
+    @app.get('/api/farm/new-group')
+    async def api_new_group_form():
+        """What the New group form offers: plugins, VMs with no bot."""
+        def go():
+            c = catalog()
+            return {'plugins': c['plugins'],
+                    'free_vms': groups_mod.free_vms(store),
+                    'rules': {k: list(v) for k, v in farms_mod.RULES.items()},
+                    'vm_types': list(farms_mod.BUILT_VM_TYPES)}
+        return await call(go)
+
+    @app.post('/api/farm/groups')
+    async def api_new_group(request: Request):
+        """{name, rules?: {start, if_one_stops, rests}, members: [{plugin,
+        vm, vm_type?, account?, teleports?, settings?}]}"""
+        b = await _body(request) or {}
+        port = request.url.port or 80
+
+        def go():
+            plugins = {p['name']: p for p in catalog()['plugins']}
+            return groups_mod.create(store, b, plugins, port,
+                                     app.state.claims)
+        p = await call(go)
+        return {'group': p['name'], 'folder': p['folder'],
+                'to_build': p['to_build']}
+
+    @app.delete('/api/farm/groups/{name}')
+    async def api_remove_group(name: str):
+        return await call(groups_mod.remove, store, name, farms_mod.running)
 
     @app.get('/api/health')
     async def health():
@@ -361,7 +401,9 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         if not wizard:
             raise farms_mod.FarmEditRefused('the setup page is off in this '
                                             'planner (--no-setup)')
-        wizard.focus(h['roles'] or [vm])
+        folder = next((f['folder'] for f in store.farms()
+                       if f['name'] == h['farm']), None)
+        wizard.focus(h['roles'] or [vm], folder)
         store.event('bot', vm, 'set up on the setup page')
         return {'bot': h, 'setup': '/setup'}
 
