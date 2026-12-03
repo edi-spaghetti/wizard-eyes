@@ -364,7 +364,7 @@ class GroupLoop:
                 self.starts[role] = recent + [now]
         self.acted[role] = now
         try:
-            self.jobs.bot(role, action, by=BY)
+            self.jobs.bot(role, action, by=BY, auto=True)
             self.store.event('loop', role, text)
         except Refused as e:
             self.store.event('loop', role, f"can't {text}: {e}")

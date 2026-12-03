@@ -102,15 +102,19 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
         '-Farm', a['farm']],
     # (-Background: no VM window and no input-lock cover on the PC; the
     # cover got in the way of other windows: user, 2026-12-02)
+    # (-Auto: the group loop asked, not a person: bot-control keeps what a
+    # person last wanted)
     'bot_start': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'start',
-        '-Farm', a['farm'], '-Background'],
+        '-Farm', a['farm'], '-Background'] + (['-Auto'] if a.get('auto')
+                                              else []),
     'bot_restart': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'restart',
-        '-Farm', a['farm'], '-Background'],
+        '-Farm', a['farm'], '-Background'] + (['-Auto'] if a.get('auto')
+                                              else []),
     'bot_stop': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'stop',
-        '-Farm', a['farm']],
+        '-Farm', a['farm']] + (['-Auto'] if a.get('auto') else []),
     'hand_start': lambda a: _ps('hand-play.ps1') + [
         '-Vm', a['vm'], '-Action', 'start', '-Farm', a['farm']],
     'hand_stop': lambda a: _ps('hand-play.ps1') + [

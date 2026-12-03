@@ -17,7 +17,10 @@ param([Parameter(Mandatory)][string]$Role,
       [string]$Vm,
       # no VM window on this PC (and so no input lock): the VM runs headless, out of the way (tests; user,
       # 2026-12-02). Its window can still be opened by hand.
-      [switch]$Background)
+      [switch]$Background,
+      # the planner's group loop asks (its rest-time stop isn't a person's stop: what a person last asked for,
+      # wanted-<role>.local, is left as it is)
+      [switch]$Auto)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 $fm = Get-Farm $Farm
@@ -88,8 +91,10 @@ try {
     }
 
     # what the farm's watchdog should keep it doing
-    New-Item -ItemType Directory -Force $fm.StateDir | Out-Null
-    Set-Content -Path (Join-Path $fm.StateDir "wanted-$Role.local") -Value $(if ($Action -eq 'stop') { 'stop' } else { 'run' }) -Encoding ascii
+    if (-not $Auto) {
+        New-Item -ItemType Directory -Force $fm.StateDir | Out-Null
+        Set-Content -Path (Join-Path $fm.StateDir "wanted-$Role.local") -Value $(if ($Action -eq 'stop') { 'stop' } else { 'run' }) -Encoding ascii
+    }
 
     if ($Action -eq 'stop' -and -not $running) { Say "OK $n is off"; exit }
 

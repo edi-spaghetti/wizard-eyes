@@ -400,6 +400,14 @@ class TestGroupLoop(unittest.TestCase):
         self.plans()
         self.assertEqual(sorted(self.jobs()),
                          [('bot_start', 'cleaner'), ('bot_start', 'mixer')])
+        # (not a person's start / stop: bot-control -Auto leaves "wanted")
+        self.assertTrue(all(j['args'].get('auto')
+                            for j in self.store.jobs(50)))
+        from wizard_eyes.agent import COMMANDS
+        self.assertIn('-Auto', COMMANDS['bot_stop'](
+            {'role': 'r', 'vm': 'v', 'farm': 'f', 'auto': True}))
+        self.assertNotIn('-Auto', COMMANDS['bot_stop'](
+            {'role': 'r', 'vm': 'v', 'farm': 'f'}))
         # starting up: left alone; then running in play time: nothing
         self.store._x("update jobs set state = 'done'")
         self.assertEqual(self.plans()['vm1']['why'], 'just acted on: waiting')

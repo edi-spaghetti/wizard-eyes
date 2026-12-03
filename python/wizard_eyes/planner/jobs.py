@@ -258,12 +258,14 @@ class Jobs:
         return r
 
     def bot(self, role: str, action: str, vm: Optional[str] = None,
-            by: str = '') -> dict:
+            by: str = '', auto: bool = False) -> dict:
         """Start / restart / stop a role's bot. One bot per VM, the VM its
         home for good: a role runs only in its own VM (``vm``, if given,
         must be that one), and only once its bot's phase is ``bot`` (not
         while it is new or played by hand). Start and restart take its
-        account's lock for that VM first."""
+        account's lock for that VM first. ``auto``: the group loop asks (a
+        rest-time stop isn't a person's stop: bot-control keeps what a person
+        last wanted)."""
         if action not in ('start', 'restart', 'stop'):
             raise Refused(f'no bot action {action}')
         r = self._role(role)
@@ -314,6 +316,8 @@ class Jobs:
             self.store.place(role, vm, observed=False, planned=True)
         f = next(f for f in self.store.farms() if f['name'] == r['farm'])
         args = {'role': role, 'vm': vm, 'farm': f['folder']}
+        if auto:
+            args['auto'] = True
         if action != 'stop' and code_mod.pinned(f):
             # the VM must have the farm's pinned code: deploy it first
             try:
