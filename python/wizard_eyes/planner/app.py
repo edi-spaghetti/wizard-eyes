@@ -31,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..coordination import CoordinationError
 from . import farms as farms_mod
 from . import code as code_mod
+from . import plugins as plugins_mod
 from . import schedule as schedule_mod
 from .jobs import Jobs
 from .store import PlannerStore
@@ -285,6 +286,18 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                           b.get('info'))
 
     # ------------------------------------------------- the planner's
+    def catalog():
+        roots = [r for r in (plugins_mod.repo_root(Path(f['folder']))
+                             for f in store.farms()) if r]
+        found, problems = plugins_mod.discover(roots)
+        return {'plugins': sorted(found.values(), key=lambda p: p['title']),
+                'problems': problems}
+
+    @app.get('/api/plugins')
+    async def api_plugins():
+        """The plugin catalog: bot scripts with a manifest (.plugins)."""
+        return await call(catalog)
+
     @app.get('/api/health')
     async def health():
         w = app.state.watcher

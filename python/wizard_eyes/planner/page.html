@@ -56,6 +56,10 @@
 <table id="farmvms"><thead><tr><th>VM</th><th>VM state</th><th>Bot</th><th>Group</th><th>Doing</th><th>Heard</th></tr></thead><tbody></tbody></table>
 <h2>Groups</h2>
 <div id="farmgroups" class="sub"></div>
+<h2>Plugins</h2>
+<div class="sub">The bot scripts a group can be made of: each has a manifest beside it (<code>&lt;script&gt;.plugin.json</code>) under the repos' <code>bots/</code> folders.</div>
+<table id="plugins"><thead><tr><th>Plugin</th><th>Needs</th><th>Settings</th><th>Chores</th><th>Works with</th></tr></thead><tbody></tbody></table>
+<div id="pluginproblems"></div>
 <h2>Bots: settings</h2>
 <div class="sub">One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.</div>
 <table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Set</th><th>Role</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
@@ -432,7 +436,33 @@ function drawFarm(o) {
     ? groups.map(g => `<b>${esc(g)}</b>: ${o.bots.filter(b => b.farm === g).map(b => esc(b.vm)).join(', ') || 'no bots'}`).join('<br>')
     : 'No groups yet.';
 }
+// -------------------------------------------------- the plugin catalog
+let pluginsAt = 0;
+async function loadPlugins() {
+  if (Date.now() - pluginsAt < 60000) return;      // (manifests change rarely)
+  pluginsAt = Date.now();
+  let c;
+  try { c = await (await fetch('/api/plugins')).json(); } catch (_) { pluginsAt = 0; return; }
+  const titles = Object.fromEntries(c.plugins.map(p => [p.name, p.title]));
+  rows('plugins', c.plugins, p => {
+    const n = p.needs;
+    const needs = [n.members ? 'members' : 'free to play OK', n.vm_types.join(' / ') + ' VM', n.teleports ? 'teleports' : '', p.vpn ? p.vpn + ' VPN' : '']
+      .filter(x => x).map(esc).join('<br>');
+    const settings = p.settings.map(s => {
+      const d = s.type === 'flag' ? (s.default ? 'on' : 'off')
+        : Array.isArray(s.default) ? (s.default.length === (s.choices || []).length ? 'all' : s.default.length + ' of ' + s.choices.length) : (s.default ?? '');
+      return `${esc(s.label)} <span class="muted">(${esc(d)})</span>`;
+    }).join('<br>') || '<span class="muted">none</span>';
+    const chores = Object.entries(p.chores).map(([c, v]) => `${esc(v.label || c.replace(/_/g, ' '))} <span class="muted">every ${v.every[0]}-${v.every[1]} h of play</span>`).join('<br>');
+    const partners = Object.entries(p.partners).map(([slot, w]) => `${esc(titles[w.plugin] || w.plugin)}${w.optional ? ' <span class="muted">(optional)</span>' : ''}`).join('<br>');
+    return [`<b>${esc(p.title)}</b> <span class="muted">${esc(p.name)}</span><br>${esc(p.description)}<br><span class="muted">${esc(p.script)}${p.checklist.length ? ` · ${p.checklist.length} things to do by hand once` : ''}</span>`,
+      needs, settings, chores || '<span class="muted">none</span>', partners || '<span class="muted">alone</span>'];
+  });
+  document.getElementById('pluginproblems').innerHTML = c.problems.map(x =>
+    `<div class="banner">${esc(x.manifest)}: ${esc(x.problem)}</div>`).join('');
+}
 async function load(force) {
+  loadPlugins();
   let o;
   try { o = await (await fetch('/api/overview')).json(); }
   catch (e) { document.getElementById('updated').textContent = 'planner unreachable'; return; }
