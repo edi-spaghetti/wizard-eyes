@@ -18,6 +18,7 @@ A token (``X-Token``), when set, is needed for everything but the agents'.
 """
 import json
 import logging
+import os
 import socket
 import time
 from pathlib import Path
@@ -46,6 +47,29 @@ VERSION = 2
 AGENT_POLL = 5.0
 """Seconds between an agent's polls (it's told in every answer)."""
 PAGE = Path(__file__).with_name('page.html')
+APP_DIR = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
+    'wizard-eyes' / 'app'
+"""Where the planner app's APK (planner.apk) and its version
+(planner.apk.json: {"versionCode": n, "versionName": "..."}) are served
+from (planner-app's README: copied there after each build)."""
+
+
+def page_build() -> str:
+    """Changes when the page does: an open page / the app offers a reload."""
+    try:
+        st = PAGE.stat()
+        return f'{int(st.st_mtime)}-{st.st_size}'
+    except OSError:
+        return ''
+
+
+def app_version() -> Optional[dict]:
+    try:
+        d = json.loads((APP_DIR / 'planner.apk.json').read_text('utf-8-sig'))
+        return {'code': int(d['versionCode']),
+                'name': str(d.get('versionName') or d['versionCode'])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 class BadRequest(ValueError):
@@ -139,6 +163,7 @@ def overview(store: PlannerStore) -> dict:
                     'page': (f['definition'] or {}).get('made_by')
                     == 'planner page'} for f in store.farms()]
     return {'now': now, 'farm': farm_config()['name'],
+            'page_build': page_build(), 'app_version': app_version(),
             'farm_groups': farm_groups,
             'roles': roles, 'bots': homes,
             'groups': store.groups(),
@@ -752,6 +777,9 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     @app.get('/', response_class=HTMLResponse)
     async def page():
-        return PAGE.read_text('utf-8')
+        # (no-cache: the app's WebView takes a new page as soon as it's out;
+        # the page itself says when one is, see page_build)
+        return HTMLResponse(PAGE.read_text('utf-8'),
+                            headers={'Cache-Control': 'no-cache'})
 
     return app

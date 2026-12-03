@@ -56,6 +56,35 @@
   details.sec[open] > summary h2::before { content: '\25BE  '; }
   details.help { margin: 0 0 .4rem; color: var(--muted); font-size: .9rem; }
   details.help > summary { cursor: pointer; font-size: .8rem; }
+  /* the control bar + panel: on a phone (body.phone) one section at a time,
+     full page, picked from a panel of icons; on a PC only the update buttons */
+  .ico svg, #panel svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 2;
+    stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+  button.ico { background: none; border: 0; color: inherit; padding: .35rem; border-radius: 8px; cursor: pointer; }
+  button.ico:active { background: #8883; }
+  button.ico.upd { color: #fff; background: #2e63d6; }
+  #topbar { display: none; }
+  #panel { display: none; }
+  body:not(.phone) #topbar.has-upd { display: flex; position: fixed; top: .5rem; right: .5rem; z-index: 5; }
+  body:not(.phone) #topbar.has-upd > :not(.upd) { display: none !important; }
+  body.phone { margin: 0; padding-top: 3.2rem; }
+  body.phone #topbar { display: flex; align-items: center; gap: .3rem; position: fixed; top: 0; left: 0; right: 0;
+    height: 3rem; padding: 0 .4rem; background: Canvas; border-bottom: 1px solid #8884; z-index: 5; }
+  body.phone #sectitle { font-weight: 600; }
+  body.phone > *:not(#topbar):not(#panel):not(#screen):not(#msg):not(details.sec) { margin-left: .6rem; margin-right: .6rem; }
+  body.phone details.sec { display: none; margin: 0 .6rem; }
+  body.phone details.sec.current { display: block; }
+  body.phone details.sec > summary { display: none; }
+  body.phone.home #panel { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.4rem, 1fr)); box-sizing: border-box;
+    gap: .7rem; padding: .8rem .6rem; }
+  body.phone.home #panel button { aspect-ratio: 1; border: 1px solid #8885; border-radius: 14px; background: #8881;
+    color: inherit; display: grid; place-items: center; position: relative; }
+  body.phone.home #panel button svg { width: 2rem; height: 2rem; }
+  #panel .badge { position: absolute; top: .3rem; right: .3rem; min-width: 1.1rem; padding: 0 .25rem; border-radius: 9px;
+    background: var(--bad); color: #fff; font-size: .7rem; line-height: 1.1rem; }
+  body.phone:not(.home) > h1, body.phone:not(.home) > .sub { display: none; }
+  body.phone:not(.home) #phonebar { display: none !important; }
+  body.phone.home > h1 { display: none; }
   /* the live screen of a VM */
   #screen { position: fixed; inset: 0; background: #000d; display: none; flex-direction: column;
     align-items: center; justify-content: center; z-index: 10; padding: .5rem; }
@@ -94,6 +123,16 @@
 </style>
 </head>
 <body>
+<!-- the phone's control bar (body.phone): home (the panel), the section's icon, rotate, updates -->
+<div id="topbar">
+  <button class="ico" id="tohome" aria-label="All sections" title="All sections"></button>
+  <span id="secico" class="ico plain"></span><span id="sectitle"></span>
+  <span style="flex:1"></span>
+  <button class="ico" id="rotate" aria-label="Rotate" title="Landscape / portrait" style="display:none"></button>
+  <button class="ico upd" id="pageupd" aria-label="Update the page" title="A new version of this page: tap to load it" style="display:none"></button>
+  <button class="ico upd" id="appupd" aria-label="Update the app" title="A new version of the app: tap to get it" style="display:none"></button>
+</div>
+<nav id="panel" aria-label="Sections"></nav>
 <h1><span id="farmname">Farm</span> <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
 <div class="sub">Every VM, the bot living in each and the group it plays in. <span id="updated"></span></div>
 <div id="phonebar" class="card" style="display:none">You're on the planner from your phone.
@@ -677,6 +716,8 @@ async function load(force) {
             `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`, esc(r.wanted || '')];
   });
   drawFarm(o);
+  lookForUpdates(o);
+  if (PHONE.matches && !section) document.getElementById('sectitle').textContent = o.farm || 'Farm';
   const jobClass = s => ({done: 'ok', running: 'warn', queued: 'muted', cancelling: 'warn', failed: 'bad', lost: 'bad', cancelled: 'muted'}[s] || '');
   rows('jobs', o.jobs, j => [time(j.created), `<b>${esc(j.kind)}</b> ${esc(j.vm || '')} ${esc(j.role || '')}<br><span class="muted">${esc(j.host)} #${esc(j.id)}</span>`,
     `<span class="${jobClass(j.state)}">${esc(j.state)}</span>` + (j.ended && j.started ? ` <span class="muted">${Math.round((j.ended - j.started) / 60)} min</span>` : ''),
@@ -718,6 +759,96 @@ document.getElementById('screenclose').addEventListener('click', hideScreen);
 document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') hideScreen(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hideScreen(); });
 document.addEventListener('click', e => { const vm = e.target.dataset && e.target.dataset.screen; if (vm) showScreen(vm); });
+// ------------------------------------------- the phone's control panel
+const ICONS = {   // (Feather-style strokes, 24x24)
+  vms: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  loop: '<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"/>',
+  schedule: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M7 14h5M10 18h7"/>',
+  groups: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  bots: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  plugins: '<path d="M21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/>',
+  sets: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  roles: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  jobs: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  locks: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  events: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>',
+  setup: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>',
+  home: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>',
+  rotate: '<rect x="4" y="7" width="16" height="10" rx="2"/><path d="M8 3a9 9 0 0 1 10 2M18 3v2h-2"/>',
+  update: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+};
+const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.home}</svg>`;
+const PHONE = matchMedia('(max-width: 720px), (pointer: coarse)');
+const SECTIONS = [...document.querySelectorAll('details.sec')].map(d => ({key: d.dataset.sec, el: d,
+  title: d.querySelector('summary h2').textContent.trim()}));
+// (?s=<section> opens one: a link straight to e.g. the schedule)
+let section = new URLSearchParams(location.search).get('s') || localStorage.getItem('panel:section') || '';
+document.getElementById('panel').innerHTML = SECTIONS.map(s =>
+  `<button data-go="${esc(s.key)}" aria-label="${esc(s.title)}" title="${esc(s.title)}">${svg(s.key)}<span class="badge" data-badge="${esc(s.key)}" style="display:none"></span></button>`).join('') +
+  `<button data-go-setup aria-label="Setup" title="Setup">${svg('setup')}</button>`;
+document.getElementById('tohome').innerHTML = svg('home');
+document.getElementById('rotate').innerHTML = svg('rotate');
+document.getElementById('pageupd').innerHTML = svg('update');
+document.getElementById('appupd').innerHTML = svg('update');
+function showSection(key) {
+  section = SECTIONS.some(s => s.key === key) ? key : '';
+  localStorage.setItem('panel:section', section);
+  const phone = PHONE.matches;
+  document.body.classList.toggle('phone', phone);
+  document.body.classList.toggle('home', phone && !section);
+  for (const s of SECTIONS) {
+    const on = phone && s.key === section;
+    s.el.classList.toggle('current', on);
+    if (on) s.el.open = true;
+  }
+  const cur = SECTIONS.find(s => s.key === section);
+  document.getElementById('secico').innerHTML = cur ? svg(cur.key) : '';
+  document.getElementById('sectitle').textContent = cur ? cur.title : (document.getElementById('farmname').textContent || 'Farm');
+  if (phone) window.scrollTo(0, 0);
+}
+PHONE.addEventListener('change', () => showSection(section));
+document.getElementById('panel').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.goSetup !== undefined) { location.href = '/setup'; return; }
+  // (Android's back button, in the app or the browser, goes back to the panel)
+  history.pushState({s: b.dataset.go}, '');
+  showSection(b.dataset.go);
+  if (b.dataset.go === 'schedule' && S && S.last) drawSchedule(S.last, true);
+});
+document.getElementById('tohome').addEventListener('click', () => showSection(''));
+window.addEventListener('popstate', () => showSection(''));
+// rotate: the app does it (its PlannerApp bridge); a phone browser only in full screen
+const APP = window.PlannerApp;
+const canLock = !APP && screen.orientation && screen.orientation.lock && PHONE.matches;
+if (APP || canLock) document.getElementById('rotate').style.display = '';
+document.getElementById('rotate').addEventListener('click', async () => {
+  if (APP) { APP.rotate(); return; }
+  try {
+    if (screen.orientation.type.startsWith('landscape')) { screen.orientation.unlock(); await document.exitFullscreen(); }
+    else { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); }
+  } catch (_) { say("This browser can't turn the page: turn the phone instead"); }
+});
+// updates: a new page (the planner's code changed) or a new app (a newer APK served)
+let pageBuild = null;
+function lookForUpdates(o) {
+  if (pageBuild === null) pageBuild = o.page_build;
+  const newPage = !!o.page_build && o.page_build !== pageBuild;
+  const appCode = APP && APP.version ? +APP.version() : null;
+  const newApp = !!(appCode && o.app_version && o.app_version.code > appCode);
+  document.getElementById('pageupd').style.display = newPage ? '' : 'none';
+  const au = document.getElementById('appupd');
+  au.style.display = newApp ? '' : 'none';
+  if (newApp) au.title = `App ${o.app_version.name} is out: tap to get it`;
+  document.getElementById('topbar').classList.toggle('has-upd', newPage || newApp);
+  // the panel's badges: problems on VMs (something down), alarms
+  const down = o.roles.filter(r => r.state && ['failed', 'stuck', 'banned'].includes(r.state.state)).length;
+  const b = document.querySelector('[data-badge="vms"]');
+  if (b) { b.textContent = down; b.style.display = down ? '' : 'none'; }
+}
+document.getElementById('pageupd').addEventListener('click', () => location.reload());
+document.getElementById('appupd').addEventListener('click', () => { if (APP && APP.getApp) APP.getApp(); else location.href = '/app/planner.apk'; });
+showSection(section);
 // on the phone's browser (not this PC, not the app's WebView): offer the app
 if (!['127.0.0.1', 'localhost'].includes(location.hostname) && !/; wv\)/.test(navigator.userAgent)) {
   document.getElementById('phonebar').style.display = '';
