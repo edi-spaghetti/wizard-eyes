@@ -439,6 +439,24 @@ function Repair-StuckVm([string]$Vm, [int]$Minutes = 2) {
     if (@(Get-Process VirtualBoxVM, VBoxHeadless -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm *" })) { return $false }
     Invoke-VBox @('unregistervm', $Vm) | Out-Null
     Invoke-VBox @('registervm', $cfg) | Out-Null
+    # its disks can still be "locked write" by the dead session (VBoxSVC's memory only: the files are free), and then
+    # it won't power up (VBOX_E_INVALID_OBJECT_STATE): each such disk is copied under a new UUID and the copy put in
+    # its place (a differencing disk keeps its parent). The old file stays until VBoxSVC restarts (then delete it).
+    $info = Get-VmInfo $Vm
+    foreach ($k in @($info.Keys | Where-Object { $_ -match '^(.+)-ImageUUID-(\d+)-(\d+)$' })) {
+        $null = $k -match '^(.+)-ImageUUID-(\d+)-(\d+)$'
+        $ctl, $port, $dev = $Matches[1], $Matches[2], $Matches[3]
+        $path = $info["$ctl-$port-$dev"] -replace '\\\\', '\'
+        if ($path -notmatch '\.vdi$' -or -not (Test-Path $path)) { continue }
+        $state = (Invoke-VBox @('showmediuminfo', 'disk', $info[$k]) -AllowFail) -join "`n"
+        if ($state -notmatch '(?m)^State:\s+locked write') { continue }
+        $copy = Join-Path (Split-Path $path) ("$Vm-disk-{0}.vdi" -f (Get-Date -Format 'yyyyMMddHHmmss'))
+        Copy-Item -LiteralPath $path $copy
+        Invoke-VBox @('internalcommands', 'sethduuid', $copy) | Out-Null
+        Invoke-VBox @('storageattach', $Vm, '--storagectl', $ctl, '--port', $port, '--device', $dev, '--type', 'hdd', '--medium', 'none') | Out-Null
+        Invoke-VBox @('storageattach', $Vm, '--storagectl', $ctl, '--port', $port, '--device', $dev, '--type', 'hdd', '--medium', $copy) | Out-Null
+        Write-Warning "${Vm}: its disk $path was still locked by the dead session: now runs on the copy $copy (delete the old file after VirtualBox restarts)"
+    }
     $true
 }
 
