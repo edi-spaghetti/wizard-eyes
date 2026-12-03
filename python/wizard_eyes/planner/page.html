@@ -410,7 +410,9 @@ async function load(force) {
   rows('roles', o.roles, r => {
     const st = r.state ? `<span class="${stateClass(r.state.state)}">${esc(r.state.state)}</span>` +
       (r.state.reason ? ` <span class="muted">${esc(r.state.reason)}</span>` : '') : '<span class="muted">-</span>';
-    const step = r.step ? `${esc(r.step.name)}${r.step.total != null ? ` (${esc(r.step.done)}/${esc(r.step.total)})` : ''} <span class="muted">#${r.step.count}</span>` : '';
+    const chores = Object.entries(r.chores || {}).map(([n, at]) =>
+      `<br><span class="muted">next ${esc(n.replace(/_/g, ' '))}: ${new Date(at * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'})}</span>`).join('');
+    const step = (r.step ? `${esc(r.step.name)}${r.step.total != null ? ` (${esc(r.step.done)}/${esc(r.step.total)})` : ''} <span class="muted">#${r.step.count}</span>` : '') + chores;
     const vm = r.vm ? `${esc(r.vm)}${r.preferred_vm && r.vm !== r.preferred_vm ? ` <span class="bad">(away from ${esc(r.preferred_vm)})</span>` : ''}` : '';
     return [`<b>${esc(r.label || r.name)}</b><br><span class="muted">${esc(r.farm)}${r.group ? ' / ' + esc(r.group) : ''}</span>`,
             esc(r.account || ''), vm + (r.vm_state ? `<br><span class="muted">${esc(r.vm_state)}</span>` : ''),

@@ -17,6 +17,7 @@ Two halves on one port:
 A token (``X-Token``), when set, is needed for everything but the agents'.
 """
 import json
+import logging
 import socket
 import time
 from pathlib import Path
@@ -33,7 +34,10 @@ from . import code as code_mod
 from . import schedule as schedule_mod
 from .jobs import Jobs
 from .store import PlannerStore
+from .timetable import Timetable
 from .watch import SILENT_AFTER
+
+logger = logging.getLogger(__name__)
 
 VERSION = 2
 AGENT_POLL = 5.0
@@ -86,6 +90,8 @@ def overview(store: PlannerStore) -> dict:
             'heard': bool(seen) and now - seen <= SILENT_AFTER,
             'state': entry.get('state'), 'step': entry.get('step'),
             'progress': (entry.get('heartbeat') or {}).get('progress'),
+            # when its chores are next due (the planner's timetable)
+            'chores': Timetable(store).chores_of(r['name']),
             # what the bot runs (its heartbeat) and whether it's what its
             # VM was given since
             'code': (entry.get('heartbeat') or {}).get('code'),
@@ -208,10 +214,20 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             return entry
         return go
 
+    timetable = Timetable(store)
+
+    def _beat(bot, body):
+        entry = _with_commands(store.beat)(bot, body)
+        try:
+            # (the bot reads its schedule: wizard_eyes.planner.timetable)
+            entry['timetable'] = timetable.answer(bot, body)
+        except Exception:
+            logger.exception(f'timetable for {bot}')
+        return entry
+
     @app.put('/heartbeat/{bot}')
     async def heartbeat(bot: str, request: Request):
-        return await call(_with_commands(store.beat), bot,
-                          await _body(request))
+        return await call(_beat, bot, await _body(request))
 
     @app.put('/state/{bot}')
     async def state(bot: str, request: Request):

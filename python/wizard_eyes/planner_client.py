@@ -120,6 +120,10 @@ class Reporter:
         self._answers: List[tuple] = []
         self._beat_now = False
         self.commands: Deque[Command] = collections.deque()
+        self.timetable: Optional[Dict[str, Any]] = None
+        """The planner's timetable for this bot, from the last heartbeat's
+        answer: ``{"chores": {name: epoch due}, "play_until": epoch or
+        None}`` (:mod:`wizard_eyes.chores`)."""
 
     # ------------------------------------------------- the bot's thread
     def report(self, state: str, reason: str = '',
@@ -190,6 +194,9 @@ class Reporter:
         except CoordinatorUnavailable:
             return False
         self._take_commands(answer)
+        if isinstance(answer, dict) and isinstance(
+                answer.get('timetable'), dict):
+            self.timetable = answer['timetable']
         return True
 
     def _take_commands(self, answer: Any):

@@ -1017,6 +1017,75 @@ class TestWatcher(unittest.TestCase):
         self.assertIn('vms', self.w.errors)
 
 
+class TestTimetable(unittest.TestCase):
+    """The planner owns each bot's timetable: chores drawn once, in play
+    hours, kept across the bot's restarts (user, 2026-12-03)."""
+
+    def setUp(self):
+        import datetime as dt
+        from wizard_eyes.planner.timetable import Timetable
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.clock = Clock()
+        self.clock.t = dt.datetime(2026, 12, 7, 9, 0).timestamp()  # Mon 09:00
+        self.store = PlannerStore(clock=self.clock)
+        self.folder = write_farm(self.root / 'herbs')
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        self.tt = Timetable(self.store)
+
+    def beat(self, done=None, every=(4, 8)):
+        return {'chores': {'bank_move': {'every': list(every),
+                                         'done': done}}}
+
+    def test_drawn_once_and_kept_across_restarts(self):
+        at = self.tt.answer('mixer', self.beat())['chores']['bank_move']
+        self.assertTrue(4 * 3600 <= at - self.clock.t <= 8 * 3600)
+        self.clock.t += 600
+        # every later heartbeat (a restarted bot too: done is None)
+        self.assertEqual(self.tt.answer('mixer', self.beat())['chores'],
+                         {'bank_move': at})
+        self.assertEqual(self.tt.chores_of('mixer'), {'bank_move': at})
+        # done: the next is drawn from then, once
+        self.clock.t = at + 60
+        nxt = self.tt.answer('mixer', self.beat(done=at + 30))[
+            'chores']['bank_move']
+        self.assertTrue(at + 30 + 4 * 3600 <= nxt <= at + 30 + 8 * 3600)
+        self.assertEqual(self.tt.answer('mixer', self.beat(done=at + 30))[
+            'chores']['bank_move'], nxt)
+
+    def test_counts_play_hours_only(self):
+        from wizard_eyes.planner.timetable import advance
+        blocks = [{'from': '08:00', 'to': '12:00', 'days': 'daily',
+                   'jitter': 0},
+                  {'from': '13:00', 'to': '17:00', 'days': 'daily',
+                   'jitter': 0}]
+        start = self.clock.t                            # 09:00
+        # 3 h left in the morning, then 2 h after the 13:00 start = 15:00
+        self.assertEqual(advance(blocks, 'vm2', start, 5) - start, 6 * 3600)
+        # 7 h left today (3 + 4): the 8th is 08:00-09:00 the next morning
+        self.assertEqual(advance(blocks, 'vm2', start, 8) - start, 24 * 3600)
+        self.assertEqual(advance(None, 'vm2', start, 5) - start, 5 * 3600)
+        farms.set_schedule(self.store, 'vm2', blocks)
+        a = self.tt.answer('mixer', self.beat(every=(5, 5)))
+        self.assertEqual(a['chores']['bank_move'] - start, 6 * 3600)
+        self.assertEqual(a['play_until'] - start, 3 * 3600)     # 12:00
+
+    def test_farm_json_sets_how_often(self):
+        d = json.loads((self.folder / 'farm.json').read_text())
+        d['roles']['mixer']['chores'] = {'bank_move': {'every': [1, 1]}}
+        (self.folder / 'farm.json').write_text(json.dumps(d))
+        at = self.tt.answer('mixer', self.beat())['chores']['bank_move']
+        self.assertEqual(at - self.clock.t, 3600)
+
+    def test_bad_chores_ignored(self):
+        for beat in ({}, {'chores': 'x'}, {'chores': {'a': 5}},
+                     {'chores': {'a': {'every': [8, 4]}}},
+                     {'chores': {'a': {'every': 'x'}}}):
+            self.assertEqual(self.tt.answer('mixer', beat)['chores'], {},
+                             beat)
+
+
 # ----------------------------------------------------------------- HTTP
 
 def free_port() -> int:
@@ -1081,6 +1150,23 @@ class TestApi(unittest.TestCase):
             data=None if body is None else json.dumps(body).encode())
         with urlrequest.urlopen(req, timeout=5) as r:
             return json.loads(r.read())
+
+    def test_heartbeat_answers_with_the_timetable(self):
+        from wizard_eyes.chores import Chores
+        from wizard_eyes.planner_client import Reporter
+        r = Reporter(self.served.url, 'mixer', lambda: {
+            'chores': chores.declared()})
+        chores = Chores(lambda: r, 'mixer')
+        chores.add('bank_move', (4, 8))
+        self.assertTrue(r.send_heartbeat())
+        at = chores.due_at('bank_move')
+        self.assertTrue(4 * 3600 <= at - time.time() <= 8 * 3600 + 5)
+        r2 = Reporter(self.served.url, 'mixer', lambda: {
+            'chores': chores.declared()})               # restarted
+        r2.send_heartbeat()
+        self.assertEqual(r2.timetable['chores']['bank_move'], at)
+        roles = {x['name']: x for x in self.get('/api/overview')['roles']}
+        self.assertEqual(roles['mixer']['chores'], {'bank_move': at})
 
     def test_protocol_round_trip(self):
         bot = Coordinator(self.served.url, 'mixer')

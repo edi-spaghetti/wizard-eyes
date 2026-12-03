@@ -114,6 +114,10 @@ def snapshot(app) -> Dict[str, Any]:
     progress = getattr(app, 'progress', None)
     if progress is not None:
         beat['progress'] = progress
+    chores = getattr(app, 'chores', None)
+    if chores is not None and getattr(chores, 'every', None):
+        # (the planner answers with when each is due: wizard_eyes.chores)
+        beat['chores'] = chores.declared()
     code = running_code()
     if code:
         beat['code'] = code
