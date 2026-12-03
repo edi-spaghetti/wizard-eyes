@@ -4,6 +4,7 @@ planner's hand_start / hand_stop jobs; fine by hand too):
 
     hand-play.ps1 -Vm wizard-eyes-vm9 -Action start [-Farm <folder>]   # VM on, its VPN up, its window, the launcher
     hand-play.ps1 -Vm wizard-eyes-vm9 -Action stop  [-Farm <folder>]   # the window put away; the VM runs on
+    hand-play.ps1 -Vm wizard-eyes-vm5 -Action start                    # any VM, no bot needed (see below)
 
 start: the VM started if it's off (fast cores), its VPN brought up (and checked: never played outside it), its window
 shown on this PC at the VM's own screen size, with NO input lock (an input-lock cover left from a bot's start is
@@ -11,6 +12,11 @@ closed), and the launcher (Jagex Launcher / Bolt) opened if no game client or la
 it while a bot script runs there, and locks the account to the VM for the person until Done.
 stop: the window closed (the VM keeps running, headless); the game is left as the person left it.
 A line per step; the last starts with OK or FAILED.
+
+A VM that is no bot's home (no -Farm, or no bot of the farm lives there) is played the same way (user, 2026-12-03):
+its own WireGuard config (Credential Manager wizard-eyes/vpn/<vm>) is put up if one is stored, or a tunnel already
+connected in it is used; with no VPN at all the window still opens, but the launcher is NOT opened (never play
+outside the VPN by accident: open it yourself if you mean to).
 #>
 param([Parameter(Mandatory)][string]$Vm,
       [Parameter(Mandatory)][ValidateSet('start', 'stop')][string]$Action,
@@ -23,9 +29,12 @@ function Say($text) { [Console]::Out.WriteLine(('{0} {1}' -f (Get-Date -Format '
 function Get-VmWindowProcess { Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm *" } }
 
 try {
-    $fm = Get-Farm $Farm
-    $role = @($fm.Roles.Values | Where-Object { $_.Vm -eq $Vm }) | Select-Object -First 1
-    if (-not $role) { throw "no bot of $($fm.Name) lives in $Vm" }
+    $fm = $null; $role = $null
+    if ($Farm) {
+        $fm = Get-Farm $Farm
+        $role = @($fm.Roles.Values | Where-Object { $_.Vm -eq $Vm }) | Select-Object -First 1
+        if (-not $role) { Say "no bot of $($fm.Name) lives in ${Vm}: playing it as a plain VM" }
+    }
     $info = Get-VmInfo $Vm
     if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox" }
     if (Test-VmTemplate $Vm) { throw "$Vm is a template: never start it" }
@@ -52,11 +61,38 @@ try {
     Say "waiting for $(if (Test-LinuxVm $Vm) { 'the desktop' } else { 'Windows' }) to be logged in"
     Wait-VmLoggedIn $Vm 6
 
+    if (-not $role) {
+        # no bot of this farm here, but maybe another planner's (or one started by hand): never play over a bot
+        Use-VmPassword {
+            $bot = if (Test-LinuxVm $Vm) {
+                (Invoke-Guest $Vm "systemctl --user list-units --state=active --no-legend 'wizardeyes-bot-*' 2>/dev/null | head -1" 60 -AllowFail) -join ' '
+            } else {
+                (Invoke-Guest $Vm "(Get-ScheduledTask -TaskName 'WizardEyes*' -EA 0 | ? State -eq 'Running' | % TaskName) -join ' '" 60 -AllowFail) -join ' '
+            }
+            if ("$bot".Trim()) { throw "a bot is running in $Vm ($("$bot".Trim())): stop it first" }
+        }
+    }
+
+    $script:noVpn = $false
     Use-VmPassword {
-        if ($role.Vpn) {
+        if ($role -and $role.Vpn) {
             Say 'connecting the VPN'
             $vpn = Start-GuestVpn $fm $role { param($t) Say "  $t" }
             Say "VPN connected, exit address $($vpn.exit_ip)"
+        } elseif (-not $role) {
+            # no bot here: the VM's own config, if it has one, else a tunnel already up in it
+            if (Get-StoredSecret (Get-VpnConfigTarget $Vm)) {
+                Say 'connecting the VPN (the VM''s own config)'
+                $vpn = Start-GuestWireGuard ([pscustomobject]@{ Vm = $Vm }) { param($t) Say "  $t" }
+                Say "VPN connected, exit address $($vpn.exit_ip)"
+            } else {
+                $st = Get-GuestVpnStatus $Vm
+                if ($st -and $st.state -eq 'Connected') { Say "VPN already connected, exit address $($st.exit_ip)" }
+                else {
+                    $script:noVpn = $true
+                    Say "no VPN for $Vm (no config stored as $(Get-VpnConfigTarget $Vm), no tunnel up): the launcher won't be opened for you"
+                }
+            }
         }
     }
 
@@ -69,6 +105,10 @@ try {
     Show-VmWindow $Vm
     Say "$Vm's window is open ($((Get-VmVideoMode $Vm) -join 'x'))"
 
+    if ($script:noVpn) {
+        Say "OK $Vm's desktop is yours (no VPN, no launcher opened): press Done on the planner page when you've finished"
+        exit
+    }
     Use-VmPassword {
         if (Test-LinuxVm $Vm) {
             $open = (Invoke-Guest $Vm "pgrep -f -i 'java.*runelite|com.adamcake.Bolt' >/dev/null && echo OPEN=yes" 60 -AllowFail) -join ' '

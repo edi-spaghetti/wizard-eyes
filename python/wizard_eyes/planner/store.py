@@ -550,6 +550,14 @@ class PlannerStore(Store):
             args.append(vm)
         return self._q(sql + ' order by created desc limit ?', args + [limit])
 
+    def last_job(self, vm: str, kinds: Iterable[str]) -> Optional[dict]:
+        """``vm``'s newest job of one of ``kinds``, if any."""
+        kinds = list(kinds)
+        rows = self._q(f"select * from jobs where vm = ? and kind in "
+                       f"({','.join('?' * len(kinds))}) order by created "
+                       'desc limit 1', [vm] + kinds)
+        return rows[0] if rows else None
+
     def take_jobs(self, host: str, slots: int) -> List[dict]:
         """Up to ``slots`` queued jobs of ``host``, oldest first, now
         running; never two at once on the same VM (a later job for a VM

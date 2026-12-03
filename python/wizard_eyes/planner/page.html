@@ -252,7 +252,7 @@ function drawBots(o) {
     const ctl = (field, html) => `<span data-vm="${esc(b.vm)}" data-farm="${esc(b.farm)}" data-field="${field}">${html}</span>`;
     const where = `${esc(b.vm_type || 'windows')}${b.host && b.host !== o.this_host ? ' on ' + esc(b.host) : ''}`;
     const built = b.vm_state && b.vm_state !== 'missing';
-    const hand = o.locks.find(l => l.vm === b.vm && l.role === 'by hand');
+    const hand = o.locks.find(l => l.vm === b.vm && l.role === 'by hand') || (o.vms.find(v => v.name === b.vm) || {}).hand === 'playing';
     const handJob = o.jobs.find(j => (j.kind === 'hand_start' || j.kind === 'hand_stop') && j.vm === b.vm && ['queued', 'running'].includes(j.state));
     return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
       ctl('account', `<input value="${esc(b.account || '')}" size="12" maxlength="12" placeholder="not made yet">`),
@@ -312,6 +312,10 @@ document.addEventListener('click', async e => {
   try {
     if (t.dataset.hand) {
       await api('POST', `/api/bots/${encodeURIComponent(t.dataset.hand)}/hand/${t.dataset.action}`, {}).catch(() => {});
+      load(); return;
+    }
+    if (t.dataset.vmhand) {
+      await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, {}).catch(() => {});
       load(); return;
     }
     if (t.dataset.buildBot) {
@@ -551,9 +555,19 @@ function drawFarm(o) {
       return `<b>${esc(r.label || r.name)}</b> ${st}${step}${chores}`;
     }).join('<br>');
     const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
-    const canSee = v.state === 'running' && !v.template && (!v.host || v.host === o.this_host);
+    const here = v.state && !v.template && (!v.host || v.host === o.this_host);
+    const canSee = here && v.state === 'running';
+    const heardHere = runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
+    // play by hand in any VM, a bot's or not: VM on, VPN, its window at its own size, the launcher
+    const handBtn = !here ? ''
+      : v.hand === 'starting' ? ' <span class="warn">getting it ready...</span>'
+      : v.hand === 'stopping' ? ' <span class="warn">putting it away...</span>'
+      : v.hand === 'playing' ? ` <span class="warn">playing by hand</span> <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on)">Done</button>`
+      : heardHere ? ''
+      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window here at its own screen size with no input lock, the launcher open${b ? '; no script runs meanwhile' : ''}">Play by hand</button>`;
     return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}` +
-      (canSee ? `<br><button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : ''),
+      (canSee || handBtn ? '<br>' : '') +
+      (canSee ? `<button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : '') + handBtn,
       vmState + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
       b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`
         : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,

@@ -20,8 +20,8 @@ vpn_down        role, vm, farm           vpn.ps1 -Action down
 bot_start       role, vm, farm           bot-control.ps1 -Action start -Vm
 bot_restart     role, vm, farm           bot-control.ps1 -Action restart -Vm
 bot_stop        role, vm, farm           bot-control.ps1 -Action stop -Vm
-hand_start      vm, farm                 hand-play.ps1 -Action start
-hand_stop       vm, farm                 hand-play.ps1 -Action stop
+hand_start      vm[, farm]               hand-play.ps1 -Action start
+hand_stop       vm[, farm]               hand-play.ps1 -Action stop
 ==============  =======================  =====================================
 
 ``farm`` is the farm's folder (the agent runs on the same PC as the planner
@@ -65,9 +65,28 @@ KINDS = {
     'bot_start': ('role', 'vm', 'farm'),
     'bot_restart': ('role', 'vm', 'farm'),
     'bot_stop': ('role', 'vm', 'farm'),
-    'hand_start': ('vm', 'farm'),
-    'hand_stop': ('vm', 'farm'),
+    'hand_start': ('vm',),    # (+ farm when the VM is a bot's home)
+    'hand_stop': ('vm',),
 }
+HAND_KINDS = ('hand_start', 'hand_stop')
+
+
+def hand_state(store: PlannerStore, vm: str,
+               running: Optional[bool] = None) -> Optional[str]:
+    """Whether a person plays in ``vm`` (its newest hand-play job):
+    'starting', 'playing', 'stopping', or None. ``running`` False (the VM is
+    off): nobody plays there, whatever the jobs say."""
+    j = store.last_job(vm, HAND_KINDS)
+    if not j:
+        return None
+    if j['state'] in ('queued', 'running'):
+        return 'starting' if j['kind'] == 'hand_start' else 'stopping'
+    if running is False:
+        return None
+    # (a failed Done leaves the window open: still playing)
+    if (j['kind'] == 'hand_start') == (j['state'] == 'done'):
+        return 'playing'
+    return None
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 AGENT_SEEN = 60.0
 """An agent not heard from for this long isn't offered new work."""
@@ -303,6 +322,10 @@ class Jobs:
             if held:
                 raise Refused(f"{vm} is being played by hand ({held['account']}"
                               "): press Done on the planner page first")
+            if hand_state(self.store, vm, v['state'] == 'running') in (
+                    'starting', 'playing'):
+                raise Refused(f'{vm} is being played by hand: press Done on '
+                              'the planner page first')
             if place and place['vm'] != vm and role in self.heard_on(
                     place['vm']):
                 raise Refused(f"{role} is running on {place['vm']}: stop it "
@@ -339,11 +362,15 @@ class Jobs:
                      if lk['vm'] == vm and lk['role'] == HAND), None)
 
     def hand(self, vm: str, action: str, by: str = '') -> dict:
-        """Play by hand in a bot's VM (``start``): the VM started, its VPN
-        up, its window shown on the PC with no input lock, the launcher
-        open; the account locked to the VM for the person. ``stop`` ("Done"):
-        the window put away (the VM runs on) and the lock let go; the game is
-        left as the person left it."""
+        """Play by hand in a VM (``start``): the VM started, its VPN up, its
+        window shown on the PC at the VM's own screen size with no input
+        lock, the launcher open; a bot's account locked to the VM for the
+        person. ``stop`` ("Done"): the window put away (the VM runs on) and
+        the lock let go; the game is left as the person left it.
+
+        A VM that is no bot's home works too (user, 2026-12-03): no account
+        to lock and no farm; its own VPN config (if stored) is put up, and
+        without a VPN the launcher isn't opened (hand-play.ps1)."""
         if action not in ('start', 'stop'):
             raise Refused(f'no hand-play action {action}')
         v = self._vm(vm)
@@ -351,7 +378,16 @@ class Jobs:
             raise Refused(f'{vm} is a template')
         h = self.store.home(vm)
         if not h:
-            raise Refused(f"{vm} is no bot's home")
+            if action == 'start':
+                heard = self.heard_on(vm)
+                if heard:
+                    raise Refused(f"{', '.join(heard)} running on {vm}: stop "
+                                  'the bot first')
+                self._busy(vm)
+                self.store.event('hand', vm, f'hand play asked, no bot '
+                                 f'({by or "?"})')
+            return self._queue(f'hand_{action}', {'vm': vm},
+                               self.pick_host(vm=vm), by)
         f = next((f for f in self.store.farms() if f['name'] == h['farm']),
                  None)
         if not f:

@@ -786,6 +786,51 @@ class TestBots(unittest.TestCase):
         with self.assertRaises(Refused):
             jobs.hand('nowhere', 'start')
 
+    def test_play_by_hand_in_a_vm_with_no_bot(self):
+        """Any VM can be played by hand (user, 2026-12-03): no account to
+        lock, no farm; the page sees it playing until Done."""
+        from wizard_eyes.agent import COMMANDS
+        from wizard_eyes.planner.app import overview
+        from wizard_eyes.planner.jobs import Jobs, Refused, hand_state
+        jobs = Jobs(self.store)
+        self.store.save_vm('spare', host='pc', state='off')
+        self.store.save_host('pc', 'agent', {})
+        self.assertIsNone(hand_state(self.store, 'spare'))
+        j = jobs.hand('spare', 'start')
+        self.assertEqual((j['kind'], j['args']), ('hand_start', {'vm': 'spare'}))
+        self.assertEqual(self.store.locks(), [])
+        cmd = COMMANDS['hand_start'](j['args'])
+        self.assertIn('hand-play.ps1', ' '.join(cmd))
+        self.assertNotIn('-Farm', cmd)
+        self.assertEqual(hand_state(self.store, 'spare'), 'starting')
+        self.store.finish_job(j['id'], 'done', {})
+        self.store.save_vm('spare', host='pc', state='running')
+        (v,) = [v for v in overview(self.store)['vms'] if v['name'] == 'spare']
+        self.assertEqual(v['hand'], 'playing')
+        # the VM shut down since: nobody plays there
+        self.assertIsNone(hand_state(self.store, 'spare', running=False))
+        d = jobs.hand('spare', 'stop')
+        self.assertEqual(hand_state(self.store, 'spare'), 'stopping')
+        self.store.finish_job(d['id'], 'failed', {})
+        self.assertEqual(hand_state(self.store, 'spare'), 'playing')
+        d = jobs.hand('spare', 'stop')
+        self.store.finish_job(d['id'], 'done', {})
+        self.assertIsNone(hand_state(self.store, 'spare'))
+        # a bot's VM played by hand without an account still keeps scripts off
+        farms.set_bot(self.store, 'vm2', account='')
+        self.store.save_vm('vm2', host='pc', state='running')
+        h = jobs.hand('vm2', 'start')
+        self.store.finish_job(h['id'], 'done', {})
+        r = next((r['name'] for r in self.store.roles() if r['vm'] == 'vm2'),
+                 None)
+        if r:
+            with self.assertRaises(Refused) as e:
+                jobs.bot(r, 'start')
+            self.assertIn('by hand', str(e.exception))
+        self.store.save_vm('tpl', host='pc', state='off', template=True)
+        with self.assertRaises(Refused):
+            jobs.hand('tpl', 'start')
+
     def test_no_hand_play_under_a_running_bot(self):
         from unittest import mock
         from wizard_eyes.planner.jobs import Jobs, Refused

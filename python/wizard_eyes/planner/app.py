@@ -35,6 +35,7 @@ from . import code as code_mod
 from . import groups as groups_mod
 from . import plugins as plugins_mod
 from . import schedule as schedule_mod
+from . import jobs as jobs_mod
 from .jobs import Jobs
 from .store import PlannerStore
 from .screen import NoPicture, Screens
@@ -133,6 +134,9 @@ def overview(store: PlannerStore) -> dict:
         })
     for v in vms.values():
         v['code_label'] = code_mod.label((v['info'] or {}).get('code'))
+        # a person playing in it (Play by hand), bot or no bot
+        v['hand'] = jobs_mod.hand_state(store, v['name'],
+                                        v['state'] == 'running')
     by_name = {r['name']: r for r in roles}
     homes = store.homes()
     defs = {f['name']: f['definition'] or {} for f in store.farms()}
@@ -612,6 +616,14 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             return JSONResponse({'error': str(e)}, 409)
         return Response(jpeg, media_type='image/jpeg',
                         headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/vms/{vm}/hand/{action}')
+    async def api_vm_hand(vm: str, action: str, request: Request):
+        """Play by hand in any VM, a bot's home or not: start (VM on, its
+        VPN, its window at its own screen size, the launcher) / stop
+        ("Done": the window away, the VM runs on)"""
+        b = await _body(request) or {}
+        return await call(jobs.hand, vm, action, by(request, b))
 
     @app.post('/api/vms/{vm}/{action}')
     async def api_vm_action(vm: str, action: str, request: Request):
