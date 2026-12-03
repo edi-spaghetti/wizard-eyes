@@ -55,6 +55,12 @@ LAUNCHER_ATTEMPTS = 2
 # RuneScape, Dragonwilds) after a restart: the Old School panel is the left
 # third of the window. Clicked at most this often while no Play button shows.
 LAUNCHER_SELECT_EVERY = 8
+LAUNCHER_SELECT_TRIES = 2
+"""At most this many clicks on the Old School icon per wait (user,
+2026-12-02: never more than a couple)."""
+LAUNCHER_OSRS_TAB = (300, 66)
+"""The Old School icon in the launcher's top bar, from its window's top-left
+(title bar included; Jagex Launcher, December 2026)."""
 CONNECT_SECONDS = 75.0
 # clicks on the same login button that change nothing: the client has frozen
 MAX_SAME_CLICKS = 5
@@ -70,6 +76,9 @@ TEMPLATES = {
     'launcher_play': 'launcher/play.npy',
     'launcher_character': 'launcher/character.npy',
     'launcher_osrs_logo': 'launcher/osrs_logo.npy',
+    # the "RuneLite" game-client box: only on the Old School page (cut from
+    # vm8's screen, 2026-12-02); shipped with the code, in login_templates/
+    'launcher_runelite': 'launcher/runelite.npy',
     # Linux: the Bolt launcher's Play button (Bolt Launcher 0.x, Xfce at
     # 96 dpi); shipped with the code, in login_templates/
     'bolt_play': 'launcher/bolt_play.npy',
@@ -558,16 +567,31 @@ def drag_window(handle: int):
         time.sleep(0.5)
 
 
-def select_old_school(handle: int, img: numpy.ndarray, origin):
-    """Click the Old School panel (left third, a bit below the middle) of the
-    launcher's game selection page. Only called while no Play button shows;
-    the click lands on the panel of whatever page it is, so it is rare."""
-    h, w = img.shape[:2]
-    cx, cy = origin[0] + w // 6, origin[1] + int(h * 0.6)
-    logger.info('Launcher shows no Play button: clicking the Old School '
-                'panel (left third)')
+def select_old_school(handle: int, origin):
+    """Click the Old School icon in the launcher's top bar (it is there on
+    every page). (It used to click the left third of the window, the Old
+    School panel of the game selection page; on the Old School page that
+    is a news banner, and each click opened a browser tab: vm8,
+    2026-12-02.)"""
+    cx, cy = (origin[0] + LAUNCHER_OSRS_TAB[0],
+              origin[1] + LAUNCHER_OSRS_TAB[1])
+    logger.info('Launcher not on the Old School page: clicking its icon in '
+                'the top bar')
     focus_window(handle)
-    click_box(cx - 60, cy - 60, cx + 60, cy + 60)
+    click_box(cx - 12, cy - 12, cx + 12, cy + 12)
+
+
+def old_school_page(img: numpy.ndarray) -> Optional[Match]:
+    """The Play button, if this is the launcher's Old School page: Play and
+    the "RuneLite" game-client box (only on that page; the other games'
+    pages have a Play button too). Not the Old School logo: a "Test
+    Features" popup covered it (vm8, 2026-12-02); it still counts where the
+    box isn't read. Not the character: one per Jagex account."""
+    play = find(img, 'launcher_play')
+    if play and (find(img, 'launcher_runelite')
+                 or find(img, 'launcher_osrs_logo')):
+        return play
+    return None
 
 
 def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
@@ -576,15 +600,17 @@ def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
     end = time.time() + timeout
     drag_at = time.time() + LAUNCHER_DRAG_EVERY
     select_at = time.time() + 3
+    selects = 0
     while True:
         img, origin = grab_window(handle)
-        play = find(img, 'launcher_play')
-        if play and find(img, 'launcher_osrs_logo'):
+        play = old_school_page(img)
+        if play:
             return img, origin, play
         if time.time() > end:
             return img, origin, None
-        if time.time() > select_at:
-            select_old_school(handle, img, origin)
+        if time.time() > select_at and selects < LAUNCHER_SELECT_TRIES:
+            select_old_school(handle, origin)
+            selects += 1
             select_at = time.time() + LAUNCHER_SELECT_EVERY
         if time.time() > drag_at:
             logger.info('Launcher page not showing, dragging its window')
@@ -721,24 +747,20 @@ def launch_from_launcher(username: str, timeout: float = 120) -> ClientWindow:
                          'with a Play button; select Old School in the '
                          'launcher and try again')
 
-    # check the selected character
+    # the selected character: only said (user, 2026-12-02: one character per
+    # Jagex account, so it can't be the wrong one; the RuneLite the launcher
+    # starts is checked exactly, JX_DISPLAY_NAME, below)
     cached = load_account_cache().get(username.lower())
     selected_id = launcher_selected_character_id()
     if cached and selected_id == cached:
         logger.info(f'Launcher character matches cached id for {username}')
     else:
         shown = read_launcher_character(img)
-        logger.info(f'Launcher shows character: {shown!r}')
-        # OCR slips a letter now and then ('hongryheft' for 'hongryheff', vm5 2026-12-02): a near match is
-        # accepted here, because the RuneLite the launcher starts is checked exactly (JX_DISPLAY_NAME) below
         close = shown and difflib.SequenceMatcher(
             None, shown.lower(), username.lower()).ratio() >= 0.85
-        if close and shown.lower() != username.lower():
-            logger.info(f'Taking {shown!r} as {username!r} (OCR); checked again once RuneLite starts')
-        if not close:
-            raise LoginError(
-                f'Jagex Launcher has {shown!r} selected, not {username!r}. '
-                'Select the right character in the launcher and try again.')
+        logger.info(f'Launcher shows character: {shown!r}'
+                    + ('' if close else f' (not read as {username!r}: '
+                       'checked once RuneLite starts)'))
 
     before = runelite_pids()
     official_before = official_pids()

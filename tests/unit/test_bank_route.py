@@ -225,6 +225,17 @@ class TestBankTrip(Base):
         self.assertIsNone(r.tele)
         self.assertIsNotNone(r.walker)
 
+    def test_move_teleports_away_from_a_close_bank(self):
+        r = BankTrip(self.app, ['strength_cape'], om=self.om, cm=open_field(),
+                     rng=random.Random(1), move=True)
+        self.steps(r, 1)
+        self.assertIsInstance(r.tele, IconTeleport)
+        # every teleport failed: walk to the one here after all
+        r.tele.failed = 'no'
+        self.steps(r, 2)
+        self.assertIsNone(r.tele)
+        self.assertIsNotNone(r.walker)
+
     def test_teleports_then_walks(self):
         self.om.interaction_tiles.return_value = [(90, 90, 0)]
         r = self.route(['strength_cape'])

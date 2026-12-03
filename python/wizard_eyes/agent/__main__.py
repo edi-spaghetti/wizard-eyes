@@ -26,7 +26,13 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(name)s %(message)s')
     token = os.environ.get('WIZARD_EYES_AGENT_TOKEN')
+    # (started with the planner at logon: wait for it, its id picks the token)
+    import time
+    end = time.time() + 300
     planner = planner_of(args.planner)
+    while planner is None and not token and time.time() < end:
+        time.sleep(5)
+        planner = planner_of(args.planner)
     if not token:
         from .. import wincred
         # this planner's own, else the old one per PC

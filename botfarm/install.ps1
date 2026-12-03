@@ -50,6 +50,37 @@ foreach ($s in $fm.Def.services) {
     }
 }
 
+# a farm run by the planner (farm.json "planner"): the planner and this PC's agent as tasks that start at logon
+# and come back if they stop (user, 2026-12-02: "set them up as services"); run-planner.ps1 runs them
+if ($fm.Def.planner) {
+    $runner = Join-Path $PSScriptRoot 'run-planner.ps1'
+    foreach ($what in 'planner', 'agent') {
+        $task = "WizardEyes-$($fm.Name)-$what"
+        $arg = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$runner`" -What $what -Farm `"$($fm.Dir)`""
+        $old = Get-ScheduledTask $task -ErrorAction SilentlyContinue
+        $same = $old -and $old.Actions[0].Arguments -eq $arg -and @($old.Triggers).Count
+        if ($same) { Say "$what`: task $task is up to date" }
+        elseif ($Look) { Say "$what`: task $task would be $(if ($old) { 'changed' } else { 'created' })" }
+        else {
+            $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+            $p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive
+            $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+            # (the agent starts a little later: the planner first)
+            if ($what -eq 'agent') { $t.Delay = 'PT20S' }
+            # (run-planner.ps1 starts it again if it stops)
+            $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+            Register-ScheduledTask $task -Action $a -Principal $p -Trigger $t -Settings $set -Force | Out-Null
+            Say "$what`: task $task $(if ($old) { 'changed' } else { 'created' }) (at logon, kept running)"
+        }
+    }
+}
+
+if ($fm.Def.planner) {
+    # (start-farm.ps1 drives the old services + page; a planner farm is its planner page)
+    Say "no desktop icon for a planner farm: its page is $($fm.Def.page)"
+    return
+}
 $desktop = [Environment]::GetFolderPath('Desktop')
 $lnk = Join-Path $desktop "$($fm.Name).lnk"
 $vbs = Join-Path $PSScriptRoot 'start-farm.vbs'

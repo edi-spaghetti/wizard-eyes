@@ -137,15 +137,21 @@ class Climb:
 class BankTrip:
     """Go to a bank: walk if one is close, else use one of the teleports
     (in random order) and walk from there; without teleports, walk. Each
-    teleport is tried once. Gives up if nothing gets us to a bank."""
+    teleport is tried once. Gives up if nothing gets us to a bank.
+
+    :param move: go to ANOTHER bank (a bot that shouldn't stand at the same
+        one all day): teleport even with a bank close by (never to where we
+        are); if every teleport fails, walk to the nearest one."""
 
     def __init__(self, app, teleports: Sequence[str] = (),
                  om: Optional[ObjectMap] = None,
                  cm: Optional[CollisionMap] = None,
                  catalogue: Optional[Teleports] = None,
-                 rng: Optional[random.Random] = None, walls: bool = False):
+                 rng: Optional[random.Random] = None, walls: bool = False,
+                 move: bool = False):
         self.app = app
         self.client = app.client
+        self.move = move
         catalogue = catalogue or Teleports()
         usable = catalogue.usable()
         unknown = [t for t in teleports if t not in usable]
@@ -184,7 +190,7 @@ class BankTrip:
         found = path_to_bank(pos, self.om, self.cm, self.walls)
         steps = len(found[1]) - 1 if found else None
         if self.methods and not self.teleported and (
-                steps is None or steps > NEAR_STEPS):
+                self.move or steps is None or steps > NEAR_STEPS):
             method = self.methods.pop(0)
             self.client.logger.info(
                 f'Bank trip: {method.key} from {pos} (walking: {steps})')
