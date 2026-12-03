@@ -2,18 +2,28 @@
 never clicks, types, moves the camera, focuses the window or logs in.
 
 It reads the player's tile from RuneLite's World Location plugin (Grid Info
-on, Grid Info Type "Local Coordinates"; see config/runelite_required.json)
-from screenshots of the client window, and writes every tile change to a
-JSON-lines file (format: ``wizard_eyes/route_log.py``). Analyse a recording
-with ``utility/route_report.py``.
+on, Grid Info Type "Local Coordinates") from screenshots of the client
+window, and writes every tile change to a JSON-lines file (format:
+``wizard_eyes/route_log.py``). Analyse a recording with
+``utility/route_report.py``.
+
+Two readers (``--reader``): ``template`` (exact digit templates, needs the
+overlay 1:1 in RuneLite's default font, as in the "naughty" profile) and
+``ocr`` (``wizard_eyes/grid_text.py``: any size, e.g. Stretched Mode in the
+"good" profile). ``auto`` (default) uses the template reader while it
+works and OCR otherwise.
+
+A small status strip shows over the client's title bar what is being
+recorded (``--no-overlay`` to leave it out).
 
 Run beside the game while you play::
 
     venv\\Scripts\\python scripts\\route_recorder.py --label "phase 1"
     venv\\Scripts\\python scripts\\route_recorder.py --window-title MyName
 
-Stop with Ctrl+C (or ``--run-time SECONDS``). Several RuneLite windows open:
-pick one with ``--window-title`` (part of its title) or ``--window-index``.
+Stop with Ctrl+C (or ``--run-time SECONDS``, or SIGTERM). Several RuneLite
+windows open: pick one with ``--window-title`` (part of its title) or
+``--window-index``.
 """
 import argparse
 import json
@@ -29,7 +39,14 @@ import cv2
 from wizard_eyes import login
 from wizard_eyes.client import Client
 from wizard_eyes.file_path_utils import get_root
-from wizard_eyes.route_log import FORMAT_VERSION, Tile, TileFilter
+from wizard_eyes.grid_text import GridText
+from wizard_eyes.route_log import (
+    FORMAT_VERSION, Tile, TileFilter, Transport, cheb)
+
+
+LOST_RETRY = 2.0
+"""Seconds between tries while the coordinates are unreadable (a bank or
+other interface over them, logged out)."""
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,11 +65,78 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--lost-after', type=float, default=5.0,
                         help='Seconds without a reading before the file '
                              'notes the coordinates as unreadable.')
+    parser.add_argument('--reader', choices=('auto', 'template', 'ocr'),
+                        default='auto')
+    parser.add_argument('--no-overlay', action='store_true',
+                        help='No status strip over the client.')
     parser.add_argument('--window-title', help='Part of the RuneLite '
                         'window title to record (several clients open).')
     parser.add_argument('--window-index', type=int, default=1)
     args, _ = parser.parse_known_args()
     return args
+
+
+class StatusStrip:
+    """A one-line strip over the client's title bar: what is recorded.
+
+    An undecorated always-on-top window that never asks for the focus; it
+    sits over RuneLite's title bar, clear of the game. Nothing here may
+    stop the recording: any failure just turns the strip off."""
+
+    HEIGHT = 18
+    LEFT = 330
+    """From the window's left edge: clear of the window title."""
+    WIDTH = 720
+
+    def __init__(self, client: Client):
+        self.client = client
+        self.window = None
+        self.label = None
+        try:
+            import tkinter as tk
+            self.window = tk.Tk()
+            self.window.withdraw()
+            self.window.title('route recorder')
+            self.window.overrideredirect(True)
+            self.window.attributes('-topmost', True)
+            try:
+                self.window.attributes('-alpha', 0.85)
+            except tk.TclError:
+                pass
+            self.label = tk.Label(self.window, bg='black', fg='#9fe89f',
+                                  anchor='w', padx=6,
+                                  font=('DejaVu Sans Mono', 9))
+            self.label.pack(fill='both', expand=True)
+            self.place()
+            self.window.deiconify()
+            self.window.update()
+        except Exception as e:
+            client.logger.warning(f'Route recorder: no status strip ({e!r})')
+            self.window = None
+
+    def place(self):
+        x1, y1, x2, _ = self.client.get_bbox()
+        width = max(200, min(self.WIDTH, x2 - x1 - self.LEFT - 260))
+        self.window.geometry(f'{width}x{self.HEIGHT}'
+                             f'+{x1 + self.LEFT}+{y1 + 1}')
+
+    def show(self, text: str, ok: bool = True):
+        if self.window is None:
+            return
+        try:
+            self.label.config(text=text, fg='#9fe89f' if ok else '#ff8a7a')
+            self.place()
+            self.window.update()
+        except Exception:
+            self.close()
+
+    def close(self):
+        if self.window is not None:
+            try:
+                self.window.destroy()
+            except Exception:
+                pass
+            self.window = None
 
 
 class Recorder:
@@ -62,6 +146,15 @@ class Recorder:
         self.client = Client('RuneLite')
         self.client.post_init()
         self.grid_info = self.client.gauges.grid_info
+        self.grid_text = GridText(self.client.ocr) if self.client.ocr \
+            else None
+        if args.reader == 'ocr' and self.grid_text is None:
+            sys.exit('No tesseract data (tessdata beside the engine): '
+                     'the OCR reader cannot run.')
+        self.reader_used = ''
+        self.template_reads = 0
+        self.ocr_reads = 0
+        self.last_attempt = 0.0
         self.filter = TileFilter()
         self.path = args.out or os.path.join(
             get_root(), 'data', 'routes',
@@ -69,18 +162,24 @@ class Recorder:
         os.makedirs(os.path.dirname(os.path.abspath(self.path)),
                     exist_ok=True)
         self.file = open(self.path, 'a', encoding='utf-8')
+        self.started = time.time()
         self.last_read = time.time()
         self.lost = False
         self.last_state_check = 0.0
         self.last_state = ''
         self.moves = 0
+        self.tiles_walked = 0
+        self.last_jump = ''
         self.error = ''
         self.running = True
+        self.strip = None if args.no_overlay else StatusStrip(self.client)
 
     def write(self, **record):
         record = {'t': round(time.time(), 2), **record}
         self.file.write(json.dumps(record, separators=(',', ':')) + '\n')
         self.file.flush()
+
+    # ---------------------------------------------------------- reading
 
     def read_tile(self) -> Optional[Tile]:
         try:
@@ -100,6 +199,28 @@ class Recorder:
         if img is None or img.shape[0] < 200 or img.shape[1] < 200:
             self.error = 'window minimised or too small'
             return None
+        # auto: once OCR has read the tile and the templates never have,
+        # stop trying templates (in Stretched Mode they "find" the overlay
+        # all over the screen, slowly)
+        templates = self.args.reader == 'template' or (
+            self.args.reader == 'auto'
+            and not (self.ocr_reads and not self.template_reads))
+        if templates:
+            tile = self._template_tile()
+            if tile is not None:
+                self.reader_used = 'template'
+                self.template_reads += 1
+                return tile
+        if self.args.reader in ('auto', 'ocr') and self.grid_text:
+            # (colour: the reader looks for white writing)
+            tile = self.grid_text.read(self.client.original_img)
+            if tile is not None:
+                self.reader_used = 'ocr'
+                self.ocr_reads += 1
+                return tile
+        return None
+
+    def _template_tile(self) -> Optional[Tile]:
         self.grid_info.update()
         if not self.grid_info.located:
             return None
@@ -111,6 +232,8 @@ class Recorder:
         again on the next reading."""
         self.grid_info.located = False
         self.grid_info.elements = []
+        if self.grid_text:
+            self.grid_text.line = None
 
     def login_state(self) -> str:
         if self.error:
@@ -123,8 +246,13 @@ class Recorder:
         except Exception as e:
             return f'unknown ({e!r})'
 
+    # ---------------------------------------------------------- loop
+
     def step(self):
         now = time.time()
+        if self.lost and now - self.last_attempt < LOST_RETRY:
+            return      # (looking for the overlay again is slow)
+        self.last_attempt = now
         raw = self.read_tile()
         if raw is not None:
             self.last_read = now
@@ -132,10 +260,16 @@ class Recorder:
                 self.lost = False
                 self.last_state = ''
                 self.write(event='found')
+            before = self.filter.tile
             tile = self.filter.feed(now, raw)
             if tile is not None:
                 self.moves += 1
                 self.write(tile=list(tile))
+                if before is not None:
+                    if tile[2] == before[2] and cheb(tile, before) <= 12:
+                        self.tiles_walked += cheb(tile, before)
+                    else:
+                        self.last_jump = Transport(now, before, tile).kind
             return
         if now - self.last_read >= self.args.lost_after:
             if not self.lost:
@@ -149,30 +283,43 @@ class Recorder:
                     self.last_state = state
                     self.write(event='state', state=state)
 
+    def status(self) -> str:
+        mins = int((time.time() - self.started) // 60)
+        if self.lost:
+            why = self.last_state or 'no coordinates'
+            return f'REC {mins}m  coordinates unreadable ({why})'
+        tile = self.filter.tile
+        where = ','.join(map(str, tile)) if tile else 'finding the tile...'
+        jump = f'  last jump: {self.last_jump}' if self.last_jump else ''
+        return (f'REC {mins}m  {where}  {self.tiles_walked} tiles walked, '
+                f'{self.moves} moves  [{self.reader_used or "-"}]{jump}')
+
     def run(self):
         log = self.client.logger
         log.info(f'Route recorder: window "{self.client.title}", '
-                 f'writing {self.path}')
+                 f'reader {self.args.reader}, writing {self.path}')
         self.write(event='start', version=FORMAT_VERSION,
-                   label=self.args.label, window=self.client.title or '')
-        start = last_status = time.time()
+                   label=self.args.label, window=self.client.title or '',
+                   reader=self.args.reader)
+        last_status = time.time()
         try:
             while self.running and \
-                    time.time() - start < self.args.run_time:
+                    time.time() - self.started < self.args.run_time:
                 t = time.time()
                 self.step()
+                if self.strip:
+                    self.strip.show(self.status(), ok=not self.lost)
                 if t - last_status >= 30:
                     last_status = t
-                    log.info(f'Route recorder: {self.moves} moves, at '
-                             f'{self.filter.tile}'
-                             + (' (coordinates unreadable)'
-                                if self.lost else ''))
+                    log.info('Route recorder: ' + self.status())
                 time.sleep(max(0.0, self.args.interval - (time.time() - t)))
         except KeyboardInterrupt:
             pass
         finally:
             self.write(event='stop', moves=self.moves)
             self.file.close()
+            if self.strip:
+                self.strip.close()
             # (the GPS's map-loading thread runs until the client stops and
             # would keep the process alive)
             self.client.continue_ = False
