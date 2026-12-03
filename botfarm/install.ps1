@@ -44,17 +44,17 @@ function Register-PlannerTask([string]$Task, [string]$Arg, [string]$What) {
 }
 
 if ($Planner) {
-    $farm = Get-FarmConfig
-    if (-not $farm.Groups) {
+    $fc = Get-FarmConfig
+    if (-not $fc.Groups) {
         $fm = Get-Farm $Farm
         if (-not $fm.Def.planner) { throw "$($fm.Name) isn't run by the planner (no farm.json ""planner"")" }
-        $seed = @{ name = $farm.Name; groups = @($fm.Dir); port = ([uri]$fm.Def.coordination).Port
+        $seed = @{ name = $fc.Name; groups = @($fm.Dir); port = ([uri]$fm.Def.coordination).Port
                    planner_args = @($fm.Def.planner.args | Where-Object { $_ -ne $null }) }
         if ($Look) { Say "farm: would be made with group $($fm.Name), port $($seed.port)" }
         else { Set-FarmConfig $seed; Say "farm: made with group $($fm.Name), port $($seed.port)" }
-        $farm = Get-FarmConfig
+        $fc = Get-FarmConfig
     }
-    Say "farm $($farm.Name): groups $(($farm.Groups | ForEach-Object { Split-Path $_ -Leaf }) -join ', '), port $($farm.Port)"
+    Say "farm $($fc.Name): groups $(($fc.Groups | ForEach-Object { Split-Path $_ -Leaf }) -join ', '), port $($fc.Port)"
     $runner = Join-Path $PSScriptRoot 'run-planner.ps1'
     $old = @(Get-ScheduledTask -TaskName 'WizardEyes-*-planner', 'WizardEyes-*-agent' -ErrorAction SilentlyContinue)
     if ($Restart -and -not $Look) {
@@ -82,14 +82,14 @@ if ($Planner) {
     }
     if ($Restart -and -not $Look) {
         Start-ScheduledTask 'WizardEyes-planner'
-        $url = "http://127.0.0.1:$($farm.Port)/api/health"
+        $url = "http://127.0.0.1:$($fc.Port)/api/health"
         $end = (Get-Date).AddSeconds(90)
         while (-not (Test-Url $url)) {
             if ((Get-Date) -gt $end) { throw "the planner did not start (see logs\planner.log)" }
             Start-Sleep 2
         }
         Start-ScheduledTask 'WizardEyes-agent'
-        Say "planner answering at http://127.0.0.1:$($farm.Port)/, agent started"
+        Say "planner answering at http://127.0.0.1:$($fc.Port)/, agent started"
     }
     return
 }

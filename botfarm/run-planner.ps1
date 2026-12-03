@@ -32,14 +32,14 @@ if ($Farm) {
         $a = @($vms | ForEach-Object { '--vm', $_ })
     }
 } else {
-    $farm = Get-FarmConfig
-    if (-not $farm.Groups) { throw "no farm on this PC yet (machine file ""groups""): install.ps1 -Planner" }
-    $port = if ($farm.Port) { $farm.Port } else { 18766 }
+    $fc = Get-FarmConfig
+    if (-not $fc.Groups) { throw "no farm on this PC yet (machine file ""groups""): install.ps1 -Planner" }
+    $port = if ($fc.Port) { $fc.Port } else { 18766 }
     $log = Join-Path $engine "logs\$What.log"
     if ($What -eq 'planner') {
-        $a = @('serve', '--port', $port) + @($farm.Groups | ForEach-Object { '--farm', "`"$_`"" }) + $farm.PlannerArgs
+        $a = @('serve', '--port', $port) + @($fc.Groups | ForEach-Object { '--farm', "`"$_`"" }) + $fc.PlannerArgs
     } else {
-        $a = @($farm.AgentVms | ForEach-Object { '--vm', $_ })
+        $a = @($fc.AgentVms | ForEach-Object { '--vm', $_ })
     }
 }
 $a = if ($What -eq 'planner') { @('-m', 'wizard_eyes.planner') + $a }
