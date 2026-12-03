@@ -219,3 +219,43 @@ class TestImportProfile(TestCase):
         self.assertEqual(props['runelite.stretchedmodeplugin'], 'false')
         self.assertEqual(props['other'], '1')
         self.assertEqual(fix_profile(path, rules), [])      # nothing more
+
+
+class TestActivateProfile(TestCase):
+
+    def setUp(self):
+        self.rl = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.rl, 'profiles2'))
+        self.index = os.path.join(self.rl, 'profiles2', 'profiles.json')
+        with open(self.index, 'w') as f:
+            json.dump({'profiles': [
+                {'id': 1, 'name': 'naughty', 'active': False, 'rev': -1},
+                {'id': 2, 'name': 'good', 'active': True, 'rev': -1, 'sync': False},
+            ]}, f)
+
+    def tearDown(self):
+        shutil.rmtree(self.rl, ignore_errors=True)
+
+    def names(self):
+        with open(self.index) as f:
+            return [(p['name'], p['active']) for p in json.load(f)['profiles']]
+
+    def test_swap_and_back(self):
+        with mock.patch.object(runelite_profile, 'runelite_running', return_value=False):
+            self.assertEqual(runelite_profile.activate_profile('naughty', self.rl), 'good')
+            self.assertEqual(self.names(), [('naughty', True), ('good', False)])
+            self.assertEqual(runelite_profile.activate_profile('good', self.rl), 'naughty')
+            self.assertEqual(self.names(), [('naughty', False), ('good', True)])
+            # already active: nothing written, the name given back
+            self.assertEqual(runelite_profile.activate_profile('good', self.rl), 'good')
+
+    def test_unknown_profile(self):
+        with mock.patch.object(runelite_profile, 'runelite_running', return_value=False):
+            with self.assertRaises(KeyError):
+                runelite_profile.activate_profile('nope', self.rl)
+        self.assertEqual(self.names(), [('naughty', False), ('good', True)])
+
+    def test_refused_while_running(self):
+        with mock.patch.object(runelite_profile, 'runelite_running', return_value=True):
+            with self.assertRaises(RuneLiteRunning):
+                runelite_profile.activate_profile('naughty', self.rl)

@@ -217,6 +217,40 @@ def import_profile(properties_path: str, name: str = 'naughty',
     return Profile(name=name, id=entry['id'], path=path)
 
 
+def activate_profile(name: str, runelite_dir: Optional[str] = None,
+                     force: bool = False) -> Optional[str]:
+    """Make the existing profile ``name`` the active one (what RuneLite
+    starts with next), e.g. a bot's profile before a bot plays an account a
+    person plays by hand with their own profile, and the person's back
+    after. Returns the name that was active before (None: none was).
+
+    :raises KeyError: no profile of that name.
+    :raises RuneLiteRunning: RuneLite is running (it keeps its own idea of
+        the active profile and writes it back); ``force`` to go ahead.
+    """
+    if not force and runelite_running():
+        raise RuneLiteRunning('RuneLite is running: close it first')
+    runelite_dir = runelite_dir or default_runelite_dir()
+    index = os.path.join(runelite_dir, 'profiles2', 'profiles.json')
+    with open(index, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    profiles = data.get('profiles', [])
+    entry = next((p for p in profiles if p.get('name') == name), None)
+    if entry is None:
+        raise KeyError(f'no RuneLite profile named {name!r}')
+    before = next((p.get('name') for p in profiles if p.get('active')), None)
+    if before == name:
+        return before
+    for p in profiles:
+        p['active'] = p is entry
+    tmp = index + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, separators=(',', ':'))
+    os.replace(tmp, index)
+    logger.info(f'RuneLite profile "{name}" activated (was "{before}")')
+    return before
+
+
 REFERENCE_MARKER = 'wizard-eyes-reference.json'
 """Written next to profiles.json at each import: which reference file (by
 hash) each profile name was last imported from, so a changed reference is
