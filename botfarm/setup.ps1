@@ -398,6 +398,8 @@ foreach ($role in @($fm.Roles.Values | Where-Object NeedsAccount)) {
         param($role)
         $addr = Get-RoleEmail $fm $role.Name
         if ($addr) { return Done $addr }
+        # (an account made before this step existed: its bot works, so its mailbox is sorted)
+        if ((Test-VmRunning $role.Vm) -and (Test-BotWorking $role.Name)) { return Done 'the bot is working' }
         NotDone 'no email address yet'
     } {
         param($role)

@@ -181,7 +181,11 @@ function Get-Farm([string]$Farm) {
 # Only these roles of a farm (setup.ps1 / secrets.ps1 -Roles; the planner's setup page): e.g. one test role.
 function Select-FarmRoles($Farm, [string[]]$Roles) {
     $Roles = @($Roles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if (-not $Roles) { return $Farm }
+    if (-not $Roles) {
+        # (setting up is per bot: a role no bot (VM) plays, e.g. Herbitrage's cleaner today, has nothing to set up)
+        foreach ($k in @($Farm.Roles.Keys)) { if (-not $Farm.Roles[$k].Vm) { $Farm.Roles.Remove($k) } }
+        return $Farm
+    }
     $bad = @($Roles | Where-Object { -not $Farm.Roles.Contains($_) })
     if ($bad) { throw "no role $($bad -join ', ') in $($Farm.Name) (has: $($Farm.Roles.Keys -join ', '))" }
     foreach ($k in @($Farm.Roles.Keys)) { if ($k -notin $Roles) { $Farm.Roles.Remove($k) } }
@@ -1419,7 +1423,8 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
     $seenVpn = @{}
     foreach ($r in $Farm.Roles.Values) {
         # the role's VPN (one config per VM, shared by the roles on it)
-        if ($r.Vpn -and $r.Vpn.provider -eq 'proton' -and -not $seenVpn[$r.Vm]) {
+        # (a role with no VM yet, e.g. the cleaner with no bot: nothing to connect)
+        if ($r.Vm -and $r.Vpn -and $r.Vpn.provider -eq 'proton' -and -not $seenVpn[$r.Vm]) {
             $seenVpn[$r.Vm] = $true
             $t = Get-VpnConfigTarget $r.Vm
             $how = "account.protonvpn.com > Downloads > WireGuard configuration; then: botfarm\vpn-config.ps1 -Vm $($r.Vm) -Path <file.conf>"
