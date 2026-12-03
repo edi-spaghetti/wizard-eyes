@@ -22,6 +22,7 @@ import numpy
 from .file_path_utils import get_root
 
 LAYOUT = 'good-1920x1200'
+GLYPH_DISTANCE = 5.0
 MATCH = 0.7
 
 SKILLS = ('attack', 'hitpoints', 'mining', 'strength', 'agility', 'smithing',
@@ -61,6 +62,11 @@ class PanelReader:
         strip = cv2.imread(os.path.join(self.dir, 'tab_strip.png'))
         self.strip = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
         self.origin: Optional[Tuple[int, int]] = None
+        self.glyphs = None
+        path = os.path.join(self.dir, 'skill_glyphs.npz')
+        if os.path.exists(path):
+            from .glyphs import GlyphReader
+            self.glyphs = GlyphReader(path)
 
     def locate(self, img: numpy.ndarray) -> bool:
         gray = cv2.cvtColor(img[..., :3], cv2.COLOR_BGR2GRAY)
@@ -108,6 +114,14 @@ class PanelReader:
             mask = yellow_text(crop)
             if not mask.any():
                 continue
+            if self.glyphs is not None:
+                # the font's own digits first (tesseract reads 11 as 1 and
+                # 8 as 3 in this font)
+                text, worst = self.glyphs.read(mask)
+                if worst <= GLYPH_DISTANCE and text.isdigit() and \
+                        1 <= int(text) <= 99:
+                    levels[name] = int(text)
+                    continue
             scale = 30 / max(1, crop.shape[0])
             prepared = cv2.resize(255 - mask, None, fx=scale, fy=scale,
                                   interpolation=cv2.INTER_LINEAR)
