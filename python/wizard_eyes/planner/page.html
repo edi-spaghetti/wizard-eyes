@@ -453,7 +453,8 @@ function drawFarm(o) {
   if (!busy('farmgroups')) rows('farmgroups', o.farm_groups || [], g => [
     `<b>${esc(g.name)}</b>${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
     o.bots.filter(b => b.farm === g.name).map(b => `${esc(b.vm)} <span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>${b.account ? ' · ' + esc(b.account) : ''}`).join('<br>') || '<span class="muted">no bots</span>',
-    g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>` : '<span class="muted">(its folder is in a repo)</span>']);
+    g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>`
+      : `<button data-adopt-group="${esc(g.name)}" title="its folder is in a repo: copy it to the farm's own groups folder and run it from there (its bots carry on as they are)">Move to the planner</button>`]);
 }
 // ------------------------------------------------------------ new group
 let NG = null;      // the form's offer: plugins, free VMs, rules
@@ -539,6 +540,12 @@ document.getElementById('ngform').addEventListener('submit', async e => {
   document.getElementById('ngdone').innerHTML = `<div><b>Group ${esc(out.group)} made.</b> Its loop only watches until you switch it to act (Group loop, below); set its bots' play hours in the Schedule.</div>` +
     (out.to_build.length ? `<div class="row">VMs to build: ${out.to_build.map(v => `<button data-build-bot="${esc(v)}">Set up ${esc(v)}</button>`).join(' ')} <span class="muted">(the setup page: VM, VPN, the account made by hand)</span></div>` : '') +
     '<div class="row"><button type="button" onclick="document.getElementById(\'newgroup\').style.display=\'none\'">Close</button></div>';
+  load();
+});
+document.addEventListener('click', async e => {
+  const a = e.target.dataset && e.target.dataset.adoptGroup;
+  if (!a || !confirm(`Move group ${a} over to the planner? Its folder is copied to the farm's own groups folder and run from there; its bots carry on as they are.`)) return;
+  try { const out = await api('POST', `/api/farm/groups/${encodeURIComponent(a)}/adopt`); say(''); alert(`${a} now runs from ${out.folder}`); } catch (_) {}
   load();
 });
 document.addEventListener('click', async e => {

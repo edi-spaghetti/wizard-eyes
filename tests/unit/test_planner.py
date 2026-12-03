@@ -1142,6 +1142,53 @@ class TestNewGroups(unittest.TestCase):
         with self.assertRaises(farms.FarmEditRefused):     # a repo's group
             self.groups.remove(self.store, 'Herbs', lambda s, vm: False)
 
+    def test_a_repo_group_moved_over_as_it_is(self):
+        herbs = Path(self.tmp.name) / 'herbs'
+        # (Herbs' roles run the plugins' scripts: tie them)
+        d = json.loads((herbs / 'farm.json').read_text())
+        d['roles']['mixer'].update(script='bots\\herblore\\potion-mixer.py',
+                                   args=['--herbs', 'guam', '--x', '1'])
+        (herbs / 'farm.json').write_text(json.dumps(d))
+        (herbs / 'icon.ico').write_text('ico')
+        farms.import_farm(self.store, herbs, engine=Path(self.tmp.name))
+        # (write_farm's folder isn't in a repo: make it one)
+        (herbs / '.git').mkdir()
+        self.machine.write_text(json.dumps({'default': str(herbs),
+                                            'groups': [str(herbs), 'other']}))
+        before = {r['name']: r for r in self.store.roles()}
+        out = self.groups.adopt(self.store, 'Herbs', self.catalog)
+        dst = Path(out['folder'])
+        self.assertEqual(out['plugins'], {'mixer': 'potion-mixer'})
+        self.assertEqual(out['untied'], ['cleaner'])        # clean.py
+        moved = json.loads((dst / 'farm.json').read_text())
+        self.assertEqual(moved['made_by'], 'planner page')
+        self.assertEqual(moved['repo'], str(herbs))
+        self.assertEqual(moved['plugins']['mixer']['settings'],
+                         {'herbs': ['guam']})
+        self.assertEqual(moved['roles']['mixer']['args'],
+                         ['--herbs', 'guam', '--x', '1'])    # as it was
+        self.assertEqual((dst / 'icon.ico').read_text(), 'ico')
+        self.assertEqual(json.loads((dst / 'farm.local.json').read_text()),
+                         json.loads((herbs / 'farm.local.json').read_text()))
+        m = json.loads(self.machine.read_text())
+        self.assertEqual((m['default'], m['groups']), (str(dst),
+                                                        [str(dst), 'other']))
+        row = next(f for f in self.store.farms() if f['name'] == 'Herbs')
+        self.assertEqual(Path(row['folder']), dst.resolve())
+        after = {r['name']: r for r in self.store.roles()}
+        self.assertEqual({k: (v['account'], v['vm']) for k, v in after.items()},
+                         {k: (v['account'], v['vm']) for k, v in before.items()})
+        with self.assertRaises(farms.FarmEditRefused):
+            self.groups.adopt(self.store, 'Herbs', self.catalog)   # done
+
+    def test_settings_read_back_from_args(self):
+        m = self.catalog['potion-mixer']
+        self.assertEqual(self.plugins.settings_from_args(
+            m, ['--herbs', 'irit', 'guam', '--username', 'x']),
+            {'herbs': ['irit', 'guam']})
+        self.assertEqual(self.plugins.settings_from_args(
+            m, ['--herbs', 'snapdragon']), {})         # not a choice: left
+
     def test_refused(self):
         bad = [
             ({'name': '9lives'}, 'group name'),

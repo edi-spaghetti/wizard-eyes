@@ -248,6 +248,40 @@ def discover(roots: Iterable[Path]) -> Tuple[Dict[str, dict], List[dict]]:
     return found, problems
 
 
+def settings_from_args(plugin: dict, args: List[str]) -> Dict[str, Any]:
+    """A command line read back into the plugin's setting values (what it
+    sets; the rest left out): for a group whose roles were written by hand
+    (Herbitrage's farm.json) moved over to the planner."""
+    out: Dict[str, Any] = {}
+    args = [str(a) for a in args]
+    for s in plugin['settings']:
+        arg = s.get('arg')
+        if s['type'] == 'flag':
+            if arg and arg in args:
+                out[s['name']] = True
+            elif s.get('off_arg') and s['off_arg'] in args:
+                out[s['name']] = False
+            continue
+        if not arg or arg not in args:
+            continue
+        i = args.index(arg) + 1
+        vals = []
+        while i < len(args) and not args[i].startswith('-'):
+            vals.append(args[i])
+            i += 1
+        try:
+            if s['type'] == 'choices' and s['multiple']:
+                out[s['name']] = check_value(s, vals)
+            elif vals:
+                v: Any = vals[0]
+                if s['type'] == 'number':
+                    v = float(v) if '.' in v else int(v)
+                out[s['name']] = check_value(s, v)
+        except (BadPlugin, ValueError):
+            pass            # (not one the manifest knows: left as written)
+    return out
+
+
 def command_args(plugin: dict, values: Dict[str, Any],
                  context: Dict[str, Any]) -> List[str]:
     """The script's command line for a bot with these setting ``values``

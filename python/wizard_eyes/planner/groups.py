@@ -332,6 +332,101 @@ def remove(store, name: str, running) -> dict:
     return {'ok': True}
 
 
+def _set_machine(change):
+    path = machine_file()
+    try:
+        d = json.loads(path.read_text('utf-8-sig'))
+        if not isinstance(d, dict):
+            d = {}
+    except (OSError, ValueError):
+        d = {}
+    change(d)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(d, indent=4), 'utf-8')
+    os.replace(tmp, path)
+
+
+def adopt(store, name: str, catalog: Dict[str, dict], claims=None) -> dict:
+    """Move a group whose folder is in a repo (Herbitrage's
+    ``botfarm/herbitrage``) over to the planner (restructure step 4): its
+    folder copied to the farm's own groups folder, as it is (same name,
+    roles, args, state folder, accounts, play hours, loop), marked as the
+    planner's, each role tied to its plugin (by script; its settings read
+    back from its args, for the page). The farm then runs it from there;
+    nothing about its bots changes, none is restarted. The repo's folder is
+    left as it was (no longer read)."""
+    f = next((x for x in store.farms() if x['name'] == name), None)
+    if not f:
+        raise FarmEditRefused(f'no group {name}')
+    src = Path(f['folder'])
+    d = farms_mod._read(src / 'farm.json')
+    if not d:
+        raise FarmEditRefused(f'no farm.json in {src}')
+    if d.get('made_by') == 'planner page':
+        raise FarmEditRefused(f'{name} is the planner\'s already')
+    repo = plugins_mod.repo_root(src)
+    if not repo:
+        raise FarmEditRefused(f'{src} is not in a repo')
+    dst = groups_dir() / slug(name)
+    if dst.exists():
+        raise FarmEditRefused(f'{dst} exists already')
+    by_script = {p['script'].replace('/', '\\').lower(): p
+                 for p in catalog.values()}
+    plugins_def, untied = {}, []
+    for role, r in (d.get('roles') or {}).items():
+        p = by_script.get(str(r.get('script') or '').replace('/', '\\')
+                          .lower())
+        if not p:
+            untied.append(role)
+            continue
+        r['plugin'] = p['name']
+        plugins_def[role] = {
+            'plugin': p['name'],
+            'settings': plugins_mod.settings_from_args(p, r.get('args') or []),
+            'partners': {}}
+    d['made_by'] = 'planner page'
+    d['repo'] = str(repo)
+    d['moved_from'] = str(src)
+    d['plugins'] = plugins_def
+    dst.mkdir(parents=True)
+    try:
+        for item in src.iterdir():
+            if item.is_file() and item.name != 'farm.json':
+                shutil.copy2(item, dst / item.name)
+        (dst / 'farm.json').write_text(json.dumps(d, indent=2), 'utf-8')
+        farm = farms_mod.import_farm(store, dst, state_dir=f['state_dir'])
+    except Exception:
+        shutil.rmtree(dst, ignore_errors=True)
+        try:
+            farms_mod.import_farm(store, src, state_dir=f['state_dir'])
+        except Exception:
+            pass
+        raise
+
+    def change(m):
+        groups = [g for g in m.get('groups') or [] if g]
+        same = [i for i, g in enumerate(groups)
+                if Path(g).resolve() == src.resolve()]
+        if same:
+            groups[same[0]] = str(dst)
+        elif str(dst) not in groups:
+            groups.append(str(dst))
+        m['groups'] = groups
+        if m.get('default') and Path(m['default']).resolve() == src.resolve():
+            m['default'] = str(dst)
+    _set_machine(change)
+    if claims is not None:
+        claims.register(farm['name'], farm['definition'], list(farm['bots']))
+        claims.save()
+    store.event('farm', name, f'moved over to the planner: {dst} (was {src})'
+                + (f"; roles with no plugin: {', '.join(untied)}"
+                   if untied else ''))
+    return {'group': name, 'folder': str(dst), 'was': str(src),
+            'plugins': {r: v['plugin'] for r, v in plugins_def.items()},
+            'untied': untied}
+
+
 def free_vms(store) -> List[dict]:
     """VMs a new group's bot can live in: built, not a template, home to no
     bot."""

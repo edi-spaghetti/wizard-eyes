@@ -334,6 +334,23 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         return {'group': p['name'], 'folder': p['folder'],
                 'to_build': p['to_build']}
 
+    @app.post('/api/farm/groups/{name}/adopt')
+    async def api_adopt_group(name: str):
+        """Move a group whose folder is in a repo over to the planner
+        (.groups.adopt): nothing about its bots changes."""
+        def go():
+            plugins = {p['name']: p for p in catalog()['plugins']}
+            out = groups_mod.adopt(store, name, plugins, app.state.claims)
+            wizard = getattr(app.state, 'wizard', None)
+            if wizard is not None and Path(wizard.farm).resolve() == \
+                    Path(out['was']).resolve():
+                try:
+                    wizard.use_group(out['folder'])
+                except ValueError:
+                    pass        # (busy: it switches with the next focus)
+            return out
+        return await call(go)
+
     @app.delete('/api/farm/groups/{name}')
     async def api_remove_group(name: str):
         return await call(groups_mod.remove, store, name, farms_mod.running)
