@@ -422,6 +422,26 @@ function Get-VmInfo([string]$Vm) {
     $info
 }
 
+# A VM VirtualBox still calls "stopping" long after its process ended (vm9, 2026-12-03: its window closed at 14:25,
+# VBoxSVC never heard the end; showvminfo then fails to lock it and it can't be started). Restarting VBoxSVC would
+# take the running VMs down with it, so the VM is unregistered and registered again from its .vbox file (files and
+# disks untouched: a linked clone's disk is in its template's media registry), which puts it back at "powered off".
+# $true if it was repaired. Only when no VM process has it and its log hasn't moved for $Minutes.
+function Repair-StuckVm([string]$Vm, [int]$Minutes = 2) {
+    $long = (Invoke-VBox @('list', 'vms', '--long') -TimeoutSec 180 -AllowFail) -join "`n"
+    $block = ($long -split '(?m)^(?=Name:\s+\S)' | Where-Object { $_ -match "^Name:\s+$([regex]::Escape($Vm))\s*`n" }) | Select-Object -First 1
+    if (-not $block -or $block -notmatch '(?m)^State:\s+(stopping|aborting)\b') { return $false }
+    if (Test-VmRunning $Vm) { return $false }
+    if ($block -notmatch '(?m)^Config file:\s+(.+\.vbox)\s*$') { return $false }
+    $cfg = $Matches[1].Trim()
+    $log = Join-Path (Split-Path $cfg) 'Logs\VBox.log'
+    if ((Test-Path $log) -and (Get-Item $log).LastWriteTime -gt (Get-Date).AddMinutes(-$Minutes)) { return $false }
+    if (@(Get-Process VirtualBoxVM, VBoxHeadless -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm *" })) { return $false }
+    Invoke-VBox @('unregistervm', $Vm) | Out-Null
+    Invoke-VBox @('registervm', $cfg) | Out-Null
+    $true
+}
+
 function Test-VmRunning([string]$Vm) {
     (Invoke-VBox @('list', 'runningvms') -AllowFail) -match [regex]::Escape("`"$Vm`"")
 }

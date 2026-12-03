@@ -19,7 +19,11 @@ function Say($text) { [Console]::Out.WriteLine(('{0} {1}' -f (Get-Date -Format '
 
 try {
     $info = Get-VmInfo $Vm
-    if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox" }
+    if (-not $info.ContainsKey('VMState') -and (Repair-StuckVm $Vm)) {
+        Say "$Vm was stuck at 'stopping' in VirtualBox (its process long gone): registered again, now off"
+        $info = Get-VmInfo $Vm
+    }
+    if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox (or VirtualBox can't lock it: see its state there)" }
     if (Test-VmTemplate $Vm) { throw "$Vm is a template: never start or stop it by hand" }
     $running = Test-VmRunning $Vm
 

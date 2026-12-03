@@ -36,7 +36,11 @@ try {
         if (-not $role) { Say "no bot of $($fm.Name) lives in ${Vm}: playing it as a plain VM" }
     }
     $info = Get-VmInfo $Vm
-    if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox" }
+    if (-not $info.ContainsKey('VMState') -and (Repair-StuckVm $Vm)) {
+        Say "$Vm was stuck at 'stopping' in VirtualBox (its process long gone): registered again, now off"
+        $info = Get-VmInfo $Vm
+    }
+    if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox (or VirtualBox can't lock it: see its state there)" }
     if (Test-VmTemplate $Vm) { throw "$Vm is a template: never start it" }
 
     if ($Action -eq 'stop') {
