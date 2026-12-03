@@ -74,6 +74,10 @@ def parse_args() -> argparse.Namespace:
                              'notes the coordinates as unreadable.')
     parser.add_argument('--reader', choices=('auto', 'template', 'ocr'),
                         default='auto')
+    parser.add_argument('--notify', help='URL to POST to when the route '
+                        'page should be updated (new levels, the Sync '
+                        'button), e.g. http://10.0.2.2:18799/route-sync '
+                        'from a VirtualBox guest to its host.')
     parser.add_argument('--no-overlay', action='store_true',
                         help='No status strip over the client.')
     parser.add_argument('--window-title', help='Part of the RuneLite '
@@ -95,11 +99,12 @@ class StatusStrip:
     """From the window's left edge: clear of the window title."""
     WIDTH = 720
 
-    def __init__(self, client: Client, on_pause=None):
+    def __init__(self, client: Client, on_pause=None, on_sync=None):
         self.client = client
         self.window = None
         self.label = None
         self.button = None
+        self.sync_button = None
         try:
             import tkinter as tk
             self.window = tk.Tk()
@@ -119,6 +124,13 @@ class StatusStrip:
                                        cursor='hand2')
                 self.button.bind('<Button-1>', lambda _e: on_pause())
                 self.button.pack(side='right', fill='y')
+            if on_sync is not None:
+                # re-read the Skills tab (if open) and ask for a page update
+                self.sync_button = tk.Label(
+                    self.window, text='Sync', bg='#2f5d3a', fg='white',
+                    padx=8, font=font, cursor='hand2')
+                self.sync_button.bind('<Button-1>', lambda _e: on_sync())
+                self.sync_button.pack(side='right', fill='y', padx=(0, 2))
             self.label = tk.Label(self.window, bg='black', fg='#9fe89f',
                                   anchor='w', padx=6, font=font)
             self.label.pack(side='left', fill='both', expand=True)
@@ -197,8 +209,37 @@ class Recorder:
         self.panel = PanelReader(self.client) if PanelReader else None
         self.last_panel_check = 0.0
         self.skills_seen = ''
+        self.sync_requested = False
+        self.last_signal = ''
         self.strip = None if args.no_overlay else StatusStrip(
-            self.client, on_pause=self.toggle_pause)
+            self.client, on_pause=self.toggle_pause, on_sync=self.request_sync)
+
+    def request_sync(self):
+        """The strip's Sync button: look at the side panel now (new levels
+        if the Skills tab is open) and ask for the route page update."""
+        self.sync_requested = True
+        self.last_panel_check = 0.0
+
+    def signal(self, event: str):
+        """Tell the listener on the host (``--notify``) that the route page
+        should be updated. Never waits for it, never fails the recording."""
+        if not self.args.notify:
+            return
+        import threading
+        import urllib.request
+
+        def send():
+            try:
+                req = urllib.request.Request(
+                    self.args.notify, method='POST',
+                    data=json.dumps({'event': event}).encode(),
+                    headers={'Content-Type': 'application/json'})
+                urllib.request.urlopen(req, timeout=2).close()
+                self.last_signal = f'{event} sent {time.strftime("%H:%M")}'
+            except Exception:
+                self.last_signal = f'{event}: listener not reachable'
+
+        threading.Thread(target=send, daemon=True).start()
 
     def toggle_pause(self):
         """The strip's button: nothing is read or written while paused (the
@@ -297,7 +338,10 @@ class Recorder:
         if self.panel and not self.error and \
                 now - self.last_panel_check >= PANEL_EVERY:
             self.last_panel_check = now
-            self.check_panel()
+            new_levels = self.check_panel()
+            if new_levels or self.sync_requested:
+                self.signal('skills' if new_levels else 'sync')
+            self.sync_requested = False
         if raw is not None:
             self.last_read = now
             if self.lost:
@@ -327,22 +371,22 @@ class Recorder:
                     self.last_state = state
                     self.write(event='state', state=state)
 
-    def check_panel(self):
+    def check_panel(self) -> bool:
         """Skills tab open: read the levels; new levels go into the
         recording and ``data/routes/skills.json`` (for the route page)."""
         try:
             tab = self.panel.open_tab(self.client.original_img)
             if tab != 'skills':
-                return
+                return False
             levels = self.panel.read_skills(self.client.original_img)
         except Exception as e:
             self.client.logger.debug(f'Route recorder: panel: {e!r}')
-            return
+            return False
         if not levels:
-            return
+            return False
         key = json.dumps(levels, sort_keys=True)
         if key == self.skills_seen:
-            return
+            return False
         self.skills_seen = key
         self.write(event='skills', levels=levels)
         path = os.path.join(os.path.dirname(os.path.abspath(self.path)),
@@ -354,6 +398,7 @@ class Recorder:
         os.replace(tmp, path)
         self.client.logger.info(f'Route recorder: skills read, total '
                                 f'{levels.get("total", "?")}')
+        return True
 
     def status(self) -> str:
         mins = int((time.time() - self.started) // 60)
@@ -365,8 +410,9 @@ class Recorder:
         tile = self.filter.tile
         where = ','.join(map(str, tile)) if tile else 'finding the tile...'
         jump = f'  last jump: {self.last_jump}' if self.last_jump else ''
+        sig = f'  ({self.last_signal})' if self.last_signal else ''
         return (f'REC {mins}m  {where}  {self.tiles_walked} tiles walked, '
-                f'{self.moves} moves  [{self.reader_used or "-"}]{jump}')
+                f'{self.moves} moves  [{self.reader_used or "-"}]{jump}{sig}')
 
     def run(self):
         log = self.client.logger
