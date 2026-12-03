@@ -13,7 +13,7 @@ was measured on a 32 GB, 8-core PC (see :doc:`timings`).
 
 Have these ready (see :doc:`requirements`):
 
-- the bots' repo URL and the farm's folder in it (e.g. ``botfarm/herbitrage``)
+- the bots' repo URL and the farm's folder in it (e.g. ``botfarm/vmtest``)
 - a GitHub login
 - the game accounts' emails and passwords
 - the Windows 11 ISO, or time to download it (~8 GB)

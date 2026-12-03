@@ -31,7 +31,7 @@ The two repos
 - **The engine** (this repo, public): everything generic. The farm scripts are in
   ``botfarm/``, the Python side in ``python/wizard_eyes/botfarm/``.
 - **The bots' repo** (yours, may be private): the bots and one folder per farm, e.g.
-  ``botfarm/herbitrage``, holding ``farm.json`` (what to run) and ``farm.local.json`` (this
+  ``botfarm/vmtest``, holding ``farm.json`` (what to run) and ``farm.local.json`` (this
   PC only: account names; never in git). See :doc:`farm-json`.
 
 How a farm gets built

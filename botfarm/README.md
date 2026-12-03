@@ -6,7 +6,7 @@ control them), phone alerts and phone access. One level above a single bot
 script: the engine runs a bot, the botfarm runs bots.
 
 Everything here is generic. A **farm** is a folder in the bots' own repo
-(e.g. `wizard-eyes-experiments/botfarm/herbitrage`) that says what to run:
+(e.g. `wizard-eyes-experiments/botfarm/vmtest`) that says what to run:
 
 | file | what | in git |
 | --- | --- | --- |
