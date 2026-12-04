@@ -767,7 +767,7 @@ class TestBots(unittest.TestCase):
 
     def test_debug_mode(self):
         """A start / restart in debug mode (--show sections; user,
-        2026-12-04): checked names only, Windows VMs only."""
+        2026-12-04): checked names only."""
         from wizard_eyes.agent import COMMANDS
         from wizard_eyes.planner.jobs import Jobs, Refused
         self.store.save_vm('vm1', host='pc', state='running')
@@ -783,12 +783,12 @@ class TestBots(unittest.TestCase):
         for bad in (['a b"&calc'], ['x;y']):
             with self.assertRaises(Refused):
                 jobs.bot('cleaner', 'start', show=bad)
+        # (Linux too: its bots read their window by itself as well)
         self.store.save_vm('vm1', host='pc', state='missing')
         farms.set_bot(self.store, 'vm1', vm_type='linux')
         self.store.save_vm('vm1', host='pc', state='running')
-        with self.assertRaises(Refused) as e:
-            jobs.bot('cleaner', 'start', show='*bbox')
-        self.assertIn('Windows only', str(e.exception))
+        j = jobs.bot('cleaner', 'start', show='*bbox')
+        self.assertEqual(j['args']['show'], ['*bbox'])
 
     def test_play_by_hand(self):
         """Play by hand: the account locked to its VM for the person, no

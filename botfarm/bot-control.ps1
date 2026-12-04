@@ -22,7 +22,7 @@ param([Parameter(Mandatory)][string]$Role,
       # wanted-<role>.local, is left as it is)
       [switch]$Auto,
       # debug mode (user, 2026-12-04): the sections the bot draws over its client in a transparent overlay it never
-      # sees itself (--show; Windows VMs), e.g. '*bbox *state mouse'. For this start only.
+      # sees itself (--show; Windows and Linux VMs), e.g. '*bbox *state mouse'. For this start only.
       [string]$Show)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
@@ -33,7 +33,6 @@ if ($Show) {
     $sections = @($Show -split '\s+' | Where-Object { $_ })
     $bad = @($sections | Where-Object { $_ -notmatch '^[A-Za-z0-9_*^.-]{1,64}$' })
     if ($bad) { throw "not a section name: $($bad -join ', ')" }
-    if (Test-LinuxVm $Bot.Vm) { throw "debug mode is Windows only for now (no overlay on Linux yet)" }
     $Bot.Args = @($Bot.Args | Where-Object { $_ }) + '--show' + $sections
 }
 if ($Action -in 'start', 'restart') {

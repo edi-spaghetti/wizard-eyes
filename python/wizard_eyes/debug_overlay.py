@@ -9,9 +9,11 @@ client's own window (:func:`wizard_eyes.desktop.grab`), not the screen, so
 the overlay changes nothing it reads or does. Watch it in the VM's window
 (Play by hand) or the planner's Screen.
 
-Windows only for now: Linux bots read their window by itself too
-(Composite, :mod:`wizard_eyes.desktop._x11`), so an overlay there is
-possible, but none is written yet; ``--show`` is ignored there.
+Windows: a layered, click-through, topmost window (per-pixel alpha). Linux
+(X11, user 2026-12-04): an override-redirect window shaped (XShape) to the
+drawn pixels, with an empty input shape so clicks go through; it works with
+or without a compositor. Linux bots read their window by itself too
+(Composite, :mod:`wizard_eyes.desktop._x11`), so they don't see it either.
 
 Like :mod:`wizard_eyes.log_overlay` the overlay is its own process, fed
 through a pipe from a thread: drawing never waits on it, frames it can't keep
@@ -25,6 +27,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -106,7 +109,7 @@ class DebugOverlay:
             [sys.executable, '-m', 'wizard_eyes.debug_overlay'],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, env=env,
-            creationflags=CREATE_NO_WINDOW)
+            creationflags=CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
         threading.Thread(target=self._feed, daemon=True,
                          name='debug-overlay').start()
 
@@ -146,7 +149,147 @@ class DebugOverlay:
 
 # ------------------------------------------------------------ the overlay
 
+def read_frames(stream, on_frame):
+    """Frames from the bot until it goes: ``on_frame(handle, canvas)``."""
+    while True:
+        header = stream.read(HEADER.size)
+        if len(header) < HEADER.size:
+            return
+        size = HEADER.unpack(header)[-1]
+        data = stream.read(size) if size else b''
+        if len(data) < size:
+            return
+        on_frame(*decode(header, data))
+
+
+def runs(mask: numpy.ndarray) -> list:
+    """The drawn pixels of a mask as rectangles (x, y, width, 1): a run per
+    row, for an X shape."""
+    h, w = mask.shape
+    padded = numpy.zeros((h, w + 2), numpy.int8)
+    padded[:, 1:-1] = mask
+    edges = numpy.diff(padded, axis=1)
+    ys, starts = numpy.nonzero(edges == 1)
+    _, ends = numpy.nonzero(edges == -1)
+    # (nonzero walks row by row: starts and ends pair up in order)
+    return [(int(x), int(y), int(e - x), 1)
+            for x, y, e in zip(starts, ys, ends)]
+
+
+def run_x11():
+    from Xlib import X, display, error
+    from Xlib.ext import shape
+
+    d = display.Display()
+    if not d.has_extension('SHAPE'):
+        return
+    screen = d.screen()
+    win = screen.root.create_window(
+        0, 0, 1, 1, 0, screen.root_depth, X.InputOutput, X.CopyFromParent,
+        override_redirect=True, background_pixel=screen.black_pixel,
+        event_mask=X.ExposureMask)
+    win.set_wm_name('wizard-eyes debug overlay')
+    # (clicks and the mouse go through to the game)
+    win.shape_rectangles(shape.SO.Set, shape.SK.Input, X.YXBanded, 0, 0, [])
+    win.shape_rectangles(shape.SO.Set, shape.SK.Bounding, X.YXBanded, 0, 0,
+                         [])
+    gc = win.create_gc()
+    lock = threading.Lock()
+    latest = {'frame': None, 'closed': False}
+    state = {'canvas': None, 'handle': 0, 'geo': None, 'mapped': False}
+    # (a request may be at most this big: images and shapes go in parts)
+    limit = max(16384, d.display.info.max_request_length * 4 - 1024)
+
+    def on_frame(handle, canvas):
+        with lock:
+            latest['frame'] = (handle, canvas)
+
+    def feed():
+        try:
+            read_frames(sys.stdin.buffer, on_frame)
+        finally:
+            latest['closed'] = True
+
+    def paint():
+        canvas = state['canvas']
+        if canvas is None:
+            return
+        alpha = canvas[..., 3] > 0
+        part = crop(canvas)
+        if part is not None:
+            x, y, img = part
+            h, w = img.shape[:2]
+            rows = max(1, limit // (w * 4))
+            for r in range(0, h, rows):
+                band = numpy.ascontiguousarray(img[r:r + rows])
+                win.put_image(gc, x, y + r, w, band.shape[0], X.ZPixmap,
+                              screen.root_depth, 0, band.tobytes())
+        rects = runs(alpha)
+        per = max(1, limit // 8 - 4)
+        win.shape_rectangles(shape.SO.Set, shape.SK.Bounding, X.YXBanded,
+                             0, 0, rects[:per])
+        for i in range(per, len(rects), per):
+            win.shape_rectangles(shape.SO.Union, shape.SK.Bounding,
+                                 X.YXBanded, 0, 0, rects[i:i + per])
+
+    def follow():
+        handle = state['handle']
+        try:
+            target = d.create_resource_object('window', handle)
+            attrs = target.get_attributes()
+            if attrs.map_state != X.IsViewable:
+                raise LookupError('not viewable')
+            g = target.get_geometry()
+            pos = target.translate_coords(screen.root, 0, 0)
+            canvas = state['canvas']
+            h, w = canvas.shape[:2] if canvas is not None else (
+                g.height, g.width)
+            geo = (-pos.x, -pos.y, w, h)
+        except (error.XError, LookupError, AttributeError):
+            if state['mapped']:
+                win.unmap()
+                state['mapped'] = False
+            return
+        if geo != state['geo']:
+            win.configure(x=geo[0], y=geo[1], width=geo[2], height=geo[3])
+            state['geo'] = geo
+        if not state['mapped']:
+            win.map()
+            state['mapped'] = True
+            paint()
+        # (above the client, which the bot keeps bringing forward)
+        win.configure(stack_mode=X.Above)
+
+    next_follow = 0.0
+    threading.Thread(target=feed, daemon=True).start()
+    while not latest['closed']:
+        with lock:
+            frame, latest['frame'] = latest['frame'], None
+        if frame is not None:
+            state['handle'], state['canvas'] = frame
+            if state['mapped']:
+                follow()
+                paint()
+        now = time.time()
+        if now >= next_follow and state['handle']:
+            follow()
+            next_follow = now + FOLLOW_MS / 1000
+        while d.pending_events():
+            if d.next_event().type == X.Expose and state['mapped']:
+                paint()
+        d.flush()
+        time.sleep(0.03)
+    win.destroy()
+    d.flush()
+
+
 def run():
+    if sys.platform != 'win32':
+        return run_x11()
+    return run_windows()
+
+
+def run_windows():
     import ctypes
     from ctypes import wintypes
 

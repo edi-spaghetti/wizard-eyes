@@ -51,6 +51,25 @@ class TestFrames(unittest.TestCase):
                          (7, (50, 80, 4), 0))
 
 
+class TestShape(unittest.TestCase):
+
+    def test_runs_cover_exactly_the_drawn_pixels(self):
+        from wizard_eyes.debug_overlay import runs
+        mask = numpy.zeros((6, 10), bool)
+        mask[1, 2:5] = True
+        mask[1, 7] = True
+        mask[3, 0:10] = True
+        mask[5, 9] = True
+        rects = runs(mask)
+        self.assertEqual(rects, [(2, 1, 3, 1), (7, 1, 1, 1), (0, 3, 10, 1),
+                                 (9, 5, 1, 1)])
+        back = numpy.zeros_like(mask)
+        for x, y, w, h in rects:
+            back[y:y + h, x:x + w] = True
+        self.assertTrue(numpy.array_equal(back, mask))
+        self.assertEqual(runs(numpy.zeros((3, 3), bool)), [])
+
+
 @unittest.skipIf(cv2 is None, 'needs OpenCV')
 class TestDrawImg(unittest.TestCase):
 

@@ -588,7 +588,7 @@ function drawFarm(o) {
       const canStart = r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
         : b.phase === 'bot' && !v.hand);
       // debug mode: (re)started with --show, its sections drawn over the client in an overlay the bot never sees
-      const dbg = (on || canStart) && (b.vm_type || 'windows') === 'windows' && !(v.hand && !r.diagnostic)
+      const dbg = (on || canStart) && !(v.hand && !r.diagnostic)
         ? ` <button data-debug="${esc(r.name)}" data-action="${on ? 'restart' : 'start'}" title="${on ? 'restart it' : 'start it'} in debug mode: what it sees and thinks (bounding boxes, states...) drawn over the game in its VM (Screen, or Play by hand to watch)">Debug</button>` : '';
       const btn = busyJob ? ' <span class="warn">...</span>'
         : on ? ` <button data-role-act="${esc(r.name)}" data-action="stop">Stop</button>${dbg}`

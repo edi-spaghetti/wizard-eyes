@@ -340,8 +340,7 @@ class Jobs:
 
         ``show``: debug mode (user, 2026-12-04), for this start / restart:
         the sections the bot draws over its client in a transparent overlay
-        it never sees itself (``--show``; Windows VMs only: a Linux bot reads
-        the screen, so it would)."""
+        it never sees itself (``--show``; Windows and Linux VMs)."""
         if action not in ('start', 'restart', 'stop'):
             raise Refused(f'no bot action {action}')
         if show is not None:
@@ -418,10 +417,6 @@ class Jobs:
         if auto:
             args['auto'] = True
         if show:
-            if ((self.store.home(vm) or {}).get('vm_type')
-                    or 'windows') != 'windows':
-                raise Refused('debug mode is Windows only for now (no '
-                              'overlay on Linux yet)')
             args['show'] = show
         if action != 'stop' and code_mod.pinned(f):
             # the VM must have the farm's pinned code: deploy it first

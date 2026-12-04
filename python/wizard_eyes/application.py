@@ -1563,15 +1563,10 @@ class Application(ABC):
 
     def start_debug_overlay(self):
         """Debug mode (``--show <sections>``): the sections drawn over the
-        client in a transparent overlay the bot never sees (Windows; see
+        client in a transparent overlay the bot never sees (Windows and Linux; see
         :mod:`wizard_eyes.debug_overlay`)."""
         args = self.client.args
         if not args.show:
-            return
-        if not desktop.WINDOWS:
-            self.client.logger.warning(
-                'No debug overlay on Linux yet (--show ignored)')
-            args.show = set()
             return
         try:
             self.debug_overlay = DebugOverlay(self.client._win_handle)
