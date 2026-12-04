@@ -143,13 +143,13 @@ def restore_default_zoom(handle: int, log: Optional[logging.Logger] = None
 # --------------------------------------------------------------------------
 
 # measured from the layout label's left edge (the same on every machine)
-BRIGHTNESS_ARROW_DX = 38
-"""The slider's left arrow (one step down per click)."""
 BRIGHTNESS_MIN_DX = 51
 """The slider handle's centre at minimum (default is about 84)."""
 BRIGHTNESS_TRACK_LEFT_DX = 46
 """The slider's track just left of the handle's minimum place: a click there
-puts the handle at minimum (Linux: what moves it there)."""
+puts the handle at minimum. (The pointed left end of the slider, at +38, is
+not a button: clicks there did nothing, on Linux (vm9 2026-12-02) and on
+Windows (vm8 2026-12-04: the handle stayed at +84, the default).)"""
 BRIGHTNESS_SLACK = 5
 BRIGHTNESS_ROW = (-90, -30)
 """The slider's rows, relative to the label's top edge."""
@@ -199,8 +199,8 @@ def brightness_at_minimum(handle: int) -> Optional[bool]:
 
 def set_brightness_minimum(handle: int, log: Optional[logging.Logger] = None
                            ) -> bool:
-    """Turn the screen brightness down to the minimum: the slider's left arrow
-    until the handle stops at the left end. Nothing is clicked if it is
+    """Turn the screen brightness down to the minimum: a click on the slider's
+    track at its left end, until the handle is there. Nothing is clicked if it is
     already there; two clicks in a row that don't move it give up."""
     log = log or logger
     focus_window(handle)
@@ -227,19 +227,10 @@ def set_brightness_minimum(handle: int, log: Optional[logging.Logger] = None
             stuck = 0
         last = dx
         y = origin[1] + h[1]
-        if desktop.LINUX:
-            # (on Linux the left arrow ignores the clicks and a drag barely
-            # moves the handle, vm9 2026-12-02; a click on the track at its
-            # left end puts the handle there)
-            x = origin[0] + label.x + BRIGHTNESS_TRACK_LEFT_DX
-            log.info(f'Display settings: brightness handle at +{dx}, '
-                     'clicking the left end of the slider')
-            click_box(x - 2, y - 2, x + 2, y + 2)
-        else:
-            x = origin[0] + label.x + BRIGHTNESS_ARROW_DX
-            log.info(f'Display settings: brightness handle at +{dx}, '
-                     'clicking down')
-            click_box(x - 3, y - 3, x + 3, y + 3)
+        x = origin[0] + label.x + BRIGHTNESS_TRACK_LEFT_DX
+        log.info(f'Display settings: brightness handle at +{dx}, '
+                 'clicking the left end of the slider')
+        click_box(x - 2, y - 2, x + 2, y + 2)
         time.sleep(BRIGHTNESS_SETTLE)
     log.warning('Display settings: could not set the brightness to minimum')
     return False
