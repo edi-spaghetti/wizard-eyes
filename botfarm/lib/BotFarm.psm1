@@ -343,6 +343,39 @@ function Stop-GuestBot($Role) {
 
 # Sends the role's start script (and makes its task, Windows) and starts the bot, its old log deleted.
 # Inside Use-VmPassword.
+# Linux VMs: Xfce's second panel (the dock at the bottom, auto-hidden) gone from the desktop (user, 2026-12-04):
+# hidden, it is a white 3-pixel strip drawn over the game window (306x3, seen on vm9). Debian's default layout
+# has it; a VM's user got it at the first login (the template's, so every clone). Done through the running
+# session (xfconf over its D-Bus), then the panel started again (as a user unit: it must outlive this guest
+# session; dropping it from the config alone shows the dock in full until the panel restarts). The top panel
+# goes for a second meanwhile (a maximised window grows, then shrinks back): before a bot starts, not under one.
+# Nothing when it's already gone, or nobody's logged in. Returns 'removed', 'none' or ''. Inside Use-VmPassword.
+function Remove-GuestLinuxDock([string]$Vm) {
+    if (-not (Test-LinuxVm $Vm)) { return '' }
+    $sh = @'
+uid=$(id -u)
+pid=$(pgrep -u "$uid" -x xfce4-panel | head -1)
+[ -n "$pid" ] || { echo DOCK=none; exit 0; }
+export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/$uid $(tr '\0' '\n' < /proc/$pid/environ | grep '^DBUS_SESSION_BUS_ADDRESS=')
+if xfconf-query -c xfce4-panel -p /panels 2>/dev/null | grep -qx 2; then
+    keep=$(xfconf-query -c xfce4-panel -p /panels | grep -xE '[0-9]+' | grep -vx 2 | sed 's/^/-t int -s /' | tr '\n' ' ')
+    xfconf-query -c xfce4-panel -p /panels $keep -a && xfconf-query -c xfce4-panel -p /panels/panel-2 -r -R
+    xfce4-panel --quit
+    for i in $(seq 10); do pgrep -u "$uid" -x xfce4-panel >/dev/null || break; sleep 0.5; done
+    pkill -u "$uid" -x xfce4-panel; sleep 0.5
+    pgrep -u "$uid" -x xfce4-panel >/dev/null || systemd-run --user --collect --quiet \
+        --unit=wizardeyes-xfce4-panel-$(date +%s) --setenv=DISPLAY=:0 --setenv=XAUTHORITY=$HOME/.Xauthority \
+        --setenv=DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS xfce4-panel
+    sleep 2
+    echo DOCK=removed
+else
+    echo DOCK=none
+fi
+'@
+    $out = (Invoke-Guest $Vm $sh 60 -AllowFail) -join ' '
+    if ($out -match 'DOCK=(\w+)') { $Matches[1] } else { '' }
+}
+
 function Start-GuestBot($Farm, $Role) {
     $n = $Role.Vm
     if (Test-LinuxVm $n) {

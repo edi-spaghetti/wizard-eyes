@@ -101,6 +101,11 @@ try {
         }
     }
 
+    # Linux: no auto-hidden dock strip over the game
+    Use-VmPassword {
+        if ((Remove-GuestLinuxDock $Vm) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
+    }
+
     # no input lock while a person plays: a cover left from a bot's start goes (its process, one per VM)
     $locks = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
         $_.CommandLine -match 'vm-lock\.ps1' -and $_.CommandLine -match ('-Name\s+"?' + [regex]::Escape($Vm) + '"?(\s|$)') })

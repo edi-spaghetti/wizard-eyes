@@ -55,6 +55,14 @@ cat > /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml <<'EOF'
 EOF
 systemctl mask -q sleep.target suspend.target hibernate.target hybrid-sleep.target
 
+# no dock: Xfce's second panel (bottom, auto-hidden) is a white strip over the game when hidden (user, 2026-12-04).
+# The default layout a user gets at the first login: panels [1, 2] -> [1] (the first int 2 in the file is in that
+# list). Users who already have one: Remove-GuestLinuxDock (BotFarm.psm1) at each bot start / hand play.
+panel=/etc/xdg/xfce4/panel/default.xml
+if [ -f "$panel" ] && sed -n '/name="panels"/,+3p' "$panel" | grep -q '<value type="int" value="2"/>'; then
+    sed -i '0,/<value type="int" value="2"\/>/{/<value type="int" value="2"\/>/d}' "$panel"
+fi
+
 # no automatic updates
 apt-get purge -y -q unattended-upgrades packagekit gnome-software >/dev/null 2>&1
 systemctl disable -q --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null
