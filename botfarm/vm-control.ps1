@@ -3,7 +3,7 @@ Start or shut down one bot VM (the host agent runs it for the planner's
 vm_start / vm_stop jobs; fine by hand too):
 
     vm-control.ps1 -Vm wizard-eyes-vm5 -Action start   # pinned to the fast cores, waits for the desktop
-    vm-control.ps1 -Vm wizard-eyes-vm5 -Action stop    # bots, game client, launcher closed, then Windows shut down
+    vm-control.ps1 -Vm wizard-eyes-vm5 -Action stop    # bots, game client, launcher closed, then Windows (or Linux) shut down
 
 A template is never started (it would run Windows setup in itself). Stop closes
 the bot, RuneLite and the Jagex Launcher before Windows shuts down, so the game
@@ -31,14 +31,29 @@ try {
         if ($running) { Say "OK $Vm is already running"; exit }
         Say "starting $Vm"
         Start-FarmVm $Vm
-        Say 'waiting for Windows to be logged in'
+        Say "waiting for $(if (Test-LinuxVm $Vm) { 'the desktop' } else { 'Windows' }) to be logged in"
         Wait-VmLoggedIn $Vm 6
         Say "OK $Vm is up"
         exit
     }
 
     if (-not $running) { Say "OK $Vm is off"; exit }
-    if (Test-VmLoggedIn $Vm) {
+    if ((Test-LinuxVm $Vm) -and (Test-VmLoggedIn $Vm)) {
+        # (Linux: the page's Stop VM, user 2026-12-04) the bots' units, RuneLite and Bolt closed first: the game never
+        # sees the VPN go; then a clean poweroff
+        Say 'closing the bots, the game client and the Bolt launcher'
+        Use-VmPassword {
+            $left = (Invoke-Guest $Vm ('uid=$(id -u); export XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus; ' +
+                "systemctl --user stop 'wizardeyes-bot-*' 2>/dev/null; pkill -f 'wizard_eyes|wizard-eyes-experiments' ; " +
+                "pkill -f -i 'java.*runelite'; flatpak kill com.adamcake.Bolt 2>/dev/null; " +
+                "for i in 1 2 3 4 5 6 7 8 9 10; do [ `$(pgrep -f -i 'java.*runelite|com.adamcake.Bolt' | wc -l) = 0 ] && break; sleep 1; done; " +
+                "pkill -9 -f -i 'java.*runelite|com.adamcake.Bolt'; sleep 1; " +
+                "echo LEFT`$(pgrep -f -i 'java.*runelite|com.adamcake.Bolt' | wc -l)") 90 -AllowFail) -join ' '
+            if ($left -notmatch 'LEFT0\s*$') { throw "the game client or launcher is still running in $Vm ($left): not shutting down" }
+            Say 'shutting Linux down'
+            Invoke-Guest $Vm 'systemctl poweroff' 60 -AllowFail -Root | Out-Null
+        }
+    } elseif (Test-VmLoggedIn $Vm) {
         Say 'closing the bots, the game client and the Jagex Launcher'
         Use-VmPassword {
             $left = (Invoke-Guest $Vm ("Get-ScheduledTask -TaskName 'WizardEyes*' -EA 0 | ? State -eq 'Running' | Stop-ScheduledTask -EA 0; " +

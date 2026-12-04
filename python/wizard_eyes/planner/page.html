@@ -470,6 +470,11 @@ document.addEventListener('click', async e => {
       await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, {}).catch(() => {});
       load(); return;
     }
+    if (t.dataset.vmpower) {
+      if (t.dataset.action === 'stop' && !confirm(`Shut ${t.dataset.vmpower} down? Its game client and launcher are closed first.`)) return;
+      await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmpower)}/${t.dataset.action}`, {}).catch(() => {});
+      load(); return;
+    }
     if (t.dataset.buildBot) {
       await api('POST', `/api/bots/${encodeURIComponent(t.dataset.buildBot)}/build`, {});
       location.href = '/setup'; return;
@@ -729,12 +734,21 @@ function drawFarm(o) {
       : v.hand === 'stopping' ? ' <span class="warn">putting it away...</span>'
       : v.hand === 'playing' ? ` <span class="warn">playing by hand</span> <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button>`
       : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window here at its own screen size with no input lock, the launcher open${heardHere ? '; its bot is paused first (Done resumes it)' : ''}">${heardHere ? 'Pause bot, play by hand' : 'Play by hand'}</button>`;
+    // shut a VM down cleanly / start it (user, 2026-12-04): no bot running in it (not even a diagnostic), nobody playing
+    const vmJob = o.jobs.find(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state));
+    const anyHeard = runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
+    const powerBtn = !here || !['running', 'off'].includes(v.state) ? ''
+      : vmJob && vmJob.kind === 'vm_stop' ? ' <span class="warn">shutting down...</span>'
+      : vmJob && vmJob.kind === 'vm_start' ? ' <span class="warn">starting...</span>'
+      : vmJob || v.hand ? ''
+      : v.state === 'running' ? (anyHeard ? '' : ` <button data-vmpower="${esc(n)}" data-action="stop" title="the game client and launcher closed first (never a game outside the VPN), then the VM shut down cleanly: its memory freed for another">Stop VM</button>`)
+      : ` <button data-vmpower="${esc(n)}" data-action="start" title="start it (no bot is started)">Start VM</button>`;
     return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}` +
       (canSee || handBtn ? '<br>' : '') +
       (canSee ? `<button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : '') + handBtn +
       (here && !heardHere && !v.hand && !o.jobs.some(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state))
         ? ` <button class="danger" data-decommission="${esc(n)}" data-account="${esc((b && b.account) || '')}" title="for good: shut it down, delete it with its disks and VPN config; its bot and account written down as banned / retired">Decommission</button>` : ''),
-      vmState + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
+      vmState + powerBtn + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
       b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`
         : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,
       b ? esc(b.farm) : '', doing || (b ? '<span class="muted">-</span>' : ''), heard];

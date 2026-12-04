@@ -256,6 +256,10 @@ class Jobs:
             if heard:
                 raise Refused(f"{', '.join(heard)} still running on {name}: "
                               'stop the bot(s) first')
+        if action == 'stop' and hand_state(
+                self.store, name, v['state'] == 'running') in (
+                'starting', 'playing'):
+            raise Refused(f'{name} is being played by hand: press Done first')
         self._busy(name)
         return self._queue(f'vm_{action}', {'vm': name},
                            self.pick_host(vm=name), by)

@@ -887,9 +887,15 @@ class TestBots(unittest.TestCase):
         self.assertEqual(hand_state(self.store, 'spare'), 'stopping')
         self.store.finish_job(d['id'], 'failed', {})
         self.assertEqual(hand_state(self.store, 'spare'), 'playing')
+        # no Stop VM under a person playing (the page's Stop VM, 2026-12-04)
+        with self.assertRaises(Refused):
+            jobs.power('spare', 'stop')
         d = jobs.hand('spare', 'stop')
         self.store.finish_job(d['id'], 'done', {})
         self.assertIsNone(hand_state(self.store, 'spare'))
+        s = jobs.power('spare', 'stop')
+        self.assertEqual((s['kind'], s['args']), ('vm_stop', {'vm': 'spare'}))
+        self.store.finish_job(s['id'], 'done', {})
         # a bot's VM played by hand without an account still keeps scripts off
         farms.set_bot(self.store, 'vm2', account='')
         self.store.save_vm('vm2', host='pc', state='running')
