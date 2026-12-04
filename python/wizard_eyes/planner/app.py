@@ -157,6 +157,7 @@ def overview(store: PlannerStore) -> dict:
             if blocks is not None else None
         h['runs'] = [{'role': n, 'label': by_name[n]['label'],
                       'heard': by_name[n]['heard'],
+                      'diagnostic': by_name[n]['diagnostic'],
                       'state': (by_name[n]['state'] or {}).get('state')}
                      for n in h['roles'] or [] if n in by_name]
         for n in h['roles'] or []:

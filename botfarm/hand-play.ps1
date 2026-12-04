@@ -8,8 +8,9 @@ planner's hand_start / hand_stop jobs; fine by hand too):
 
 start: the VM started if it's off (fast cores), its VPN brought up (and checked: never played outside it), its window
 shown on this PC at the VM's own screen size, with NO input lock (an input-lock cover left from a bot's start is
-closed), and the launcher (Jagex Launcher / Bolt) opened if no game client or launcher is open. The planner refuses
-it while a bot script runs there, and locks the account to the VM for the person until Done.
+closed), and the launcher (Jagex Launcher / Bolt) opened if no game client or launcher is open. A bot script
+running there is paused by the planner first (a pause command: it stays logged in, mid-task) and resumed after Done
+(user, 2026-12-04); the planner locks the account to the VM for the person until Done.
 stop: the window closed (the VM keeps running, headless); the game is left as the person left it.
 A line per step; the last starts with OK or FAILED.
 

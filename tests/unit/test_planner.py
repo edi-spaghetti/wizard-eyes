@@ -251,7 +251,7 @@ class TestSchedule(unittest.TestCase):
                          {'playing': True, 'until': t(1, day=1)})
         self.assertEqual(s.state_at([], 'vm9', t(3)),
                          {'playing': True, 'until': None})
-        # jitter: within Â± its minutes, the same every time, not the same
+        # jitter: within Ã‚Â± its minutes, the same every time, not the same
         # every day or for every bot
         j = s.check([{'from': '07:00', 'to': '23:00', 'jitter': 30}])
         a = s.windows(j, 'vm9', t(12), days=7)
@@ -943,17 +943,74 @@ class TestBots(unittest.TestCase):
         with self.assertRaises(Refused):
             jobs.decommission('tpl', 'retired')
 
-    def test_no_hand_play_under_a_running_bot(self):
+    def test_hand_play_pauses_a_running_bot(self):
+        """Hand play over a running bot pauses it (user, 2026-12-04): the
+        window opens only once it says it's paused; Done gives it its
+        account back and resumes it; a bot that won't pause, and nobody
+        plays; one stopped meanwhile isn't resumed."""
         from unittest import mock
-        from wizard_eyes.planner.jobs import Jobs, Refused
+        from wizard_eyes.planner.jobs import HAND, Jobs, Refused, hand_state
+        from wizard_eyes.planner.store import PAUSE_WAIT
         jobs = Jobs(self.store)
         self.store.save_vm('vm1', host='pc', state='running')
         self.store.save_host('pc', 'agent', {})
-        with mock.patch.object(Jobs, 'heard_on', return_value=['cleaner']):
-            with self.assertRaises(Refused) as e:
-                jobs.hand('vm1', 'start')
-        self.assertIn('stop the bot first', str(e.exception))
+        self.store.lock_account('Afantii', 'vm1', 'cleaner', observed=True)
+        heard = mock.patch.object(Jobs, 'heard_on', return_value=['cleaner'])
+        with heard:
+            h = jobs.hand('vm1', 'start')
+        (p,) = h['args']['paused']
+        self.assertEqual(p['role'], 'cleaner')
+        (lock,) = self.store.locks()
+        self.assertEqual((lock['account'], lock['role']), ('Afantii', HAND))
+        # not until the bot has it, and answers
+        self.assertEqual(jobs.take('pc', 2), [])
+        (c,) = self.store.take_commands('cleaner')
+        self.assertEqual((c['id'], c['name']), (p['command'], 'pause'))
+        self.assertEqual(jobs.take('pc', 2), [])
+        self.store.command_done('cleaner', c['id'])
+        (j,) = jobs.take('pc', 2)
+        self.assertEqual(j['id'], h['id'])
+        self.store.finish_job(h['id'], 'done', {})
+        self.assertEqual(hand_state(self.store, 'vm1', True), 'playing')
+        with self.assertRaises(Refused):
+            jobs.bot('cleaner', 'start')
+        # Done: its account back, resumed
+        d = jobs.hand('vm1', 'stop')
+        with heard:
+            jobs.finished({**self.store.finish_job(d['id'], 'done', {}), 'state': 'done'})
+        (lock,) = self.store.locks()
+        self.assertEqual((lock['account'], lock['role']), ('Afantii', 'cleaner'))
+        (c,) = self.store.take_commands('cleaner')
+        self.assertEqual(c['name'], 'resume')
+
+        # a bot that doesn't answer: the hand play fails, nobody plays
+        with heard:
+            h = jobs.hand('vm1', 'start')
+        self.store.take_commands('cleaner')
+        t0 = self.store.clock()
+        with mock.patch.object(self.store, 'clock',
+                               return_value=t0 + PAUSE_WAIT + 1), heard:
+            self.assertEqual(jobs.take('pc', 2), [])
+        self.assertEqual(self.store.job(h['id'])['state'], 'failed')
+        self.assertIn("didn't pause", str(self.store.job(h['id'])['result']))
+        (lock,) = self.store.locks()
+        self.assertEqual(lock['role'], 'cleaner')
+        self.assertEqual([c['name'] for c in
+                          self.store.take_commands('cleaner')], ['resume'])
+
+        # stopped for good while the person plays: not resumed
+        with heard:
+            h = jobs.hand('vm1', 'start')
+        (c,) = self.store.take_commands('cleaner')
+        self.store.command_done('cleaner', c['id'])
+        self.store.finish_job(jobs.take('pc', 1)[0]['id'], 'done', {})
+        s = jobs.bot('cleaner', 'stop')
+        jobs.finished({**self.store.finish_job(s['id'], 'done', {}), 'state': 'done'})
+        d = jobs.hand('vm1', 'stop')
+        with mock.patch.object(Jobs, 'heard_on', return_value=[]):
+            jobs.finished({**self.store.finish_job(d['id'], 'done', {}), 'state': 'done'})
         self.assertEqual(self.store.locks(), [])
+        self.assertEqual(self.store.take_commands('cleaner'), [])
 
     def test_set_and_remove(self):
         farms.set_bot(self.store, 'vm1', account='Newname', group='')

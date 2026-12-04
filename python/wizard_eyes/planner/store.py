@@ -40,6 +40,9 @@ from ..coordination import CoordinationError, Store
 
 COORD_KINDS = ('bots', 'shared', 'meetings', 'commands')
 EVENTS_KEPT = 30 * 24 * 3600
+PAUSE_WAIT = 180.0
+"""Seconds a hand play waits for the bots there to say they're paused
+(their ``pause`` commands expire then too)."""
 HAND = 'by hand'
 """The account lock's role while a person plays in the bot's VM."""
 
@@ -558,11 +561,19 @@ class PlannerStore(Store):
                        'desc limit 1', [vm] + kinds)
         return rows[0] if rows else None
 
+    def _command_states(self) -> Dict[str, str]:
+        """Every bot command's state, by its id."""
+        return {c['id']: c['state'] for cs in self.commands().values()
+                for c in cs}
+
     def take_jobs(self, host: str, slots: int) -> List[dict]:
         """Up to ``slots`` queued jobs of ``host``, oldest first, now
         running; never two at once on the same VM (a later job for a VM
         waits for the earlier one)."""
         out = []
+        # (command states, read before the db lock: the coordination lock
+        # is taken first elsewhere)
+        cmds = self._command_states()
         with self.dblock:
             busy = {r['vm'] for r in self._q(
                 "select vm from jobs where host = ? and vm is not null and "
@@ -585,6 +596,29 @@ class PlannerStore(Store):
                         self.finish_job(j['id'], 'failed', {
                             'error': f'needs job {after}, which '
                                      f"{first['state'] if first else 'is gone'}"})
+                        continue
+                paused = (j['args'] or {}).get('paused')
+                if paused:
+                    # (hand play over a bot: once every bot there says it's
+                    # paused; one that won't, and the person doesn't play)
+                    states = {p['role']: cmds.get(p['command'])
+                              for p in paused}
+                    waiting = [r for r, s in states.items()
+                               if s in ('pending', 'sent')]
+                    bad = [f'{r} ({s or "gone"})' for r, s in states.items()
+                           if s not in ('pending', 'sent', 'done')]
+                    late = self.clock() - j['created'] > PAUSE_WAIT
+                    if bad or (waiting and late):
+                        self.failed_waiting.append(j['id'])
+                        self.finish_job(j['id'], 'failed', {
+                            'error': "the bot didn't pause: " + ', '.join(
+                                bad or [f'{r} (no answer in '
+                                        f'{PAUSE_WAIT:.0f} s)'
+                                        for r in waiting])})
+                        continue
+                    if waiting:
+                        if j['vm']:
+                            busy.add(j['vm'])
                         continue
                 if j['vm']:
                     busy.add(j['vm'])

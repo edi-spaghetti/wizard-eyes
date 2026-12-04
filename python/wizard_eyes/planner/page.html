@@ -249,7 +249,10 @@ function drawBots(o) {
   const farms = Object.keys(o.problems);
   const groupsOf = f => o.groups.filter(g => g.farm === f).map(g => g.name);
   rows('bots', o.bots, b => {
-    const runs = b.runs.map(r => `${esc(r.label || r.role)}${r.state ? ` <span class="${stateClass(r.state)}">${esc(r.state)}</span>` : ''}${r.heard ? ' <span class="ok">heard</span>' : ''}`).join('<br>');
+    const stopping = r => o.jobs.some(j => j.role === r.role && ['queued', 'running', 'cancelling'].includes(j.state));
+    const runs = b.runs.map(r => `${esc(r.label || r.role)}${r.state ? ` <span class="${stateClass(r.state)}">${esc(r.state)}</span>` : ''}${r.heard ? ' <span class="ok">heard</span>' : ''}` +
+      (stopping(r) ? ' <span class="warn">...</span>'
+        : r.heard && !['stopping', 'failed', 'banned'].includes(r.state) ? ` <button data-role-act="${esc(r.role)}" data-action="stop" title="stop its script for good (the game is left as it is)">Stop</button>` : '')).join('<br>');
     const ctl = (field, html) => `<span data-vm="${esc(b.vm)}" data-farm="${esc(b.farm)}" data-field="${field}">${html}</span>`;
     const where = `${esc(b.vm_type || 'windows')}${b.host && b.host !== o.this_host ? ' on ' + esc(b.host) : ''}`;
     const built = b.vm_state && b.vm_state !== 'missing';
@@ -266,8 +269,8 @@ function drawBots(o) {
             '</select>') + (runs ? '<br>' + runs : '')),
       ctl('notes', `<input class="notes" value="${esc(b.notes || '')}">`),
       (built ? (handJob ? `<span class="warn">${handJob.kind === 'hand_start' ? 'getting it ready' : 'putting it away'}...</span> `
-        : hand ? `<span class="warn">playing by hand</span> <button data-hand="${esc(b.vm)}" data-action="stop" title="put its window away (the VM runs on) and let the account go">Done</button> `
-        : `<button data-hand="${esc(b.vm)}" data-action="start" title="VM on, VPN up, its window here with no input lock, the launcher open; no script runs meanwhile">Play by hand</button> `) : '') +
+        : hand ? `<span class="warn">playing by hand</span> <button data-hand="${esc(b.vm)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button> `
+        : `<button data-hand="${esc(b.vm)}" data-action="start" title="VM on, VPN up, its window here with no input lock, the launcher open; a running bot is paused (Done resumes it)">${b.runs.some(r => r.heard && !r.diagnostic && !['stopping', 'failed', 'banned'].includes(r.state)) ? 'Pause bot, play by hand' : 'Play by hand'}</button> `) : '') +
       `<button data-build-bot="${esc(b.vm)}" title="the setup page, for this bot: its VM, VPN, account">${built ? 'Setup' : 'Build VM'}</button>` +
       (b.source === 'local' ? ` <button data-remove-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}">Remove</button>` : '')];
   });
@@ -588,9 +591,8 @@ function drawFarm(o) {
     const handBtn = !here ? ''
       : v.hand === 'starting' ? ' <span class="warn">getting it ready...</span>'
       : v.hand === 'stopping' ? ' <span class="warn">putting it away...</span>'
-      : v.hand === 'playing' ? ` <span class="warn">playing by hand</span> <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on)">Done</button>`
-      : heardHere ? ''
-      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window here at its own screen size with no input lock, the launcher open${b ? '; no script runs meanwhile' : ''}">Play by hand</button>`;
+      : v.hand === 'playing' ? ` <span class="warn">playing by hand</span> <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button>`
+      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window here at its own screen size with no input lock, the launcher open${heardHere ? '; its bot is paused first (Done resumes it)' : ''}">${heardHere ? 'Pause bot, play by hand' : 'Play by hand'}</button>`;
     return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}` +
       (canSee || handBtn ? '<br>' : '') +
       (canSee ? `<button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : '') + handBtn +

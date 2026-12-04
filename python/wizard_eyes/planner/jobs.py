@@ -44,9 +44,10 @@ start waits for it: ``after``). Rules kept here, not left to care:
 * one job at a time per VM (the store hands them out in order)
 * playing by hand (:meth:`Jobs.hand`): the bot's account is locked to its VM
   for the person (lock role ``HAND``) until "Done": no script starts there
-  meanwhile, and the hand play doesn't start while a script runs, except a
+  meanwhile. A bot running there is paused first (the window opens only once
+  it says so) and resumed at "Done", where it left off (user, 2026-12-04); a
   diagnostic one (farm.json role ``"diagnostic": true``: it only watches and
-  reports, takes no account lock; user, 2026-12-03)
+  reports, takes no account lock; user, 2026-12-03) runs on
 """
 import re
 from typing import Optional
@@ -54,7 +55,7 @@ from typing import Optional
 from ..coordination import CoordinationError
 from . import code as code_mod
 from . import farms as farms_mod
-from .store import HAND, LockConflict, PlannerStore
+from .store import HAND, PAUSE_WAIT, LockConflict, PlannerStore
 from .watch import GONE_STATES, SILENT_AFTER
 
 KINDS = {
@@ -426,6 +427,10 @@ class Jobs:
         person. ``stop`` ("Done"): the window put away (the VM runs on) and
         the lock let go; the game is left as the person left it.
 
+        A bot running there is paused, not stopped (user, 2026-12-04): see
+        :meth:`_pause_for_hand`; Done gives it its account back and resumes
+        it. Stopping it meanwhile (its Stop button) stops it for good.
+
         A VM that is no bot's home works too (user, 2026-12-03): no account
         to lock and no farm; its own VPN config (if stored) is put up, and
         without a VPN the launcher isn't opened (hand-play.ps1)."""
@@ -435,29 +440,27 @@ class Jobs:
         if v['template']:
             raise Refused(f'{vm} is a template')
         h = self.store.home(vm)
+        if action == 'start':
+            if h and (h.get('phase') or 'bot') in ('retired', 'banned'):
+                raise Refused(f"{vm}'s bot is {h['phase']}")
+            now = hand_state(self.store, vm, v['state'] == 'running')
+            if now in ('starting', 'stopping'):
+                raise Refused(f'{vm}: hand play is {now} (a job is open)')
+            self._busy(vm)
         if not h:
+            args = {'vm': vm}
             if action == 'start':
-                heard = self.heard_on(vm, diagnostic=False)
-                if heard:
-                    raise Refused(f"{', '.join(heard)} running on {vm}: stop "
-                                  'the bot first (diagnostic bots may run on)')
-                self._busy(vm)
+                args.update(self._pause_for_hand(vm, by))
                 self.store.event('hand', vm, f'hand play asked, no bot '
                                  f'({by or "?"})')
-            return self._queue(f'hand_{action}', {'vm': vm},
+            return self._queue(f'hand_{action}', args,
                                self.pick_host(vm=vm), by)
         f = next((f for f in self.store.farms() if f['name'] == h['farm']),
                  None)
         if not f:
             raise Refused(f"no farm {h['farm']}")
+        args = {'vm': vm, 'farm': f['folder']}
         if action == 'start':
-            if (h.get('phase') or 'bot') in ('retired', 'banned'):
-                raise Refused(f"{vm}'s bot is {h['phase']}")
-            heard = self.heard_on(vm, diagnostic=False)
-            if heard:
-                raise Refused(f"{', '.join(heard)} running on {vm}: stop the "
-                              'bot first (diagnostic bots may run on)')
-            self._busy(vm)
             if h.get('account'):
                 lock = next((lk for lk in self.store.locks()
                              if lk['account'] == h['account']), None)
@@ -469,9 +472,45 @@ class Jobs:
                     self.store.lock_account(h['account'], vm, HAND)
                 except LockConflict as e:
                     raise Refused(str(e))
+            args.update(self._pause_for_hand(vm, by))
             self.store.event('hand', vm, f'hand play asked ({by or "?"})')
-        return self._queue(f'hand_{action}', {'vm': vm, 'farm': f['folder']},
-                           self.pick_host(vm=vm), by)
+        return self._queue(f'hand_{action}', args, self.pick_host(vm=vm), by)
+
+    def _pause_for_hand(self, vm: str, by: str) -> dict:
+        """Hand play over a running bot pauses it (user, 2026-12-04): a
+        ``pause`` command to each script heard on ``vm`` (not the diagnostic
+        ones: they only watch). The bot stops sending input at its next frame
+        and stays as it is (logged in, mid-task); the hand_start job waits
+        for every pause to be answered (:meth:`PlannerStore.take_jobs`), and
+        Done resumes them (:meth:`_resume_after_hand`)."""
+        paused = []
+        for role in self.heard_on(vm, diagnostic=False):
+            c = self.store.command(role, 'pause', {'why': 'played by hand'},
+                                   by=by or 'hand play',
+                                   expires_in=PAUSE_WAIT)
+            paused.append({'role': role, 'command': c['id']})
+            self.store.event('hand', role, f'paused for hand play on {vm}')
+        return {'paused': paused} if paused else {}
+
+    def _resume_after_hand(self, vm: str, job: dict, why: str):
+        """The bots a hand play paused (its hand_start job's ``paused``),
+        given their account back and told to carry on; one stopped
+        meanwhile is left stopped."""
+        for p in (job.get('args') or {}).get('paused') or []:
+            role = p['role']
+            if role not in self.heard_on(vm, diagnostic=False):
+                self.store.event('hand', role, f'not resumed ({why}): it '
+                                 'is no longer running')
+                continue
+            r = self.store.role(role) or {}
+            if r.get('account'):
+                try:
+                    self.store.lock_account(r['account'], vm, role)
+                except LockConflict as e:
+                    self.store.event('alarm', role, f'not resumed: {e}')
+                    continue
+            self.store.command(role, 'resume', {'why': why}, by='hand play')
+            self.store.event('hand', role, f'resumed ({why})')
 
     def vpn(self, role: str, action: str, by: str = '') -> dict:
         if action not in ('up', 'down'):
@@ -544,12 +583,16 @@ class Jobs:
             if held:
                 self.store.release_account(held['account'],
                                            f'done playing by hand on {vm}')
+            started = self.store.last_job(vm, ('hand_start',))
+            if started:
+                self._resume_after_hand(vm, started, 'done playing by hand')
         elif kind == 'hand_start' and not ok:
             held = self.hand_lock(vm)
             if held:
                 self.store.release_account(
                     held['account'], f"hand play on {vm} didn't start "
                     f"({job['state']})")
+            self._resume_after_hand(vm, job, "hand play didn't start")
         elif kind in ('bot_start', 'bot_restart') and not ok and account:
             # the lock was taken for this start; keep it only if the bot
             # is heard from there anyway
