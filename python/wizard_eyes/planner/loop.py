@@ -156,6 +156,8 @@ class GroupLoop:
         now = self.store.clock()
         out = {}
         for f in self.store.farms():
+            if (f.get('definition') or {}).get('holding'):
+                continue            # (No group: nothing runs there)
             try:
                 out[f['name']] = self.tick_farm(f, now)
             except Exception as e:                  # never the whole loop

@@ -34,6 +34,7 @@ from . import capacity as capacity_mod
 from . import farms as farms_mod
 from . import code as code_mod
 from . import groups as groups_mod
+from . import nogroup
 from . import plugins as plugins_mod
 from . import schedule as schedule_mod
 from . import jobs as jobs_mod
@@ -170,7 +171,10 @@ def overview(store: PlannerStore) -> dict:
     farm_groups = [{'name': f['name'],
                     'description': (f['definition'] or {}).get('description'),
                     'page': (f['definition'] or {}).get('made_by')
-                    == 'planner page'} for f in store.farms()]
+                    == 'planner page',
+                    'holding': nogroup.is_holding(f)} for f in store.farms()]
+    # (No group last)
+    farm_groups.sort(key=lambda g: g['holding'])
     return {'now': now, 'farm': farm_config()['name'],
             'page_build': page_build(), 'app_version': app_version(),
             'farm_groups': farm_groups,
@@ -477,6 +481,14 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 return {**bot, **build_bot(bot['vm'])}
             return bot
         return await call(go)
+
+    @app.post('/api/bots/{vm}/move')
+    async def api_move_bot(vm: str, request: Request):
+        """{to, farm?}: a page bot to another group (its account, phase,
+        notes, play hours go with it; .farms.move_bot)."""
+        b = await _body(request) or {}
+        return await call(lambda: farms_mod.move_bot(
+            store, vm, b.get('to'), b.get('farm'), app.state.claims))
 
     @app.post('/api/bots/{vm}/build')
     async def api_build_bot(vm: str):

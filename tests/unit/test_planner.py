@@ -1446,6 +1446,77 @@ class TestNewGroups(unittest.TestCase):
                 self.groups.plan(self.store, self.body(), self.catalog, 18766)
             self.assertIn('one repo', str(e.exception))
 
+    def _no_group(self):
+        from wizard_eyes.planner import nogroup
+        root = Path(self.tmp.name)
+        where = nogroup.ensure(18766, [root / 'herbs'], self.store,
+                               where=root / 'no-group')
+        d = json.loads((where / 'farm.json').read_text())
+        self.assertEqual((d['name'], d['holding'], d['roles'], d['template']),
+                         ('No group', True, {}, 'tpl1'))
+        farms.import_farm(self.store, where, engine=root)
+        farms.add_bot(self.store, 'vm7', 'No group', phase='hand',
+                      account='Handy', notes='trying it out', vm_type='linux')
+        farms._edit_local(where, lambda local: local.setdefault(
+            'emails', {}).update({'vm7': 'handy@example.com'}))
+        farms.import_farm(self.store, where, engine=root)
+        return where
+
+    def test_no_group_bot_moves_to_a_group(self):
+        """A VM made and played by hand before its group is picked (user,
+        2026-12-04)."""
+        where = self._no_group()
+        self.assertEqual(self.store.home('vm7')['farm'], 'No group')
+        # (another group can't just add it: it's moved)
+        with self.assertRaises(farms.FarmEditRefused) as e:
+            farms.add_bot(self.store, 'vm7', 'Herbs')
+        self.assertIn('Move to group', str(e.exception))
+        b = farms.move_bot(self.store, 'vm7', 'Herbs')
+        self.assertEqual((b['account'], b['phase'], b['notes'], b['vm_type']),
+                         ('Handy', 'hand', 'trying it out', 'linux'))
+        self.assertEqual(self.store.home('vm7')['farm'], 'Herbs')
+        herbs = Path(self.tmp.name) / 'herbs'
+        hl = json.loads((herbs / 'farm.local.json').read_text())
+        self.assertEqual(hl['emails']['vm7'], 'handy@example.com')
+        nl = json.loads((where / 'farm.local.json').read_text())
+        self.assertNotIn('vm7', nl.get('bots') or {})
+        self.assertNotIn('vm7', nl.get('accounts') or {})
+        # a farm.json bot stays where it is; no group twice
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.move_bot(self.store, 'vm2', 'No group')
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.move_bot(self.store, 'vm7', 'Herbs')
+        # and back
+        farms.move_bot(self.store, 'vm7', 'No group')
+        self.assertEqual(self.store.home('vm7')['farm'], 'No group')
+        with self.assertRaises(farms.FarmEditRefused):     # it stays
+            self.groups.remove(self.store, 'No group', lambda s, vm: False)
+
+    def test_no_group_bot_picked_for_a_new_group(self):
+        where = self._no_group()
+        self.assertIn({'name': 'vm7', 'state': 'not built', 'no_group': True,
+                       'account': 'Handy', 'vm_type': 'linux'},
+                      self.groups.free_vms(self.store))
+        body = self.body(members=[{'plugin': 'potion-mixer', 'vm': 'vm7'}])
+        # (its account is its own; nobody else's)
+        other = self.body(members=[{'plugin': 'potion-mixer', 'vm': 'vm5',
+                                    'account': 'Handy'}])
+        with self.assertRaises(farms.FarmEditRefused) as e:
+            self.groups.plan(self.store, other, self.catalog, 18766)
+        self.assertIn('lives in vm7', str(e.exception))
+        p = self.groups.create(self.store, body, self.catalog, 18766)
+        local = json.loads((Path(p['folder']) / 'farm.local.json').read_text())
+        self.assertEqual(local['accounts'], {'alchemy-potion-mixer': 'Handy'})
+        self.assertEqual(local['emails'],
+                         {'alchemy-potion-mixer': 'handy@example.com'})
+        bot = local['bots']['vm7']
+        self.assertEqual((bot['phase'], bot['vm_type'], bot['notes']),
+                         ('hand', 'linux', 'trying it out'))
+        self.assertEqual(self.store.home('vm7')['farm'], 'Alchemy')
+        nl = json.loads((where / 'farm.local.json').read_text())
+        self.assertEqual((nl.get('bots'), nl.get('accounts'), nl.get('emails')),
+                         ({}, {}, {}))
+
     def test_settings_read_back_from_args(self):
         m = self.catalog['potion-mixer']
         self.assertEqual(self.plugins.settings_from_args(

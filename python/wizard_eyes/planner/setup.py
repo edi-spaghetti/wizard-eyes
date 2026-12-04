@@ -370,8 +370,11 @@ class Wizard:
     def groups(self) -> List[Dict]:
         """The farm's groups ({name, folder}) the page can set up."""
         from ..botfarm.farm import farm_config
+        from . import nogroup
         out, seen = [], set()
-        for folder in [self.farm] + farm_config()['groups']:
+        extra = [str(nogroup.folder())] if \
+            (nogroup.folder() / 'farm.json').is_file() else []
+        for folder in [self.farm] + farm_config()['groups'] + extra:
             folder = str(Path(folder).resolve())
             if folder in seen:
                 continue

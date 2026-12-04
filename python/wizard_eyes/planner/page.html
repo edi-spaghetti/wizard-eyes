@@ -230,7 +230,7 @@
 </div>
 </details>
 <details class="sec" data-sec="bots" open><summary><h2>Bots: settings</h2></summary>
-<details class="help"><summary>About this</summary><div>One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.<br><br>Building runs this PC's setup steps for the new bot (its VM, its VPN, then the email and Jagex account you make by hand in it); its VPN config is entered on the setup page, on this PC. A Linux VM is a clone of the Linux template (Debian, Bolt instead of the Jagex Launcher; the first one builds the template, about 30 min) and runs bot scripts as Windows ones do (new: the engine's Linux port). Other machines: in the plan, not built yet.</div></details>
+<details class="help"><summary>About this</summary><div>One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.<br><br>Not sure yet which group a new VM is for? Add it in group <b>No group</b>: it is built and played by hand like any other, nothing runs there; once you pick a group, move it there (the group select under its VM name) or pick its VM in New group. Its account, phase, notes and play hours go with it.<br><br>Building runs this PC's setup steps for the new bot (its VM, its VPN, then the email and Jagex account you make by hand in it); its VPN config is entered on the setup page, on this PC. A Linux VM is a clone of the Linux template (Debian, Bolt instead of the Jagex Launcher; the first one builds the template, about 30 min) and runs bot scripts as Windows ones do (new: the engine's Linux port). Other machines: in the plan, not built yet.</div></details>
 <table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Set</th><th>Role</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span>
   <label>its VM <input name="vm" placeholder="wizard-eyes-vm9" required size="18"></label>
@@ -388,7 +388,11 @@ function drawBots(o) {
     const built = b.vm_state && b.vm_state !== 'missing';
     const hand = o.locks.find(l => l.vm === b.vm && l.role === 'by hand') || (o.vms.find(v => v.name === b.vm) || {}).hand === 'playing';
     const handJob = o.jobs.find(j => (j.kind === 'hand_start' || j.kind === 'hand_stop') && j.vm === b.vm && ['queued', 'running'].includes(j.state));
-    return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
+    // a page bot moves between groups (its account, phase, notes, play hours go along; user, 2026-12-04)
+    const grp = farms.length < 2 ? '' : b.source === 'local'
+      ? `<br><select data-move-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}" title="move it to another group (not while its script runs); its role and set stay behind">${farms.map(f => `<option value="${esc(f)}"${f === b.farm ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select>`
+      : `<br><span class="muted">${esc(b.farm)}</span>`;
+    return [`<b>${esc(b.vm)}</b>${grp}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
       ctl('account', `<input value="${esc(b.account || '')}" size="12" maxlength="12" placeholder="not made yet">`),
       ctl('phase', `<select class="ph-${esc(b.phase)}">${opts(o.phases, b.phase)}</select>`),
       ctl('hand_until', `<input type="date" class="date" value="${esc(b.hand_until || '')}">`),
@@ -415,12 +419,18 @@ function drawBots(o) {
   });
   for (const id of ['addbot', 'addgroup']) {
     const pick = document.querySelector(`#${id} .farmpick`);
-    if (farms.length > 1 && !pick.firstChild) pick.innerHTML = `<select name="farm">${opts(farms, farms[0])}</select>`;
+    // (No group has no sets)
+    const list = id === 'addgroup' ? farms.filter(n => !o.farm_groups.some(g => g.name === n && g.holding)) : farms;
+    const known = pick.firstChild ? [...pick.querySelectorAll('option')].map(x => x.value).join('|') : '';
+    if (farms.length > 1 && known !== list.join('|')) {
+      const was = pick.querySelector('select') ? pick.querySelector('select').value : list[0];
+      pick.innerHTML = `<label>in group <select name="farm">${list.map(n => `<option value="${esc(n)}"${n === was ? ' selected' : ''}>${esc(n)}${o.farm_groups.some(g => g.name === n && g.holding) ? ' (play by hand first)' : ''}</option>`).join('')}</select></label>`;
+    }
   }
   const f = document.querySelector('#addbot select[name=farm]');
   const form = document.getElementById('addbot');
   if (!form.contains(document.activeElement)) {
-    form.group.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no group');
+    form.group.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no set');
     const hosts = [o.this_host, ...o.hosts.map(h => h.name).filter(h => h !== o.this_host)];
     form.host.innerHTML = hosts.map(h => `<option value="${esc(h)}">${esc(h)}${h === o.this_host ? ' (this PC)' : ''}</option>`).join('') +
       '<option disabled>another machine: connect it first (to come)</option>';
@@ -432,6 +442,13 @@ function drawBots(o) {
   }
 }
 document.addEventListener('change', async e => {
+  const mv = e.target.dataset && e.target.dataset.moveBot;
+  if (mv) {
+    const to = e.target.value;
+    if (to !== e.target.dataset.farm && confirm(`Move ${mv} to ${to}? Its account, phase, notes and play hours go with it; its role and set stay behind.`))
+      await api('POST', `/api/bots/${encodeURIComponent(mv)}/move`, {farm: e.target.dataset.farm, to}).catch(() => {});
+    e.target.blur(); load(); return;
+  }
   const span = e.target.closest('[data-field]');
   if (!span) return;
   const v = e.target.value, field = span.dataset.field;
@@ -486,6 +503,12 @@ document.addEventListener('click', async e => {
     else return;
   } catch (_) {}
   load();
+});
+document.getElementById('addbot').addEventListener('change', e => {
+  if (e.target.name === 'farm' && window.lastO) {
+    const sets = window.lastO.groups.filter(g => g.farm === e.target.value).map(g => g.name);
+    e.target.form.group.innerHTML = opts(sets, '', 'no set');
+  }
 });
 for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']]) {
   document.getElementById(id).addEventListener('submit', async e => {
@@ -756,7 +779,8 @@ function drawFarm(o) {
   if (!busy('farmgroups')) rows('farmgroups', o.farm_groups || [], g => [
     `<b>${esc(g.name)}</b>${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
     o.bots.filter(b => b.farm === g.name).map(b => `${esc(b.vm)} <span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>${b.account ? ' · ' + esc(b.account) : ''}`).join('<br>') || '<span class="muted">no bots</span>',
-    g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>`
+    g.holding ? '<span class="muted">bots wait here until they join a group (Move to group in Bots: settings, or pick their VM in New group)</span>'
+      : g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>`
       : `<button data-adopt-group="${esc(g.name)}" title="its folder is in a repo: copy it to the farm's own groups folder and run it from there (its bots carry on as they are)">Move to the planner</button>`]);
 }
 // ------------------------------------------------------------ new group
@@ -793,7 +817,7 @@ function addMember(name) {
   div.className = 'member';
   div.dataset.plugin = p.name;
   div.innerHTML = `<div class="row"><b>${esc(p.title)}</b> <span class="muted">${esc(p.description)}</span> <button type="button" data-drop-member>Remove</button></div>
-    <div class="row"><label>Its VM <select name="vm">${free.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.state)}, no bot)</option>`).join('')}<option value="" selected>a new VM:</option></select></label>
+    <div class="row"><label>Its VM <select name="vm">${free.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.state)}, ${v.no_group ? `from No group${v.account ? ': ' + esc(v.account) : ''}` : 'no bot'})</option>`).join('')}<option value="" selected>a new VM:</option></select></label>
       <input name="newvm" value="${esc(nextNewVm())}" size="18">
       <label>type <select name="vm_type">${opts(p.needs.vm_types.filter(t => NG.vm_types.includes(t)), 'windows')}</select></label></div>
     <div class="row"><label>Account <input name="account" maxlength="12" size="14" placeholder="not made yet"></label>

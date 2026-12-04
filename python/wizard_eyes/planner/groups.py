@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from ..botfarm.farm import farm_config, machine_file
 from . import farms as farms_mod
+from . import nogroup
 from . import plugins as plugins_mod
 from .farms import FarmEditRefused
 
@@ -53,11 +54,21 @@ def slug(name: str) -> str:
     return re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
 
 
+def _ungrouped(store) -> Dict[str, dict]:
+    """The bots in No group (.nogroup), by VM: free to join a new group."""
+    holding = {f['name'] for f in store.farms() if nogroup.is_holding(f)}
+    return {h['vm']: h for h in store.homes() if h['farm'] in holding
+            and h['source'] == 'local'}
+
+
 def _taken(store) -> Dict[str, Dict[str, str]]:
     """What the farm's groups already have: VMs (home to a bot) and accounts
-    -> the group."""
+    -> the group (No group's bots aren't taken: :func:`_ungrouped`)."""
     vms, accounts = {}, {}
+    free = _ungrouped(store)
     for h in store.homes():
+        if h['vm'] in free and h['farm'] == free[h['vm']]['farm']:
+            continue
         vms[h['vm']] = h['farm']
         if h.get('account'):
             accounts[h['account'].lower()] = h['farm']
@@ -92,6 +103,7 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
     if not isinstance(members, list) or not members:
         raise FarmEditRefused('a group needs at least one bot')
     taken = _taken(store)
+    free = _ungrouped(store)
     vms_now = {v['name']: v for v in store.vms() if v['state'] != 'missing'}
     slots: Dict[str, dict] = {}
     used_vms, used_accounts = set(), set()
@@ -118,18 +130,29 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
         existing = vms_now.get(vm)
         if existing and existing.get('template'):
             raise FarmEditRefused(f'{who}: {vm} is a template (clone source)')
-        vm_type = m.get('vm_type') or farms_mod.DEFAULT_VM_TYPE
+        carry = free.get(vm)
+        # (a bot from No group: its VM type is what it was built as)
+        vm_type = (carry or {}).get('vm_type') or m.get('vm_type') or \
+            farms_mod.DEFAULT_VM_TYPE
         if vm_type not in p['needs']['vm_types']:
             raise FarmEditRefused(f"{who}: runs on {' / '.join(p['needs']['vm_types'])} "
                                   f'VMs, not {vm_type}')
         if vm_type not in farms_mod.BUILT_VM_TYPES:
             raise FarmEditRefused(f"{who}: {vm_type} VMs can't be built yet")
         used_vms.add(vm)
-        account = str(m.get('account') or '').strip() or None
+        account = str(m.get('account') or '').strip() or \
+            (carry or {}).get('account') or None
         if account:
             if not ACCOUNT.match(account):
                 raise FarmEditRefused(f'{who}: account {account!r}: the '
                                       'display name, 12 characters at most')
+            elsewhere = next((o for o, h in free.items() if o != vm and
+                              (h.get('account') or '').lower()
+                              == account.lower()), None)
+            if elsewhere:
+                raise FarmEditRefused(f'{who}: account {account} lives in '
+                                      f'{elsewhere} (No group): one VM per '
+                                      'bot')
             if account.lower() in taken['accounts']:
                 raise FarmEditRefused(
                     f"{who}: account {account} is in group "
@@ -162,7 +185,8 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
                 raise FarmEditRefused(f'{who}: {e}')
         slots[slot] = {'plugin': p, 'vm': vm, 'vm_type': vm_type,
                        'account': account, 'teleports': teleports,
-                       'settings': values, 'built': bool(existing)}
+                       'settings': values, 'built': bool(existing),
+                       'carry': carry}
     # partners: a slot's partner = the first other bot running that plugin
     gslug = slug(name)
     role = {s: f'{gslug}-{s}' for s in slots}
@@ -257,8 +281,26 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
                  for m in slots.values()},
         'loop': {'act': False},
     }
+    # bots from No group bring what they had: phase (a bot played by hand
+    # stays 'hand' until it's set to 'bot'), notes, play hours, its email
+    moved = {}
+    for s, m in slots.items():
+        c = m['carry']
+        if not c:
+            continue
+        src = next(f for f in store.farms() if f['name'] == c['farm'])
+        had = farms_mod._read(Path(src['folder']) / 'farm.local.json')
+        entry = (had.get('bots') or {}).get(m['vm']) or {}
+        local['bots'][m['vm']].update(
+            {k: v for k, v in entry.items()
+             if k in farms_mod.CARRIED and k != 'vm_type'
+             and not (k == 'phase' and v == farms_mod.NEW_PHASE)})
+        email = (had.get('emails') or {}).get(m['vm'])
+        if email:
+            local.setdefault('emails', {})[role[s]] = email
+        moved[m['vm']] = src['folder']
     return {'name': name, 'folder': str(folder), 'definition': definition,
-            'local': local,
+            'local': local, 'moved': moved,
             'to_build': [m['vm'] for m in slots.values() if not m['built']]}
 
 
@@ -302,6 +344,32 @@ def create(store, body: dict, catalog: Dict[str, dict], port: int,
     store. Returns the plan (``to_build``: VMs still to make)."""
     p = plan(store, body, catalog, port)
     folder = Path(p['folder'])
+    # No group's bots it takes: out of there first (a VM is one farm's), put
+    # back if the group can't be made
+    rows = {f['folder']: f for f in store.farms()}
+    taken_from = {}
+    for src in sorted(set(p['moved'].values())):
+        vms = [vm for vm, f in p['moved'].items() if f == src]
+        had = farms_mod._read(Path(src) / 'farm.local.json')
+        taken_from[src] = {k: {vm: (had.get(k) or {})[vm] for vm in vms
+                               if vm in (had.get(k) or {})}
+                           for k in ('bots', 'accounts', 'emails')}
+
+        def drop(local, vms=vms):
+            for k in ('bots', 'accounts', 'emails'):
+                for vm in vms:
+                    (local.get(k) or {}).pop(vm, None)
+        farms_mod._edit_local(src, drop)
+        farms_mod._reload(store, rows[src])
+
+    def put_back():
+        for src, kept in taken_from.items():
+            def back(local, kept=kept):
+                for k, entries in kept.items():
+                    if entries:
+                        local.setdefault(k, {}).update(entries)
+            farms_mod._edit_local(src, back)
+            farms_mod._reload(store, rows[src])
     folder.mkdir(parents=True)
     try:
         (folder / 'farm.json').write_text(
@@ -311,8 +379,17 @@ def create(store, body: dict, catalog: Dict[str, dict], port: int,
         farm = farms_mod.import_farm(store, folder)
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
+        put_back()
         raise
     _add_to_farm(str(folder))
+    for src in taken_from:
+        old = next(f for f in store.farms() if f['folder'] == src)
+        if claims is not None and old['name'] in claims.farms:
+            was = claims.acting(old['name'])
+            claims.register(old['name'], old['definition'],
+                            [h['vm'] for h in store.homes()
+                             if h['farm'] == old['name']])
+            claims.farms[old['name']]['acting'] = was
     if claims is not None:
         claims.register(farm['name'], farm['definition'], list(farm['bots']))
         claims.save()
@@ -328,6 +405,9 @@ def remove(store, name: str, running) -> dict:
     f = next((x for x in store.farms() if x['name'] == name), None)
     if not f:
         raise FarmEditRefused(f'no group {name}')
+    if nogroup.is_holding(f):
+        raise FarmEditRefused(f'{name} is where bots in no group live: it '
+                              'stays')
     if (f.get('definition') or {}).get('made_by') != 'planner page':
         raise FarmEditRefused(f'{name} was not made on the page (its folder '
                               'is in a repo): not removed here')
@@ -375,6 +455,8 @@ def adopt(store, name: str, catalog: Dict[str, dict], claims=None) -> dict:
     f = next((x for x in store.farms() if x['name'] == name), None)
     if not f:
         raise FarmEditRefused(f'no group {name}')
+    if nogroup.is_holding(f):
+        raise FarmEditRefused(f'{name} is the planner\'s already')
     src = Path(f['folder'])
     d = farms_mod._read(src / 'farm.json')
     if not d:
@@ -449,8 +531,17 @@ def adopt(store, name: str, catalog: Dict[str, dict], claims=None) -> dict:
 
 def free_vms(store) -> List[dict]:
     """VMs a new group's bot can live in: built, not a template, home to no
-    bot."""
+    bot; and No group's bots (built or not: ``no_group``, with their
+    account)."""
     taken = _taken(store)['vms']
-    return [{'name': v['name'], 'state': v['state']} for v in store.vms()
-            if v['state'] != 'missing' and not v.get('template')
-            and v['name'] not in taken]
+    free = _ungrouped(store)
+    out = [{'name': v['name'], 'state': v['state']} for v in store.vms()
+           if v['state'] != 'missing' and not v.get('template')
+           and v['name'] not in taken and v['name'] not in free]
+    for vm, h in sorted(free.items()):
+        v = store.vm(vm) or {}
+        out.append({'name': vm, 'state': v.get('state') if v.get('state')
+                    not in (None, 'missing') else 'not built',
+                    'no_group': True, 'account': h.get('account'),
+                    'vm_type': h.get('vm_type')})
+    return out

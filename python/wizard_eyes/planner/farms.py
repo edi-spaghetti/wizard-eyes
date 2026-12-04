@@ -388,6 +388,12 @@ def _farm_row(store: PlannerStore, farm: Optional[str]) -> dict:
             if f['name'] == farm:
                 return f
         raise FarmEditRefused(f'no farm {farm}')
+    if len(farms) > 1:
+        # (No group isn't one to guess: .nogroup)
+        real = [f for f in farms
+                if not (f.get('definition') or {}).get('holding')]
+        if len(real) == 1:
+            return real[0]
     if len(farms) != 1:
         raise FarmEditRefused('say which farm: '
                               + ', '.join(f['name'] for f in farms))
@@ -470,8 +476,12 @@ def add_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
     for other in store.farms():
         if other['name'] != f['name'] and vm in {
                 b['vm'] for b in store.homes() if b['farm'] == other['name']}:
-            raise FarmEditRefused(f"{vm} is a bot's home in farm "
-                                  f"{other['name']}")
+            raise FarmEditRefused(f"{vm} is a bot's home in group "
+                                  f"{other['name']}"
+                                  + (': Move to group takes it over (its '
+                                     'account goes with it)'
+                                     if (other.get('definition') or {})
+                                     .get('holding') else ''))
     v = store.vm(vm)
     if v and v['template']:
         raise FarmEditRefused(f'{vm} is a template: never a bot\'s home')
@@ -594,6 +604,74 @@ def remove_bot(store: PlannerStore, vm: str,
     _edit_local(f['folder'], change)
     store.event('bot', vm, 'removed')
     return _reload(store, f)
+
+
+CARRIED = ('phase', 'hand_until', 'notes', 'vm_type', 'host', 'schedule')
+"""What a bot takes to another group (its role and set are the old group's:
+they stay behind)."""
+
+
+def move_bot(store: PlannerStore, vm: str, to: str,
+             farm: Optional[str] = None, claims=None) -> dict:
+    """Move a page bot (one no farm.json role names) to another group of the
+    farm (user, 2026-12-04: a VM made and played by hand in "No group" joins
+    a group once one is picked): its entry, account and email go with it;
+    its role and set (the old group's) don't. Not while its script runs."""
+    h = store.home(vm)
+    src = _farm_row(store, farm or (h or {}).get('farm'))
+    dst = _farm_row(store, to)
+    if src['name'] == dst['name']:
+        raise FarmEditRefused(f'{vm} is in {dst["name"]} already')
+    b = load(src['folder'])['bots'].get(vm)
+    if not b:
+        raise FarmEditRefused(f'no bot lives in {vm} (group {src["name"]})')
+    if b['source'] == 'farm':
+        raise FarmEditRefused(f"{vm}'s bot has roles in {src['name']}'s "
+                              f"farm.json ({', '.join(b['roles'])}): it stays "
+                              'there')
+    if running(store, vm):
+        raise FarmEditRefused(f"{vm}'s bot is running: stop it first")
+    cur = load(dst['folder'])
+    if vm in cur['bots']:
+        raise FarmEditRefused(f"{vm} is a bot's home in {dst['name']} "
+                              'already')
+    if b.get('account'):
+        _check_bot_fields({'account': b['account']}, cur, vm)
+    entry = {k: v for k, v in (_read(Path(src['folder']) / 'farm.local.json')
+                               .get('bots') or {}).get(vm, {}).items()
+             if k in CARRIED}
+    entry.setdefault('phase', b['phase'])
+    email = (_read(Path(src['folder']) / 'farm.local.json').get('emails')
+             or {}).get(vm)
+
+    def add(local):
+        local.setdefault('bots', {})[vm] = entry
+        if b.get('account'):
+            local.setdefault('accounts', {})[vm] = b['account']
+        if email:
+            local.setdefault('emails', {})[vm] = email
+
+    def drop(local):
+        (local.get('bots') or {}).pop(vm, None)
+        (local.get('accounts') or {}).pop(vm, None)
+        (local.get('emails') or {}).pop(vm, None)
+    _edit_local(dst['folder'], add)
+    try:
+        _edit_local(src['folder'], drop)
+    except Exception:
+        _edit_local(dst['folder'], drop)
+        raise
+    old = _reload(store, src)
+    new = _reload(store, dst)
+    if claims is not None:
+        for f in (old, new):
+            if f['name'] in claims.farms:
+                was = claims.acting(f['name'])
+                claims.register(f['name'], f['definition'], list(f['bots']))
+                claims.farms[f['name']]['acting'] = was
+        claims.save()
+    store.event('bot', vm, f"moved from {src['name']} to {dst['name']}")
+    return new['bots'][vm]
 
 
 DECOMMISSION_REASONS = ('banned', 'retired')

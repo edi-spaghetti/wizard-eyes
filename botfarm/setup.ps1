@@ -600,6 +600,8 @@ foreach ($role in $fm.Roles.Values) {
 Add-Step 'services' 'Services as scheduled tasks, desktop icon (install.ps1)' {
     # a test farm (farm.json "test": true) never becomes this PC's default farm and gets no tasks / icon
     if ($fm.Def.test) { return Done 'test farm: no service tasks, not made the default farm' }
+    # No group (the planner's, for bots in no group yet): served by the farm's planner, nothing of its own
+    if ($fm.Def.holding) { return Done 'No group: no service tasks of its own (the farm planner serves it)' }
     if ((Get-MachineSettings).default -ne $fm.Dir){ return NotDone "this PC's default farm is $((Get-MachineSettings).default)" }
     $out = & (Join-Path $Here 'install.ps1') -Farm $fm.Dir -Look 6>&1 | Out-String
     $todo = @($out -split "`r?`n" | Where-Object { $_ -match 'would be' } | ForEach-Object { $_.Trim() })
