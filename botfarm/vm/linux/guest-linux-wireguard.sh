@@ -31,6 +31,10 @@ grep -qP '^\s*PrivateKey\s*=' <<<"$text" || fail 'no PrivateKey in the config'
 dns=$(grep -oP '^\s*DNS\s*=\s*\K[0-9.]+' <<<"$text" | head -1)
 [ -n "$dns" ] || dns=10.2.0.1
 text=$(sed -E -e 's|^(\s*AllowedIPs\s*=).*|\1 0.0.0.0/0|' -e "s|^(\s*Address\s*=).*|\1 $address|" -e '/^\s*DNS\s*=/d' <<<"$text")
+# MTU 1280 unless the config says (vm10, 2026-12-04: wg-quick's 1420 through VirtualBox's NAT let DNS and plain
+# HTTP through but no TLS, so the exit-address check and the game's login timed out; Windows' WireGuard picks
+# a working one itself)
+grep -qiE '^[[:space:]]*MTU[[:space:]]*=' <<<"$text" || text=$(sed -E '0,/^\s*\[Interface\]/s//[Interface]\nMTU = 1280/' <<<"$text")
 
 # the tunnel down while things change (it is brought up again below)
 systemctl stop "wg-quick@$tunnel" 2>/dev/null

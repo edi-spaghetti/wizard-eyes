@@ -932,8 +932,11 @@ function Start-GuestWireGuard($Role, [scriptblock]$Say) {
             "account.protonvpn.com > Downloads > WireGuard configuration, then in your own terminal: " +
             "botfarm\vpn-config.ps1 -Vm $vm -Path <the .conf file>")
     }
-    $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($conf))) -replace '-'
     $linux = Test-LinuxVm $vm
+    # (Linux: the script's own text counts too, so a fixed script is put in again: the MTU, 2026-12-04)
+    $what = if ($linux) { $conf + (Get-Content (Join-Path $PSScriptRoot '..\vm\linux\guest-linux-wireguard.sh') -Raw) } else { $conf }
+    $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($what))) -replace '-'
+    $what = $null
     $doneFile = if ($linux) { "$(Get-GuestDrop $vm)/vpn-config.sha256" } else { $WgDoneFile }
     $done = if ($linux) { ((Invoke-Guest $vm "cat '$doneFile' 2>/dev/null" 60 -AllowFail) -join '').Trim() }
             else { ((Invoke-Guest $vm "Get-Content '$WgDoneFile' -EA 0" 60 -AllowFail) -join '').Trim() }
