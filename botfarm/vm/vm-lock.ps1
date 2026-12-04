@@ -59,14 +59,19 @@ $LineCount = 3
 $cover = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; TopMost = $false; ShowInTaskbar = $false
     StartPosition = 'Manual'; BackColor = [Drawing.Color]::Black; Opacity = 0.02; Cursor = [Windows.Forms.Cursors]::No }
 $strip = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; TopMost = $false; ShowInTaskbar = $false
-    StartPosition = 'Manual'; Height = 32 + $LineCount * 16 + 6; Width = 760; BackColor = $Moods.unknown }
+    StartPosition = 'Manual'; Height = 26; Width = 760; BackColor = $Moods.unknown; AutoScaleMode = 'None' }
+# Two sizes (user, 2026-12-04: on vm11 the strip covered the route recorder's strip on RuneLite's title bar):
+# with no bot lines (a person playing) only the one 26 px row, which stays within a Linux guest's top panel at the
+# usual window scale; with a bot's lines the log rows open below it.
+$RowHeight = 26
+$FullHeight = $RowHeight + 2 + $LineCount * 16 + 6
 $label = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::White; AutoSize = $false; Left = 8; Top = 0
-    Width = 552; Height = 30; TextAlign = 'MiddleLeft'; AutoEllipsis = $true
-    Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold); Text = "$Name - asking the planner..." }
-$btn = New-Object Windows.Forms.Button -Property @{ Left = 568; Top = 2; Width = 184; Height = 26; Text = 'Unlock (manual step)'
-    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White }
+    Width = 552; Height = $RowHeight; TextAlign = 'MiddleLeft'; AutoEllipsis = $true
+    Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold); Text = "$Name - asking the planner..." }
+$btn = New-Object Windows.Forms.Button -Property @{ Left = 568; Top = 2; Width = 184; Height = $RowHeight - 4; Text = 'Unlock (manual step)'
+    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8) }
 $logs = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::FromArgb(160, 232, 160); AutoSize = $false
-    Left = 4; Top = 32; Width = 752; Height = $LineCount * 16 + 2; BackColor = [Drawing.Color]::FromArgb(16, 16, 16)
+    Left = 4; Top = $RowHeight + 2; Width = 752; Height = $LineCount * 16 + 2; BackColor = [Drawing.Color]::FromArgb(16, 16, 16); Visible = $false
     Font = New-Object Drawing.Font('Consolas', 9); Padding = New-Object Windows.Forms.Padding(4, 1, 4, 1); Text = '' }
 $strip.Controls.AddRange(@($label, $btn, $logs))
 
@@ -107,7 +112,9 @@ function Show-State {
         $btn.Text = 'Done, lock again'
         $label.Text = "UNLOCKED (mouse reaches the VM)  |  $($state.headline)"
     }
-    $logs.Text = if ($state.lines.Count) { $state.lines -join "`n" } else { '(no lines from its bot yet)' }
+    $logs.Text = $state.lines -join "`n"
+    $full = $state.lines.Count -gt 0
+    if ($logs.Visible -ne $full) { $logs.Visible = $full; $strip.Height = if ($full) { $FullHeight } else { $RowHeight } }
 }
 
 $btn.Add_Click({
@@ -166,6 +173,9 @@ $timer.Add_Tick({
     if (-not $cover.Visible -and $state.locked) { $cover.Show() }
     if ($cover.Visible -and -not $state.locked) { $cover.Hide() }
     if (-not $strip.Visible) { $strip.Show() }
+    # (a form is made at least Windows' minimum window size, 39 px here: the height only sticks once it's shown)
+    $want = if ($logs.Visible) { $FullHeight } else { $RowHeight }
+    if ($strip.Height -ne $want) { $strip.Height = $want }
 })
 $script:gone = 0
 Show-State
