@@ -56,6 +56,11 @@
   .cbar span.vm { background: var(--ok); } .cbar span.other { background: #8889; }
   .cbar i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bad); }
   .capsay { margin-top: .5rem; }
+  .capkey { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; font-size: .85rem; margin-top: .45rem; }
+  .capkey i { display: inline-block; width: .8rem; height: .8rem; border-radius: 3px; vertical-align: -1px; margin-right: .3rem; }
+  .capkey i.other { background: #8889; }
+  .cbar span.untold { background: repeating-linear-gradient(45deg, #8889 0 3px, transparent 3px 6px); }
+  .cbar span + span { box-shadow: inset 1px 0 0 #0006; }
   .member .choices { display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
   /* sections fold (their open / closed state is kept per device) */
   details.sec > summary { list-style: none; cursor: pointer; }
@@ -319,9 +324,10 @@ function capBar(label, parts, total, mark, text) {
   // parts: [[value, class, title]], in total's units; mark: a line (the limit kept) at that value
   const pct = v => Math.max(0, Math.min(100, 100 * v / total));
   return `<div class="cap"><div class="caplabel"><b>${label}</b> <span class="muted">${text}</span></div><div class="cbar">` +
-    parts.filter(p => p[0] > 0).map(([v, c, t]) => `<span class="${c}" style="width:${pct(v).toFixed(1)}%" title="${esc(t)}"></span>`).join('') +
+    parts.filter(p => p[0] > 0).map(([v, c, t]) => `<span ${c.startsWith('#') ? `style="background:${c};` : `class="${c}" style="`}width:${pct(v).toFixed(1)}%" title="${esc(t)}"></span>`).join('') +
     (mark != null ? `<i style="left:${pct(mark).toFixed(1)}%" title="kept free above this"></i>` : '') + '</div></div>';
 }
+const VM_COLOURS = ['#43a047', '#1e88e5', '#ab47bc', '#fb8c00', '#00acc1', '#e53935', '#c0ca33', '#8d6e63'];
 function drawCapacity(o) {
   const g = v => v == null ? '?' : (+v).toFixed(v < 10 ? 1 : 0);
   const hosts = o.hosts.filter(h => h.capacity);
@@ -331,16 +337,28 @@ function drawCapacity(o) {
     const memUsed = (c.memory_gb ?? 0) - (c.memory_free_gb ?? 0);
     const memOther = Math.max(0, memUsed - c.vm_memory_gb);
     const diskOther = Math.max(0, (c.disk_gb ?? 0) - (c.disk_free_gb ?? 0) - c.vm_disk_gb);
+    // a colour per VM, the same in every bar and the key below them (user, 2026-12-04: which VM uses how much)
+    const vms = [...(c.vms || [])].sort((a, b) => a.name.localeCompare(b.name));
+    vms.forEach((v, i) => { v.colour = VM_COLOURS[i % VM_COLOURS.length]; });
+    const short = n => n.replace(/^wizard-eyes-/, '');
+    const each = (key, unit) => vms.map(v => [v[key] || 0, v.colour, `${v.name} ${g(v[key])}${unit}`]);
+    // (VirtualBox's processes the log didn't tie to a VM: still VMs' time, shown as "VMs, not told apart")
+    const cpuUntold = Math.max(0, (c.vm_cpu_pct ?? 0) - vms.reduce((s, v) => s + (v.cpu_pct || 0), 0));
     const bars = [
       c.cpu_pct == null ? '<div class="cap muted">CPU: measuring...</div>' :
-      capBar('CPU', [[c.vm_cpu_pct, 'vm', `VMs ${g(c.vm_cpu_pct)}%`], [cpuOther, 'other', `everything else ${g(cpuOther)}%`]], 100, c.cpu_ceiling,
+      capBar('CPU', [...each('cpu_pct', '%'), [cpuUntold > .5 ? cpuUntold : 0, 'untold',`VMs, not told apart ${g(cpuUntold)}%`],
+          [cpuOther, 'other', `everything else ${g(cpuOther)}%`]], 100, c.cpu_ceiling,
         `${g(c.cpu_pct)}% busy: VMs ${g(c.vm_cpu_pct)}%, the rest ${g(cpuOther)}% · ${c.cpus} threads, ${c.vm_cpus} given to VMs`),
       c.memory_gb == null ? '' :
-      capBar('Memory', [[c.vm_memory_gb, 'vm', `VMs ${g(c.vm_memory_gb)} GB`], [memOther, 'other', `other programs ${g(memOther)} GB`]], c.memory_gb,
+      capBar('Memory', [...each('memory_gb', ' GB'), [memOther, 'other', `other programs ${g(memOther)} GB`]], c.memory_gb,
         c.memory_gb - c.host_memory_gb, `${g(c.memory_free_gb)} of ${g(c.memory_gb)} GB free: VMs ${g(c.vm_memory_gb)} GB, other programs ${g(memOther)} GB`),
       c.disk_gb == null ? '' :
-      capBar('Disk', [[c.vm_disk_gb, 'vm', `VMs ${g(c.vm_disk_gb)} GB`], [diskOther, 'other', `other files ${g(diskOther)} GB`]], c.disk_gb,
+      capBar('Disk', [...each('disk_gb', ' GB'), [diskOther, 'other', `other files ${g(diskOther)} GB`]], c.disk_gb,
         c.disk_gb - c.disk_keep_gb, `${g(c.disk_free_gb)} of ${g(c.disk_gb)} GB free: VMs ${g(c.vm_disk_gb)} GB`)];
+    const key = '<div class="capkey">' + vms.map(v => `<span><i style="background:${v.colour}"></i><b>${esc(short(v.name))}</b> ` +
+        `<span class="muted">CPU ${v.cpu_pct == null ? '?' : g(v.cpu_pct) + '%'} (${v.cpus ?? '?'} cores) · ${g(v.memory_gb)} GB memory · ${g(v.disk_gb)} GB disk</span></span>`).join('') +
+      `<span><i class="other"></i><span class="muted">everything else on ${esc(h.name)}</span></span></div>`;
+    bars.push(key);
     const what = {cpu: 'CPU', memory: 'memory', disk: 'disk space'};
     const others = Object.entries(c.by).filter(([k]) => k !== c.limit).map(([k, n]) => `${what[k]} ${n}`).join(', ');
     const like = c.running ? `like the ${c.running} running` : 'of 4 GB (none running to measure)';

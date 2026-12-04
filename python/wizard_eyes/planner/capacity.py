@@ -9,6 +9,7 @@ the running ones, and what the PC keeps for itself, how many more fit and
 what runs out first. Windows only (an agent elsewhere reports no load)."""
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,18 +87,19 @@ class _Win:
             return None
         return self._n(idle), self._n(kern) + self._n(user)   # (kernel has idle in it)
 
-    def pids(self, names) -> List[int]:
+    def pids(self, names) -> Dict[int, int]:
+        """pid -> its parent's pid, for the processes with these names."""
         snap = self.k32.CreateToolhelp32Snapshot(2, 0)     # TH32CS_SNAPPROCESS
         if not snap or snap == self.wt.HANDLE(-1).value:
-            return []
-        out = []
+            return {}
+        out = {}
         try:
             e = self.Entry()
             e.dwSize = self.ct.sizeof(e)
             ok = self.k32.Process32FirstW(snap, self.ct.byref(e))
             while ok:
                 if e.szExeFile.lower() in names:
-                    out.append(e.th32ProcessID)
+                    out[e.th32ProcessID] = e.th32ParentProcessID
                 ok = self.k32.Process32NextW(snap, self.ct.byref(e))
         finally:
             self.k32.CloseHandle(snap)
@@ -130,6 +132,42 @@ def _folder_gb(folder: Path) -> float:
     return round(total / 2 ** 30, 1)
 
 
+_LOG_PID = re.compile(r'^[\d:.]+ Process ID: (\d+)\s*$', re.M)
+
+
+def _log_pid(folder: Optional[str]) -> Optional[int]:
+    """The VM's own process (its VBox.log says, near the top; VirtualBox's
+    processes hide their command lines, so nothing else names the VM)."""
+    if not folder:
+        return None
+    try:
+        with open(Path(folder) / 'Logs' / 'VBox.log', 'rb') as f:
+            head = f.read(16384).decode('utf-8', 'replace')
+    except OSError:
+        return None
+    m = _LOG_PID.search(head)
+    return int(m.group(1)) if m else None
+
+
+def _owners(parents: Dict[int, int], leaves: Dict[int, str]) -> Dict[int, str]:
+    """Each VM process's VM: the logged process, the ones it started and
+    the stubs that started it (VirtualBox's hardening: 3 a VM)."""
+    out = {}
+    for pid in parents:
+        p, seen = pid, 0
+        while p in parents and seen < 8:
+            if p in leaves:
+                out[pid] = leaves[p]
+                break
+            p, seen = parents[p], seen + 1
+    for leaf, vm in leaves.items():
+        p, seen = parents.get(leaf), 0
+        while p in parents and seen < 8:
+            out.setdefault(p, vm)
+            p, seen = parents[p], seen + 1
+    return out
+
+
 class Meter:
     """Keeps the last measurement (CPU load is a difference over time)."""
 
@@ -143,6 +181,7 @@ class Meter:
         self.wall = 0.0
         self.cpu_pct: Optional[float] = None
         self.vm_cpu_pct: Optional[float] = None
+        self.each_cpu: Dict[str, float] = {}    # vm -> its CPU %, smoothed
         self.configs: Dict[str, tuple] = {}     # vm -> (at, config)
         self.disks: Dict[str, tuple] = {}       # vm -> (at, GB)
         self.last: Optional[dict] = None
@@ -181,12 +220,14 @@ class Meter:
             self.disks[vm] = (now, gb)
         return gb
 
-    def _cpu(self, now: float):
+    def _cpu(self, leaves: Dict[int, str]):
+        """leaves: each running VM's own process (its log's) -> the VM."""
         if self.win is None:
             self.win = _Win()
         s = self.win.system()
+        parents = self.win.pids(VM_PROCESSES)
         procs = {}
-        for pid in self.win.pids(VM_PROCESSES):
+        for pid in parents:
             t = self.win.cpu(pid)
             if t is not None:
                 procs[pid] = t
@@ -196,10 +237,18 @@ class Meter:
             if d_total > 0:
                 load = 100.0 * (1 - d_idle / d_total)
                 # (VM processes' time over all CPUs' time: % of the PC)
-                vm = 100.0 * sum(t - self.procs.get(p, t)
-                                 for p, t in procs.items()) / d_total
+                used = {p: max(0, t - self.procs.get(p, t))
+                        for p, t in procs.items()}
+                vm = 100.0 * sum(used.values()) / d_total
                 self.cpu_pct = _smooth(self.cpu_pct, load)
-                self.vm_cpu_pct = _smooth(self.vm_cpu_pct, max(0.0, vm))
+                self.vm_cpu_pct = _smooth(self.vm_cpu_pct, vm)
+                owner = _owners(parents, leaves)
+                each = {name: 0.0 for name in leaves.values()}
+                for p, ticks in used.items():
+                    if owner.get(p) in each:
+                        each[owner[p]] += 100.0 * ticks / d_total
+                self.each_cpu = {n: _smooth(self.each_cpu.get(n), v)
+                                 for n, v in each.items()}
         self.sys, self.procs = s, procs
 
     def measure(self) -> Optional[dict]:
@@ -212,11 +261,7 @@ class Meter:
             if self.last is not None and now - self.at < EVERY:
                 return self.last
             self.at = now
-            try:
-                self._cpu(now)
-            except (OSError, AttributeError):
-                pass
-            vms, drive = [], None
+            vms, drive, leaves = [], None, {}
             try:
                 running = self._vbox().running()
             except (OSError, RuntimeError, subprocess.SubprocessError):
@@ -224,9 +269,19 @@ class Meter:
             for vm in running or []:
                 c = self._config(vm, now)
                 drive = drive or c.get('folder')
+                pid = _log_pid(c.get('folder'))
+                if pid:
+                    leaves[pid] = vm
                 vms.append({'name': vm, 'cpus': c.get('cpus'),
                             'memory_mb': c.get('memory_mb'),
                             'disk_gb': self._disk(vm, c.get('folder'), now)})
+            try:
+                self._cpu(leaves)
+            except (OSError, AttributeError):
+                pass
+            for v in vms:
+                if v['name'] in self.each_cpu:
+                    v['cpu_pct'] = round(self.each_cpu[v['name']], 1)
             out = {'vms': vms, 'at': round(now)}
             try:
                 # (the drive the VMs live on: a new one goes there too)
@@ -322,4 +377,9 @@ def room(info: Optional[dict]) -> Optional[dict]:
         'vm_disk_gb': round(sum((v.get('disk_gb') or 0) for v in vms), 1),
         'cpus': info.get('cpus'),
         'vm_cpus': sum((v.get('cpus') or 0) for v in vms),
+        # each running VM's share (its CPU: None until measured)
+        'vms': [{'name': v.get('name'), 'cpus': v.get('cpus'),
+                 'cpu_pct': v.get('cpu_pct'),
+                 'memory_gb': round((v.get('memory_mb') or 0) / 1024, 1),
+                 'disk_gb': v.get('disk_gb')} for v in vms],
     }
