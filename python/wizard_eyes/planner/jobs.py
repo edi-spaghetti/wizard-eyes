@@ -420,8 +420,8 @@ class Jobs:
         if show:
             if ((self.store.home(vm) or {}).get('vm_type')
                     or 'windows') != 'windows':
-                raise Refused('debug mode is Windows only: on Linux the bot '
-                              'reads the screen, so it would see the overlay')
+                raise Refused('debug mode is Windows only for now (no '
+                              'overlay on Linux yet)')
             args['show'] = show
         if action != 'stop' and code_mod.pinned(f):
             # the VM must have the farm's pinned code: deploy it first

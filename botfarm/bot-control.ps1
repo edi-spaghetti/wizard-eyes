@@ -33,7 +33,7 @@ if ($Show) {
     $sections = @($Show -split '\s+' | Where-Object { $_ })
     $bad = @($sections | Where-Object { $_ -notmatch '^[A-Za-z0-9_*^.-]{1,64}$' })
     if ($bad) { throw "not a section name: $($bad -join ', ')" }
-    if (Test-LinuxVm $Bot.Vm) { throw "debug mode is Windows only: on Linux the bot reads the screen, so it would see the overlay" }
+    if (Test-LinuxVm $Bot.Vm) { throw "debug mode is Windows only for now (no overlay on Linux yet)" }
     $Bot.Args = @($Bot.Args | Where-Object { $_ }) + '--show' + $sections
 }
 if ($Action -in 'start', 'restart') {

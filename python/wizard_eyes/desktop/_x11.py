@@ -3,12 +3,17 @@ See :mod:`wizard_eyes.desktop`.
 
 Windows are the window manager's client windows (EWMH _NET_CLIENT_LIST);
 their rectangle is the client area (the game window without the window
-manager's frame). Grabs read the screen (mss, MIT-SHM): X keeps no copy of
-a covered window, so as with the Windows desktop fallback, anything over
-the window is seen; the bots keep the client on top and maximised.
+manager's frame). A window grab reads the window's own contents, as on
+Windows (user, 2026-12-04): the window is redirected with the Composite
+extension (automatic: the server still draws it on the screen as before,
+compositor or not) and its pixmap read, so anything over it (an overlay, a
+menu) isn't in the image. Without Composite it falls back to reading the
+screen (mss, MIT-SHM), where anything over the window is seen.
 
 Each thread gets its own X connection (Xlib's aren't thread safe).
 """
+import ctypes
+import ctypes.util
 import logging
 import os
 import threading
@@ -262,9 +267,131 @@ def grab_screen(x1: int, y1: int, x2: int, y2: int) -> numpy.ndarray:
     return img
 
 
+class _XImage(ctypes.Structure):
+    _fields_ = [('width', ctypes.c_int), ('height', ctypes.c_int),
+                ('xoffset', ctypes.c_int), ('format', ctypes.c_int),
+                ('data', ctypes.c_void_p), ('byte_order', ctypes.c_int),
+                ('bitmap_unit', ctypes.c_int),
+                ('bitmap_bit_order', ctypes.c_int),
+                ('bitmap_pad', ctypes.c_int), ('depth', ctypes.c_int),
+                ('bytes_per_line', ctypes.c_int),
+                ('bits_per_pixel', ctypes.c_int)]
+
+
+_ZPIXMAP = 2
+_ALL_PLANES = 0xFFFFFFFF
+_libx11 = None
+_own_failed: Optional[str] = None
+"""Why a window's own contents can't be read here (then: the screen)."""
+_own_said = False
+
+
+class _CantHere(RuntimeError):
+    """This desktop can't give a window's own contents at all."""
+
+
+def _x11():
+    global _libx11
+    if _libx11 is None:
+        try:
+            lib = ctypes.CDLL(ctypes.util.find_library('X11')
+                              or 'libX11.so.6')
+        except OSError as e:
+            raise _CantHere(f'no libX11: {e}')
+        lib.XOpenDisplay.restype = ctypes.c_void_p
+        lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        lib.XGetImage.restype = ctypes.POINTER(_XImage)
+        lib.XGetImage.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+        lib.XDestroyImage.argtypes = [ctypes.POINTER(_XImage)]
+        _libx11 = lib
+    return _libx11
+
+
+def _own_contents(handle: int, x1: int, y1: int, x2: int, y2: int
+                  ) -> numpy.ndarray:
+    """An area of a window's own contents, whatever covers it (user,
+    2026-12-04): the window is redirected (Composite, automatic: the server
+    still shows it as before) and its pixmap read through libX11, as fast
+    as reading the screen. Raises if it can't be."""
+    from Xlib.ext import composite
+    win = _window(handle)
+    geo = win.get_geometry()
+    done = getattr(_local, 'redirected', None)
+    if done is None:
+        done = _local.redirected = set()
+    if handle not in done:
+        if not _display().has_extension('Composite'):
+            raise _CantHere('no Composite extension')
+        win.composite_redirect_window(composite.RedirectAutomatic)
+        done.add(handle)
+    # (named each time: a pixmap named before a resize or a remap is stale)
+    pixmap = win.composite_name_window_pixmap()
+    _display().sync()
+    try:
+        width, height = x2 - x1 + 1, y2 - y1 + 1
+        img = numpy.zeros((max(height, 0), max(width, 0), 4), numpy.uint8)
+        # (what lies past the window's edge is black, as off the screen)
+        sx1, sy1 = max(x1, 0), max(y1, 0)
+        sx2, sy2 = min(x2, geo.width - 1), min(y2, geo.height - 1)
+        if sx2 >= sx1 and sy2 >= sy1:
+            w, h = sx2 - sx1 + 1, sy2 - sy1 + 1
+            dpy = getattr(_local, 'xlib_display', None)
+            if dpy is None:
+                dpy = _local.xlib_display = _x11().XOpenDisplay(None)
+                if not dpy:
+                    raise _CantHere("libX11 can't open the display")
+            # (mss's error handler first: an X error then only marks this
+            # thread, where Xlib's own would end the process)
+            _mss()
+            ximg = _x11().XGetImage(dpy, pixmap.id, sx1, sy1, w, h,
+                                    _ALL_PLANES, _ZPIXMAP)
+            if not ximg:
+                try:
+                    from mss import linux as mss_linux
+                    mss_linux._ERROR.pop(threading.current_thread(), None)
+                except (ImportError, AttributeError):
+                    pass
+                raise RuntimeError('XGetImage failed')
+            try:
+                x = ximg.contents
+                if x.bits_per_pixel != 32:
+                    raise _CantHere(f'{x.bits_per_pixel} bits per pixel')
+                data = ctypes.string_at(x.data, x.bytes_per_line * h)
+                part = numpy.frombuffer(data, numpy.uint8).reshape(
+                    h, x.bytes_per_line // 4, 4)[:, :w]
+                img[sy1 - y1:sy2 - y1 + 1, sx1 - x1:sx2 - x1 + 1] = part
+            finally:
+                _x11().XDestroyImage(ximg)
+        img[..., 3] = 255
+        return img
+    finally:
+        pixmap.free()
+        _display().flush()
+
+
 def grab(handle: int, x1: int, y1: int, x2: int, y2: int) -> numpy.ndarray:
-    """An area of a window (coordinates relative to the window, inclusive),
-    read off the screen: see the module's note."""
+    """An area of a window's own contents (coordinates relative to the
+    window, inclusive), so anything drawn over the window isn't in the
+    image, as on Windows: see :func:`_own_contents`. Where that can't be
+    done (no Composite), read off the screen (said once)."""
+    global _own_failed, _own_said
+    if _own_failed is None:
+        try:
+            return _own_contents(handle, x1, y1, x2, y2)
+        except WindowError:
+            raise
+        except _CantHere as e:      # (for good: never on this desktop)
+            _own_failed = str(e)
+            logger.warning(f"Can't read windows by themselves here ({e}): "
+                           'reading the screen (anything over the window '
+                           'will be seen)')
+        except Exception as e:      # (this time: the window just changed?)
+            if not _own_said:
+                _own_said = True
+                logger.warning(f"Couldn't read the window by itself ({e!r}):"
+                               ' read off the screen this time')
     wx, wy, _, _ = window_rect(handle)
     return grab_screen(wx + x1, wy + y1, wx + x2, wy + y2)
 

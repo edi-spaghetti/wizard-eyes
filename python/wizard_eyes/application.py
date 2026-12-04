@@ -1566,14 +1566,11 @@ class Application(ABC):
         client in a transparent overlay the bot never sees (Windows; see
         :mod:`wizard_eyes.debug_overlay`)."""
         args = self.client.args
-        if not args.show or args.show_as != 'overlay':
+        if not args.show:
             return
         if not desktop.WINDOWS:
-            # (the bots read the screen there: they would see it)
             self.client.logger.warning(
-                'No debug overlay on Linux: the bot reads the screen there, '
-                'so it would see it. Use --show-as window for a window of '
-                'its own.')
+                'No debug overlay on Linux yet (--show ignored)')
             args.show = set()
             return
         try:
@@ -1587,7 +1584,7 @@ class Application(ABC):
     def show(self):
         """
         Show images per client args: what the draw calls drew (``--show``)
-        over the client in the debug overlay, or in a window of its own.
+        over the client, in the debug overlay.
         """
 
         # all subscribed draw calls can now be executed (on the client's
@@ -1599,13 +1596,9 @@ class Application(ABC):
                 self.client.logger.debug(f'Error in draw call: {e}')
 
         images = list()
-        if self.client.args.show:
-            if self.debug_overlay is not None:
-                self.debug_overlay.show(self.client.draw_img,
-                                        self.client._win_handle)
-            elif self.client.args.show_as == 'window' and \
-                    self.client.draw_img is not None:
-                images.append(('Client', self.client.draw_img))
+        if self.client.args.show and self.debug_overlay is not None:
+            self.debug_overlay.show(self.client.draw_img,
+                                    self.client._win_handle)
 
         if self.client.args.show_map:
             name = 'Map'

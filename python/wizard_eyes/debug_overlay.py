@@ -9,9 +9,9 @@ client's own window (:func:`wizard_eyes.desktop.grab`), not the screen, so
 the overlay changes nothing it reads or does. Watch it in the VM's window
 (Play by hand) or the planner's Screen.
 
-Windows only: on Linux the bots read the screen (X keeps no copy of a covered
-window), so they would see an overlay; ``--show-as window`` gives the old
-separate window there (it is read as well if it covers the client).
+Windows only for now: Linux bots read their window by itself too
+(Composite, :mod:`wizard_eyes.desktop._x11`), so an overlay there is
+possible, but none is written yet; ``--show`` is ignored there.
 
 Like :mod:`wizard_eyes.log_overlay` the overlay is its own process, fed
 through a pipe from a thread: drawing never waits on it, frames it can't keep

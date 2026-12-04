@@ -140,13 +140,7 @@ class Client(GameObject):
             help='debug mode: the sections to draw (e.g. "*bbox" "*state" '
                  'mouse, or one object\'s "<name>_bbox"): what the bot sees '
                  'and thinks, drawn over the game client in a transparent, '
-                 'click-through overlay the bot itself never sees '
-                 '(see --show-as).')
-        parser.add_argument(
-            '--show-as', choices=('overlay', 'window'), default='overlay',
-            help='where --show draws: "overlay" over the client (Windows), '
-                 'or "window", a copy of the client image in a window of '
-                 'its own (the old way).')
+                 'click-through overlay the bot itself never sees.')
 
         parser.add_argument(
             '--username',
@@ -315,14 +309,12 @@ class Client(GameObject):
     @property
     def draw_img(self):
         """What draw calls draw on (client image coordinates), made on first
-        use each frame: a transparent canvas for the debug overlay
-        (``--show-as overlay``), else a copy of the client image. Never the
-        client image itself: what the bot reads stays as grabbed."""
+        use each frame: a transparent canvas the size of the client image,
+        shown by the debug overlay (:mod:`wizard_eyes.debug_overlay`).
+        Never the client image itself: what the bot reads stays as
+        grabbed."""
         if self._draw_img is None and self._original_img is not None:
-            if getattr(self.args, 'show_as', 'overlay') == 'overlay':
-                self._draw_img = numpy.zeros_like(self._original_img)
-            else:
-                self._draw_img = self._original_img.copy()
+            self._draw_img = numpy.zeros_like(self._original_img)
         return self._draw_img
 
     @property

@@ -54,30 +54,17 @@ class TestFrames(unittest.TestCase):
 @unittest.skipIf(cv2 is None, 'needs OpenCV')
 class TestDrawImg(unittest.TestCase):
 
-    def client(self, show_as):
-        from types import SimpleNamespace
-
-        from wizard_eyes.client import Client
-        c = Client.__new__(Client)
-        c.args = SimpleNamespace(show_as=show_as)
-        c._original_img = numpy.full((10, 20, 4), 90, numpy.uint8)
-        c._draw_img = None
-        return c
-
     def test_the_overlay_canvas_is_transparent_and_the_bot_image_untouched(
             self):
-        c = self.client('overlay')
+        from wizard_eyes.client import Client
+        c = Client.__new__(Client)
+        c._original_img = numpy.full((10, 20, 4), 90, numpy.uint8)
+        c._draw_img = None
         cv2.rectangle(c.draw_img, (1, 1), (5, 5), (0, 0, 255), 1)
         self.assertEqual(int(c.original_img[1, 1, 2]), 90)
         self.assertEqual(c.draw_img[1, 1].tolist(), [0, 0, 255, 0])
         self.assertEqual(c.draw_img[8, 8].tolist(), [0, 0, 0, 0])
         self.assertIs(c.draw_img, c.draw_img)       # (one per frame)
-
-    def test_the_window_gets_a_copy(self):
-        c = self.client('window')
-        cv2.rectangle(c.draw_img, (1, 1), (5, 5), (0, 0, 255), 1)
-        self.assertEqual(int(c.original_img[1, 1, 2]), 90)
-        self.assertEqual(int(c.draw_img[1, 1, 2]), 255)
 
 
 if __name__ == '__main__':
