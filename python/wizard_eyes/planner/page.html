@@ -102,12 +102,14 @@
   /* the live screen of a VM */
   #screen { position: fixed; inset: 0; background: #000d; display: none; flex-direction: column;
     align-items: center; justify-content: center; z-index: 10; padding: .5rem; }
-  #screenwrap { max-width: 100%; max-height: calc(100% - 3rem); display: flex; justify-content: center; }
-  #screen img { max-width: 100%; max-height: 100%; object-fit: contain; background: #222; cursor: zoom-in; }
-  /* zoomed: the VM's own size, scrolled with a finger (a debug overlay's thin boxes, small text) */
-  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; display: block;
-    -webkit-overflow-scrolling: touch; }
-  #screen.zoom img { max-width: none; max-height: none; cursor: zoom-out; }
+  /* (its gestures are the page's own: pinch zooms, one finger moves about; see "zoom" below) */
+  #screenwrap { max-width: 100%; max-height: calc(100% - 3rem); display: flex; justify-content: center;
+    touch-action: none; }
+  #screen img { max-width: 100%; max-height: 100%; object-fit: contain; background: #222; cursor: zoom-in;
+    user-select: none; -webkit-user-select: none; }
+  /* zoomed: bigger than the screen, moved about with a finger (a debug overlay's thin boxes, small text) */
+  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; }
+  #screen.zoom img { max-width: none; max-height: none; flex-shrink: 0; margin: auto; cursor: grab; }
   #screen.zoom { background: #000; }
   #screen .bar { color: #fff; display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin-top: .4rem; }
   /* debug mode: which sections to draw */
@@ -261,7 +263,7 @@
 <details class="sec" data-sec="events" open><summary><h2>Recent events</h2></summary>
 <table id="events"><thead><tr><th>When</th><th>What</th><th></th></tr></thead><tbody></tbody></table>
 </details>
-<div id="screen"><div id="screenwrap"><img id="screenimg" alt="the VM's screen" title="tap: zoom in / out"></div>
+<div id="screen"><div id="screenwrap"><img id="screenimg" alt="the VM's screen" draggable="false" title="tap: zoom in / out; pinch (or Ctrl + wheel) to zoom; drag to move about"></div>
   <div class="bar"><b id="screenvm"></b> <span id="screenstate" class="muted"></span>
     <button id="screenzoom">Zoom in</button> <button id="screenturn" style="display:none">Turn</button>
     <button id="screenclose">Close</button></div></div>
@@ -965,8 +967,8 @@ function nextFrame() {
     const url = URL.createObjectURL(await r.blob());
     img.onload = () => {
       URL.revokeObjectURL(url);
-      // (zoomed in: centred once the sharp picture is in)
-      if (centreAt && full) { centreNow(); centreAt = null; }
+      // (zoomed in before there was a picture to size: sized now)
+      if (zs > 1 && !img.style.width) setZoom(zs);
     };
     img.src = url;
     document.getElementById('screenstate').textContent = new Date().toLocaleTimeString();
@@ -980,7 +982,7 @@ function showScreen(vm, zoom) {
   document.getElementById('screenstate').textContent = 'loading...';
   document.getElementById('screenimg').removeAttribute('src');
   document.getElementById('screen').style.display = 'flex';
-  setZoom(!!zoom);
+  setZoom(zoom ? ZTAP : 1);
   // (the turn button: the app turns the phone, for a wide screen)
   document.getElementById('screenturn').style.display = APP_BRIDGE && APP_BRIDGE.rotate ? '' : 'none';
   // (Android's back button closes it, in the app or the browser)
@@ -992,30 +994,109 @@ function closeScreen() {
   if (!screenVm) return;
   if (history.state && history.state.screen) history.back(); else hideScreen();
 }
-function setZoom(on) {
-  document.getElementById('screen').classList.toggle('zoom', on);
+// zoom (user, 2026-12-04: pinch to zoom on the phone; one finger moves about while zoomed in):
+// zs = how many times the fitted size; 1 = the whole screen fitted. A tap or the button: in to ZTAP / out.
+let zs = 1;
+const ZMAX = 8, ZTAP = 3;
+function fitWidth() {
+  // the picture's width fitted in the overlay (as #screenwrap's max-width / max-height size it)
+  const scr = document.getElementById('screen'), img = document.getElementById('screenimg');
+  if (!img.naturalWidth || !img.naturalHeight) return 0;
+  const cs = getComputedStyle(scr), rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const w = scr.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const h = scr.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 3 * rem;
+  return Math.max(1, Math.min(w, h * img.naturalWidth / img.naturalHeight));
+}
+// at: the point on the page that stays put ([x, y], default the middle); frac: the spot of the
+// picture to put there ([0-1, 0-1], default what is under it now)
+function setZoom(s, at, frac) {
+  const scr = document.getElementById('screen'), wrap = document.getElementById('screenwrap');
+  const img = document.getElementById('screenimg');
+  s = Math.min(ZMAX, Math.max(1, s || 1));
+  const w0 = wrap.getBoundingClientRect(), r0 = img.getBoundingClientRect();
+  const ax = at ? at[0] : w0.left + w0.width / 2, ay = at ? at[1] : w0.top + w0.height / 2;
+  const clamp = v => Math.min(1, Math.max(0, v));
+  const fx = frac ? frac[0] : r0.width ? clamp((ax - r0.left) / r0.width) : .5;
+  const fy = frac ? frac[1] : r0.height ? clamp((ay - r0.top) / r0.height) : .5;
+  zs = s;
+  const on = s > 1;
+  scr.classList.toggle('zoom', on);
   document.getElementById('screenzoom').textContent = on ? 'Zoom out' : 'Zoom in';
+  const fw = fitWidth();
+  img.style.width = on && fw ? `${fw * s}px` : '';
+  if (!on || !fw) return;
+  const r1 = img.getBoundingClientRect();
+  wrap.scrollLeft += r1.left - (ax - fx * r1.width);
+  wrap.scrollTop += r1.top - (ay - fy * r1.height);
 }
 function toggleZoom(e) {
-  const scr = document.getElementById('screen'), img = document.getElementById('screenimg');
-  const on = !scr.classList.contains('zoom');
-  // (zooming in on a tap: centre on where it was tapped)
-  const fx = e && e.target === img && img.width ? e.offsetX / img.width : .5;
-  const fy = e && e.target === img && img.height ? e.offsetY / img.height : .5;
-  setZoom(on);
-  centreAt = on ? [fx, fy] : null;
-  if (on) requestAnimationFrame(centreNow);
+  // (zooming in on a tap: in on where it was tapped)
+  if (zs > 1) setZoom(1);
+  else setZoom(ZTAP, e ? [e.clientX, e.clientY] : null);
 }
-let centreAt = null;
-function centreNow() {
-  if (!centreAt) return;
+// the gestures: pointers (fingers, or a mouse) on the picture; the browser's own pinch and scroll are off
+// there (touch-action: none) so a pinch zooms the picture, not the page
+{
   const wrap = document.getElementById('screenwrap'), img = document.getElementById('screenimg');
-  wrap.scrollLeft = centreAt[0] * img.width - wrap.clientWidth / 2;
-  wrap.scrollTop = centreAt[1] * img.height - wrap.clientHeight / 2;
+  const ptrs = new Map();
+  let pinch = null, drag = null, moved = 0;
+  const two = () => {
+    const [a, b] = [...ptrs.values()];
+    return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1]))];
+  };
+  const startDrag = () => {
+    const [p] = [...ptrs.values()];
+    drag = p ? [p[0], p[1], wrap.scrollLeft, wrap.scrollTop] : null;
+  };
+  wrap.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    if (ptrs.size === 1) { moved = 0; pinch = null; startDrag(); }
+    else if (ptrs.size === 2) {
+      const [x, y, d] = two(), r = img.getBoundingClientRect();
+      pinch = {d, s: zs, f: r.width ? [(x - r.left) / r.width, (y - r.top) / r.height] : [.5, .5]};
+      drag = null; moved = Infinity;   // (a pinch is never a tap)
+    }
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && ptrs.size >= 2) {
+      // (the spot under the fingers stays under them: pinch and move about in one go)
+      const [x, y, d] = two();
+      setZoom(pinch.s * d / pinch.d, [x, y], pinch.f);
+    } else if (drag && ptrs.size === 1) {
+      const dx = e.clientX - drag[0], dy = e.clientY - drag[1];
+      moved = Math.max(moved, Math.hypot(dx, dy));
+      if (zs > 1) { wrap.scrollLeft = drag[2] - dx; wrap.scrollTop = drag[3] - dy; }
+    }
+  });
+  const up = e => {
+    if (!ptrs.delete(e.pointerId)) return;
+    if (pinch && ptrs.size < 2) {
+      pinch = null;
+      if (zs < 1.15) setZoom(1);   // (pinched back to about the whole screen: fitted)
+      startDrag();                 // (the finger left on carries on moving it about)
+    }
+    if (!ptrs.size) {
+      if (e.type === 'pointerup' && moved < 8 && e.target === img) toggleZoom(e);
+      drag = null;
+    }
+  };
+  wrap.addEventListener('pointerup', up);
+  wrap.addEventListener('pointercancel', up);
+  wrap.addEventListener('lostpointercapture', up);
+  // (a computer: Ctrl + wheel, as a touchpad's pinch comes, zooms; the wheel alone scrolls)
+  wrap.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setZoom(zs * Math.exp(-e.deltaY / 300), [e.clientX, e.clientY]);
+  }, {passive: false});
+  // (the phone turned: the same zoom, fitted to the new size)
+  window.addEventListener('resize', () => { if (screenVm && zs > 1) setZoom(zs); });
 }
 document.getElementById('screenclose').addEventListener('click', closeScreen);
 document.getElementById('screenzoom').addEventListener('click', () => toggleZoom());
-document.getElementById('screenimg').addEventListener('click', toggleZoom);
 document.getElementById('screenturn').addEventListener('click', () => APP_BRIDGE.rotate());
 document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') closeScreen(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeScreen(); closeDebug(); } });
