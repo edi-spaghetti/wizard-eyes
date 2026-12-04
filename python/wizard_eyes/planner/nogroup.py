@@ -75,6 +75,9 @@ def definition(port: int, repo: Optional[str],
                         'width': 1920, 'height': 1200},
         'roles': {},
         'groups': {},
+        # (the farm's Telegram, as every group has: setup asks for the same
+        # credentials here as in any group, user 2026-12-04)
+        'alerts': {'telegram': 'wizard_eyes.botfarm.alerts'},
     }
     if repo:
         d['repo'] = repo

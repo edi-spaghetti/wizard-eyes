@@ -197,6 +197,88 @@ def overview(store: PlannerStore) -> dict:
             'events': store.events(limit=50)}
 
 
+def _clock(at: Optional[float]) -> Optional[str]:
+    if not at:
+        return None
+    import datetime as dt
+    t = dt.datetime.fromtimestamp(at)
+    days = (t.date() - dt.date.today()).days
+    return t.strftime('%H:%M') + ('' if days <= 0 else ' tomorrow'
+                                  if days == 1 else t.strftime(' %a'))
+
+
+def vm_overlay(store: PlannerStore, vm: str) -> dict:
+    """What the VM window's strip shows (botfarm\\vm\\vm-lock.ps1, user
+    2026-12-04: one overlay with the mouse lock button and what the bot is
+    doing, its scheduled breaks made clear): ``headline`` (one line),
+    ``mood`` (working / resting / paused / stopped / problem / hand / idle)
+    and ``line`` (the bot's latest status / step, for the strip's own
+    history)."""
+    now = store.clock()
+    v = store.vm(vm) or {}
+    h = store.home(vm)
+    out = {'vm': vm, 'bot': bool(h), 'account': (h or {}).get('account'),
+           'phase': (h or {}).get('phase'), 'group': (h or {}).get('farm'),
+           'hand': jobs_mod.hand_state(store, vm, v.get('state') == 'running'),
+           'line': None, 'role': None, 'state': None}
+    if not h:
+        out.update(mood='idle', headline='no bot lives here')
+        return out
+    bots = store.bots()
+    running, latest = None, None
+    for r in h.get('roles') or []:
+        entry = bots.get(r) or {}
+        seen = max(float(entry.get('alive') or 0),
+                   float(entry.get('updated') or 0))
+        heard = bool(seen) and now - seen <= SILENT_AFTER
+        st = (entry.get('state') or {})
+        cand = {'role': r, 'heard': heard, 'seen': seen,
+                'state': st.get('state'), 'reason': st.get('reason'),
+                'step': (entry.get('step') or {}).get('name'),
+                'beat': (entry.get('heartbeat') or {}).get('line')}
+        if latest is None or seen > latest['seen']:
+            latest = cand
+        if heard and cand['state'] not in ('stopping', 'failed', 'banned'):
+            running = cand
+    shown = running or latest
+    if shown:
+        out.update(role=shown['role'], state=shown['state'],
+                   line=shown['beat'] or shown['step'])
+    blocks = h.get('schedule')
+    plan = schedule_mod.state_at(blocks, vm, now) if blocks else None
+    who = h.get('account') or vm
+    if out['hand'] == 'playing':
+        out.update(mood='hand', headline=f'{who}: played by hand'
+                   + (f" ({running['role']} paused)" if running else ''))
+    elif running and running['state'] == 'resting':
+        out.update(mood='resting', headline=f"{who}: resting"
+                   + (f" ({running['reason']})" if running['reason'] else ''))
+    elif running and running['state'] == 'paused':
+        out.update(mood='paused', headline=f'{who}: paused'
+                   + (f" ({running['reason']})" if running['reason'] else ''))
+    elif running:
+        out.update(mood='working', headline=f"{who}: {running['state'] or 'running'}"
+                   + (f" - {running['step']}" if running['step'] else '')
+                   + (f" · play time till {_clock(plan['until'])}"
+                      if plan and plan['playing'] and plan['until'] else ''))
+    elif plan and not plan['playing']:
+        out.update(mood='resting',
+                   headline=f'{who}: SCHEDULED BREAK'
+                   + (f" - back at {_clock(plan['until'])}"
+                      if plan['until'] else ''))
+    elif h.get('phase') != 'bot':
+        out.update(mood='idle', headline=f"{who}: phase {h.get('phase')} "
+                   '(no scripts run)')
+    elif latest and latest['state'] in ('failed', 'banned'):
+        out.update(mood='problem', headline=f"{who}: {latest['state']}"
+                   + (f" ({latest['reason']})" if latest['reason'] else ''))
+    else:
+        out.update(mood='stopped', headline=f'{who}: not running')
+    out['play_until'] = plan['until'] if plan and plan['playing'] else None
+    out['back_at'] = plan['until'] if plan and not plan['playing'] else None
+    return out
+
+
 def create_app(store: PlannerStore, token: Optional[str] = None,
                watcher=None, loop=None, claims=None) -> FastAPI:
     app = FastAPI(title='wizard-eyes planner', version=str(VERSION),
@@ -636,6 +718,11 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             return JSONResponse({'error': str(e)}, 409)
         return Response(jpeg, media_type='image/jpeg',
                         headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/vms/{vm}/overlay')
+    async def api_vm_overlay(vm: str):
+        """What the VM window's strip says (:func:`vm_overlay`)."""
+        return await call(vm_overlay, store, vm)
 
     @app.post('/api/vms/{vm}/hand/{action}')
     async def api_vm_hand(vm: str, action: str, request: Request):

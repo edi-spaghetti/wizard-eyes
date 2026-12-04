@@ -747,6 +747,9 @@ function drawFarm(o) {
         (busyJob ? '' : ` <button data-role-act="${esc(r.name)}" data-action="restart" title="restart it as usual (no overlay)">End debug</button>`) : '';
       return `<b>${esc(r.label || r.name)}</b>${r.diagnostic ? ' <span class="muted">(diagnostic)</span>' : ''} ${st}${btn}${debugging}${step}${chores}`;
     }).join('<br>');
+    // a scheduled break said plainly (user, 2026-12-04)
+    const onBreak = b && b.play_now && !b.play_now.playing && !runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
+    const breakNote = onBreak ? `<br><span class="warn">scheduled break${b.play_now.until ? ', back at ' + new Date(b.play_now.until * 1000).toLocaleTimeString([], {weekday: new Date(b.play_now.until * 1000).toDateString() === new Date().toDateString() ? undefined : 'short', hour: '2-digit', minute: '2-digit'}) : ''}</span>` : '';
     const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
     const here = v.state && !v.template && (!v.host || v.host === o.this_host);
     const canSee = here && v.state === 'running';
@@ -774,7 +777,7 @@ function drawFarm(o) {
       vmState + powerBtn + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
       b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`
         : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,
-      b ? esc(b.farm) : '', doing || (b ? '<span class="muted">-</span>' : ''), heard];
+      b ? esc(b.farm) : '', doing ? doing + breakNote : breakNote ? breakNote.slice(4) : (b ? '<span class="muted">-</span>' : ''), heard];
   });
   if (!busy('farmgroups')) rows('farmgroups', o.farm_groups || [], g => [
     `<b>${esc(g.name)}</b>${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
