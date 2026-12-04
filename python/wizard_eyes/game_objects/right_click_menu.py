@@ -16,6 +16,11 @@ class RightClickMenu(GameObject):
     PATH_TEMPLATE = '{root}/data/game_screen/menus/right_click/{name}.npy'
     MAX_DX = 300
     MAX_DY = 150
+    MAX_CANDIDATES = 3
+    """Top-left corners followed up per frame (best scores first)."""
+    LOCATE_SECONDS = 3.0
+    """A menu not seen this long after the right click never opened (the
+    click missed, or the client isn't showing the game): forget it."""
 
     BG_COLOUR = (71, 84, 93, 255)
     """Background colour of all menus. It doesn't seem to get
@@ -30,6 +35,7 @@ class RightClickMenu(GameObject):
         self.x = x
         self.y = y
         self.items: List[MenuItem] = []
+        self._looking_since = None
         self.load_templates(['top_left', 'bottom_right'])
 
         # invert the templates to get a better match
@@ -61,23 +67,35 @@ class RightClickMenu(GameObject):
         if self.x == -1 or self.y == -1:
             return False
 
-        # find the top left, should be close to the x, y coords
+        # find the top left: the menu opens around the click, so its top
+        # left corner is above and left of it (the search area used to run
+        # to the client's bottom and right edges: on a screen with no menu,
+        # e.g. logged out, many false corners, each followed up, made frames
+        # take 10-20 s; 2026-11-30)
         cx1, cy1, cx2, cy2 = self.client.get_bbox()
+        th, tw = self.templates['top_left'].shape[:2]
         x1 = max(self.x - self.MAX_DX, cx1)
         y1 = max(self.y - self.MAX_DY, cy1)
-        x2 = min(self.x + self.MAX_DX, cx2)
-        y2 = cy2  # could be a very long list to bottom of client
+        x2 = min(self.x + tw, cx2)
+        y2 = min(self.y + th, cy2)
+        if x2 - x1 + 1 < tw or y2 - y1 + 1 < th:
+            return False
 
         img = self.client.get_img_at((x1, y1, x2, y2))
         img = cv2.bitwise_not(img)
 
         matches = cv2.matchTemplate(
             img, self.templates['top_left'], cv2.TM_SQDIFF_NORMED)
-        my, mx = numpy.where(matches <= 0.01)
-        if len(my) > 1:
-            self.logger.warning('More than one TL bounding box detected')
+        # (bounded both ways: a NaN / -inf score must never count as a match)
+        my, mx = numpy.where(numpy.isfinite(matches) &
+                             (matches >= -0.01) & (matches <= 0.01))
+        if len(my) > self.MAX_CANDIDATES:
+            self.logger.warning(
+                f'{len(my)} right-click menu corners found; '
+                f'trying the best {self.MAX_CANDIDATES}')
+        best = numpy.argsort(matches[my, mx])[:self.MAX_CANDIDATES]
 
-        for x01, y01 in zip(mx, my):
+        for x01, y01 in zip(mx[best], my[best]):
 
             # find bottom right relative to top left
             a = x1 + x01
@@ -145,13 +163,23 @@ class RightClickMenu(GameObject):
         self.clear_bbox()
         self.items = []
         self.located = False
+        self._looking_since = None
 
     def update(self):
 
         if not self.located and self.x != -1 and self.y != -1:
+            if self._looking_since is None:
+                self._looking_since = self.client.time
             result = self.locate()
             if not result:
+                if self.client.time - self._looking_since > \
+                        self.LOCATE_SECONDS:
+                    self.logger.warning(
+                        f'No right-click menu at {self.x, self.y} after '
+                        f'{self.LOCATE_SECONDS:.0f}s; forgetting it')
+                    self.reset()
                 return
+            self._looking_since = None
 
         # moving the mouse outside context box destroys it
         if (not self.is_inside(*self.client.screen.mouse_xy) and
