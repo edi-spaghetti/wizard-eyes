@@ -147,6 +147,15 @@ class StatusStrip:
         self.window.geometry(f'{width}x{self.HEIGHT}'
                              f'+{x1 + self.LEFT}+{y1 + 1}')
 
+    def sync_state(self, text: str, colour: str):
+        """The Sync button's own label (Syncing... / Synced / Not synced)."""
+        if self.sync_button is None:
+            return
+        try:
+            self.sync_button.config(text=text, bg=colour)
+        except Exception:
+            pass
+
     def show(self, text: str, ok: bool = True, paused: bool = False):
         if self.window is None:
             return
@@ -211,6 +220,9 @@ class Recorder:
         self.skills_seen = ''
         self.last_capture = 0.0
         self.sync_requested = False
+        self.sync_note = None
+        """(text, ok, until): the last Sync's outcome, shown on the strip."""
+        self.panel_result = ''
         self.last_signal = ''
         self.strip = None if args.no_overlay else StatusStrip(
             self.client, on_pause=self.toggle_pause, on_sync=self.request_sync)
@@ -220,6 +232,11 @@ class Recorder:
         if the Skills tab is open) and ask for the route page update."""
         self.sync_requested = True
         self.last_panel_check = 0.0
+        self.sync_note = ('Syncing levels: reading the Skills tab...', True,
+                          time.time() + 30)
+        if self.strip:
+            self.strip.sync_state('Syncing...', '#7a6a20')
+            self.strip.show(self.status(), ok=True, paused=self.paused)
 
     def signal(self, event: str):
         """Tell the listener on the host (``--notify``) that the route page
@@ -331,6 +348,10 @@ class Recorder:
     def step(self):
         now = time.time()
         if self.paused:
+            if self.sync_requested:
+                self.panel_result = 'paused'
+                self.sync_done()
+                self.sync_requested = False
             return
         if self.lost and now - self.last_attempt < LOST_RETRY:
             return      # (looking for the overlay again is slow)
@@ -342,6 +363,8 @@ class Recorder:
             new_levels = self.check_panel()
             if new_levels or self.sync_requested:
                 self.signal('skills' if new_levels else 'sync')
+            if self.sync_requested:
+                self.sync_done()
             self.sync_requested = False
         if raw is not None:
             self.last_read = now
@@ -372,12 +395,40 @@ class Recorder:
                     self.last_state = state
                     self.write(event='state', state=state)
 
+    def sync_done(self):
+        """Say on the strip (and on the button) how the Sync went."""
+        res, now = self.panel_result, time.time()
+        if res in ('new', 'same'):
+            lv = json.loads(self.skills_seen) if self.skills_seen else {}
+            text = (f'Levels synced: total {lv.get("total", "?")}, Attack '
+                    f'{lv.get("attack", "?")}, Strength {lv.get("strength", "?")}, '
+                    f'Defence {lv.get("defence", "?")}. The route page picks them '
+                    f'up within a minute.')
+            if res == 'same':
+                text = 'No change since the last sync: ' + text[len('Levels synced: '):]
+            self.sync_note = (text, True, now + 20)
+            if self.strip:
+                self.strip.sync_state('Synced \u2713', '#2f7d3e')
+        else:
+            why = {'not-skills': 'open the Skills tab, then press Sync levels',
+                   'paused': 'the recorder is paused (press Resume first)',
+                   'no-panel': "couldn't find the tab buttons (is the game "
+                               'window showing?)',
+                   'unreadable': "couldn't read every level (a picture was "
+                                 'saved to learn from)'}.get(res, res or 'unknown')
+            self.sync_note = (f'Not synced: {why}.', False, now + 20)
+            if self.strip:
+                self.strip.sync_state('Not synced', '#8a2f25')
+        self.client.logger.info('Route recorder: ' + self.sync_note[0])
+
     def check_panel(self) -> bool:
         """Skills tab open: read the levels; new levels go into the
         recording and ``data/routes/skills.json`` (for the route page)."""
         try:
             tab = self.panel.open_tab(self.client.original_img)
             if tab != 'skills':
+                self.panel_result = 'no-panel' if tab is None and \
+                    self.panel.origin is None else 'not-skills'
                 return False
             img = self.client.original_img
             # keep a picture of the tab for new digit templates: on the
@@ -394,12 +445,16 @@ class Recorder:
             levels = self.panel.read_skills(img)
         except Exception as e:
             self.client.logger.debug(f'Route recorder: panel: {e!r}')
+            self.panel_result = repr(e)
             return False
         if not levels:
+            self.panel_result = 'unreadable'
             return False
         key = json.dumps(levels, sort_keys=True)
         if key == self.skills_seen:
+            self.panel_result = 'same'
             return False
+        self.panel_result = 'new'
         self.skills_seen = key
         self.write(event='skills', levels=levels)
         path = os.path.join(os.path.dirname(os.path.abspath(self.path)),
@@ -414,6 +469,12 @@ class Recorder:
         return True
 
     def status(self) -> str:
+        if self.sync_note and time.time() < self.sync_note[2]:
+            return self.sync_note[0]
+        if self.sync_note:
+            self.sync_note = None
+            if self.strip:
+                self.strip.sync_state('Sync levels', '#2f5d3a')
         mins = int((time.time() - self.started) // 60)
         if self.paused:
             return f'PAUSED {mins}m  (nothing is recorded)'
@@ -441,8 +502,10 @@ class Recorder:
                 t = time.time()
                 self.step()
                 if self.strip:
-                    self.strip.show(self.status(), ok=not self.lost,
-                                    paused=self.paused)
+                    note = self.sync_note
+                    self.strip.show(self.status(),
+                                    ok=note[1] if note else not self.lost,
+                                    paused=self.paused and not note)
                 if t - last_status >= 30:
                     last_status = t
                     log.info('Route recorder: ' + self.status())

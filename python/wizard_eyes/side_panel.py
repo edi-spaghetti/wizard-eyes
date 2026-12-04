@@ -10,6 +10,9 @@ window size, local only):
   and the Skills panel's cells relative to the strip.
 - A tab is open when its button has the red background the game draws
   behind the selected tab.
+- The game puts the tab buttons in two rows of seven when the game area is
+  narrow (RuneLite's side bar open) and in one row of fourteen when it's
+  wide: the strip's first row alone finds the one-row layout (``wide``).
 """
 import json
 import os
@@ -55,6 +58,13 @@ def yellow_text(img: numpy.ndarray) -> numpy.ndarray:
 
 class PanelReader:
 
+    ROW_PITCH = 70
+    """The two rows of tab buttons are this far apart (layout.json)."""
+    CELL_SHIFT = (0, -5)
+    """A cell found by its shape is this far from layout.json's fixed cell."""
+    ROW_SHIFT = 7 * 66
+    """One row: the second row's buttons follow the first's, this far on."""
+
     def __init__(self, client, layout: str = LAYOUT):
         self.client = client
         self.dir = os.path.join(get_root(), 'data', 'side_panel', layout)
@@ -63,7 +73,11 @@ class PanelReader:
             self.layout = json.load(f)
         strip = cv2.imread(os.path.join(self.dir, 'tab_strip.png'))
         self.strip = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+        # the first row of buttons (the strip is two rows, ROW_PITCH apart)
+        self.row = self.strip[:self.ROW_PITCH - 8]
+        self.wide = False
         self.origin: Optional[Tuple[int, int]] = None
+        self.cells_at: Optional[Tuple[int, int]] = None
         self.glyphs = None
         path = os.path.join(self.dir, 'skill_glyphs.npz')
         if os.path.exists(path):
@@ -91,8 +105,10 @@ class PanelReader:
         if self.cell is None or self.origin is None:
             return []
         ox, oy = self.origin
-        x1, y1 = max(0, ox), max(0, oy - 560)
-        area = img[y1:oy, x1:ox + 470, :3]
+        x1, y1 = max(0, ox), max(0, oy - 620)
+        # (one row: the panel stands over the right end of the row)
+        x2 = img.shape[1] if self.wide else ox + 470
+        area = img[y1:oy, x1:x2, :3]
         if area.shape[0] < self.cell.shape[0] or \
                 area.shape[1] < self.cell.shape[1]:
             return []
@@ -113,6 +129,7 @@ class PanelReader:
         # row by row: rows are a cell height apart
         top = min(p[1] for p in found)
         found.sort(key=lambda p: (round((p[1] - top) / h), p[0]))
+        self.cells_at = found[0]
         return found
 
     def read_number(self, mask: numpy.ndarray) -> str:
@@ -136,11 +153,25 @@ class PanelReader:
         h, w = gray.shape
         # bottom right quarter only (the strip is there in every layout)
         x0, y0 = w // 2, h // 2
-        res = cv2.matchTemplate(gray[y0:, x0:], self.strip,
-                                cv2.TM_CCOEFF_NORMED)
-        _, best, _, (mx, my) = cv2.minMaxLoc(res)
-        self.origin = (x0 + mx, y0 + my) if best >= MATCH else None
+        self.origin, self.cells_at = None, None
+        for template, wide in ((self.strip, False), (self.row, True)):
+            area = gray[y0:, x0:]
+            if area.shape[0] < template.shape[0] or \
+                    area.shape[1] < template.shape[1]:
+                continue
+            res = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+            _, best, _, (mx, my) = cv2.minMaxLoc(res)
+            if best >= MATCH:
+                self.origin, self.wide = (x0 + mx, y0 + my), wide
+                break
         return self.origin is not None
+
+    def button(self, name: str) -> Tuple[int, int]:
+        """A tab button's centre from the strip's origin."""
+        cx, cy = self.layout['buttons'][name]
+        if self.wide and cy >= self.ROW_PITCH:
+            cx, cy = cx + self.ROW_SHIFT, cy - self.ROW_PITCH
+        return cx, cy
 
     def open_tab(self, img: numpy.ndarray) -> Optional[str]:
         """Name of the open tab (e.g. 'skills', 'inventory'), or None."""
@@ -148,7 +179,8 @@ class PanelReader:
             return None
         ox, oy = self.origin
         half = self.layout['button_half']
-        for name, (cx, cy) in self.layout['buttons'].items():
+        for name in self.layout['buttons']:
+            cx, cy = self.button(name)
             cell = img[oy + cy - half[1]:oy + cy + half[1],
                        ox + cx - half[0]:ox + cx + half[0]]
             if cell.size and red_background(cell):
@@ -261,7 +293,12 @@ class PanelReader:
         if not cells or self.origin is None or self.client.ocr is None:
             return {}
         ox, oy = self.origin
-        x1, y1 = ox + cells['x'], oy + cells['y']
+        if self.cells_at is not None:
+            x1, y1 = self.cells_at
+        elif self.wide:
+            return {}       # (the fixed places are for the two-row layout)
+        else:
+            x1, y1 = ox + cells['x'], oy + cells['y']
         cw, ch = cells['w'], cells['h']
         part = cells['level_box']     # where the "base level" number sits
         levels = dict(known)
@@ -312,6 +349,14 @@ class PanelReader:
         if not box:
             return None
         ox, oy = self.origin
+        if self.cells_at is not None:
+            # (the box is given from the strip's origin in the two-row
+            # layout: move it to where the cells actually are)
+            s = self.layout['skills']
+            ox = self.cells_at[0] - self.CELL_SHIFT[0] - s['x']
+            oy = self.cells_at[1] - self.CELL_SHIFT[1] - s['y']
+        elif self.wide:
+            return None
         crop = img[oy + box[1]:oy + box[3], ox + box[0]:ox + box[2], :3]
         # (light writing on black: not quite the levels' yellow)
         mask = ((crop[..., 1] > 150) & (crop[..., 2] > 150)).astype(
