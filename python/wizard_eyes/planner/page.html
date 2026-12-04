@@ -48,6 +48,14 @@
   .card { border: 1px solid #8886; border-radius: 6px; padding: .6rem .8rem; margin: .5rem 0; }
   .row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; margin: .3rem 0; }
   .member { border-left: 3px solid var(--ok); padding: .3rem .6rem; margin: .5rem 0; }
+  /* a host's capacity: CPU, memory, disk bars (VMs green, the rest grey; the line: what's kept free) */
+  .capcard { overflow-wrap: anywhere; } .capcard .row { margin-top: 0; }
+  .cap { margin: .35rem 0; }
+  .caplabel { font-size: .85rem; }
+  .cbar { position: relative; display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: #8882; margin-top: 2px; }
+  .cbar span.vm { background: var(--ok); } .cbar span.other { background: #8889; }
+  .cbar i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bad); }
+  .capsay { margin-top: .5rem; }
   .member .choices { display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
   /* sections fold (their open / closed state is kept per device) */
   details.sec > summary { list-style: none; cursor: pointer; }
@@ -186,6 +194,7 @@
 <div id="blackout"></div>
 <div id="problems"></div>
 <details class="sec main" data-sec="vms" open><summary><h2>VMs and bots</h2></summary>
+<div id="capacity"></div>
 <table id="farmvms"><thead><tr><th>VM</th><th>VM state</th><th>Bot</th><th>Group</th><th>Doing</th><th>Heard</th></tr></thead><tbody></tbody></table>
 </details>
 <details class="sec main" data-sec="loop" open><summary><h2>Group loop</h2></summary>
@@ -298,7 +307,56 @@ async function api(method, path, body) {
 }
 const opts = (list, cur, none) => (none !== undefined ? `<option value=""${cur ? '' : ' selected'}>${esc(none)}</option>` : '') +
   list.map(x => `<option${x === cur ? ' selected' : ''}>${esc(x)}</option>`).join('');
-const busy = id => document.querySelector(`#${id}`).contains(document.activeElement);
+// (a field being typed in or picked from: not redrawn under the person. A button keeps the focus after a click, and
+// counted it held its table still, so a Remove seemed to do nothing until something else was clicked: user, 2026-12-04)
+const busy = id => {
+  const a = document.activeElement;
+  return !!a && a.matches('input, select, textarea') && document.querySelector(`#${id}`).contains(a);
+};
+// ------------------------------------------------- this PC's capacity
+// (user, 2026-12-04: how loaded each host is, and how many more VMs it has room for: capacity.room on the planner)
+function capBar(label, parts, total, mark, text) {
+  // parts: [[value, class, title]], in total's units; mark: a line (the limit kept) at that value
+  const pct = v => Math.max(0, Math.min(100, 100 * v / total));
+  return `<div class="cap"><div class="caplabel"><b>${label}</b> <span class="muted">${text}</span></div><div class="cbar">` +
+    parts.filter(p => p[0] > 0).map(([v, c, t]) => `<span class="${c}" style="width:${pct(v).toFixed(1)}%" title="${esc(t)}"></span>`).join('') +
+    (mark != null ? `<i style="left:${pct(mark).toFixed(1)}%" title="kept free above this"></i>` : '') + '</div></div>';
+}
+function drawCapacity(o) {
+  const g = v => v == null ? '?' : (+v).toFixed(v < 10 ? 1 : 0);
+  const hosts = o.hosts.filter(h => h.capacity);
+  document.getElementById('capacity').innerHTML = hosts.map(h => {
+    const c = h.capacity, p = c.per_vm;
+    const cpuOther = Math.max(0, (c.cpu_pct ?? 0) - (c.vm_cpu_pct ?? 0));
+    const memUsed = (c.memory_gb ?? 0) - (c.memory_free_gb ?? 0);
+    const memOther = Math.max(0, memUsed - c.vm_memory_gb);
+    const diskOther = Math.max(0, (c.disk_gb ?? 0) - (c.disk_free_gb ?? 0) - c.vm_disk_gb);
+    const bars = [
+      c.cpu_pct == null ? '<div class="cap muted">CPU: measuring...</div>' :
+      capBar('CPU', [[c.vm_cpu_pct, 'vm', `VMs ${g(c.vm_cpu_pct)}%`], [cpuOther, 'other', `everything else ${g(cpuOther)}%`]], 100, c.cpu_ceiling,
+        `${g(c.cpu_pct)}% busy: VMs ${g(c.vm_cpu_pct)}%, the rest ${g(cpuOther)}% · ${c.cpus} threads, ${c.vm_cpus} given to VMs`),
+      c.memory_gb == null ? '' :
+      capBar('Memory', [[c.vm_memory_gb, 'vm', `VMs ${g(c.vm_memory_gb)} GB`], [memOther, 'other', `other programs ${g(memOther)} GB`]], c.memory_gb,
+        c.memory_gb - c.host_memory_gb, `${g(c.memory_free_gb)} of ${g(c.memory_gb)} GB free: VMs ${g(c.vm_memory_gb)} GB, other programs ${g(memOther)} GB`),
+      c.disk_gb == null ? '' :
+      capBar('Disk', [[c.vm_disk_gb, 'vm', `VMs ${g(c.vm_disk_gb)} GB`], [diskOther, 'other', `other files ${g(diskOther)} GB`]], c.disk_gb,
+        c.disk_gb - c.disk_keep_gb, `${g(c.disk_free_gb)} of ${g(c.disk_gb)} GB free: VMs ${g(c.vm_disk_gb)} GB`)];
+    const what = {cpu: 'CPU', memory: 'memory', disk: 'disk space'};
+    const others = Object.entries(c.by).filter(([k]) => k !== c.limit).map(([k, n]) => `${what[k]} ${n}`).join(', ');
+    const like = c.running ? `like the ${c.running} running` : 'of 4 GB (none running to measure)';
+    let tip = '';
+    if (c.limit === 'memory' && memOther >= p.memory_gb)
+      tip = ` Other programs hold ${g(memOther)} GB: closing some would make room.`;
+    else if (c.limit === 'cpu') tip = ' The CPU is kept under ' + c.cpu_ceiling + '% so the bots stay smooth.';
+    const head = c.more == null ? 'Room: not known yet' :
+      `<b class="${c.more ? 'ok' : 'warn'}">Room for ${c.more} more VM${c.more === 1 ? '' : 's'}</b> ${like}`;
+    const need = `A VM ${c.running ? 'here takes' : 'would take'} about ${g(p.memory_gb)} GB memory, ${g(p.cpu_pct)}% CPU, ${g(p.disk_gb)} GB disk.`;
+    return `<div class="card capcard"><div class="row"><b>${esc(h.name)}</b> <span class="muted">${c.running} VM${c.running === 1 ? '' : 's'} running</span></div>` +
+      bars.join('') +
+      `<div class="capsay">${head}${c.limit ? ` <span class="muted">· ${what[c.limit]} runs out first${others ? ` (${others})` : ''}</span>` : ''}<br>` +
+      `<span class="muted">${need}${tip}</span></div></div>`;
+  }).join('');
+}
 function drawBots(o) {
   const farms = Object.keys(o.problems);
   const groupsOf = f => o.groups.filter(g => g.farm === f).map(g => g.name);
@@ -804,6 +862,7 @@ async function load(force) {
     `<div class="banner">Blackout: ${esc(b.reason)} (since ${time(b.starts)})</div>`).join('');
   document.getElementById('problems').innerHTML = Object.entries(o.problems).flatMap(([f, ps]) =>
     ps.map(p => `<div class="banner">${esc(f)}: ${esc(p)}</div>`)).join('');
+  drawCapacity(o);
   if (!busy('bots') && !busy('groups')) drawBots(o);
   if (force === true || (!S.drag && !busy('blockedit'))) drawSchedule(o);
   drawLoop(o);

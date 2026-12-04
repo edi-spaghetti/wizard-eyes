@@ -121,6 +121,10 @@ def host_info(virtualbox: Optional[str] = None) -> dict:
         pass
     if virtualbox:
         info['virtualbox'] = virtualbox
+        from .capacity import measure
+        load = measure()        # (its CPU load, its running VMs' sizes)
+        if load:
+            info['load'] = load
     return info
 
 

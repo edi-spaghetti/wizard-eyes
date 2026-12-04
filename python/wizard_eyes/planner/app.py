@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..coordination import CoordinationError
+from . import capacity as capacity_mod
 from . import farms as farms_mod
 from . import code as code_mod
 from . import groups as groups_mod
@@ -183,7 +184,9 @@ def overview(store: PlannerStore) -> dict:
             'script_vm_types': list(farms_mod.SCRIPT_VM_TYPES),
             'this_host': socket.gethostname().lower(),
             'rules': {k: list(v) for k, v in farms_mod.RULES.items()},
-            'vms': list(vms.values()), 'hosts': store.hosts(),
+            'vms': list(vms.values()),
+            'hosts': [{**h, 'capacity': capacity_mod.room(h['info'])}
+                      for h in store.hosts()],
             'locks': store.locks(), 'blackouts': store.blackouts(now - 86400),
             'in_blackout': store.in_blackout(now),
             'jobs': store.jobs(20),
