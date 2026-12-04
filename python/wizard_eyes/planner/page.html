@@ -108,7 +108,9 @@
   #screen img { max-width: 100%; max-height: 100%; object-fit: contain; background: #222; cursor: zoom-in;
     user-select: none; -webkit-user-select: none; }
   /* zoomed: bigger than the screen, moved about with a finger (a debug overlay's thin boxes, small text) */
-  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; }
+  /* (flex-start: centred, a picture wider than the overlay spilled off its left too, where no scroll reaches;
+     the picture's auto margins centre it while it is smaller) */
+  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; justify-content: flex-start; }
   #screen.zoom img { max-width: none; max-height: none; flex-shrink: 0; margin: auto; cursor: grab; }
   #screen.zoom { background: #000; }
   #screen .bar { color: #fff; display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin-top: .4rem; }
