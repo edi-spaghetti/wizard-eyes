@@ -21,7 +21,10 @@ outside the VPN by accident: open it yourself if you mean to).
 #>
 param([Parameter(Mandatory)][string]$Vm,
       [Parameter(Mandatory)][ValidateSet('start', 'stop')][string]$Action,
-      [string]$Farm)
+      [string]$Farm,
+      # the planner paused a bot here for this: a quick look or fix (user, 2026-12-04), so the bot's RuneLite
+      # profile stays; without one the hand-play profile "good" is made RuneLite's next
+      [switch]$BotPaused)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 
@@ -128,7 +131,8 @@ try {
         if ($open -match 'OPEN=yes') { Say 'a game client or launcher is already open' }
         else {
             # the hand-play RuneLite profile (a bot start switches back to the bot's)
-            foreach ($p in @(Set-GuestRuneLiteProfile $Vm 'good')) { Say "RuneLite: $p" }
+            if ($BotPaused) { Say "RuneLite: the bot's profile left as it is (its bot is paused, not stopped)" }
+            else { foreach ($p in @(Set-GuestRuneLiteProfile $Vm 'good')) { Say "RuneLite: $p" } }
             Say "opening the $(if (Test-LinuxVm $Vm) { 'Bolt launcher' } else { 'Jagex Launcher' })"
             Restart-GuestLauncher $Vm
         }

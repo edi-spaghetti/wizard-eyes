@@ -991,6 +991,10 @@ class TestBots(unittest.TestCase):
             h = jobs.hand('vm1', 'start')
         (p,) = h['args']['paused']
         self.assertEqual(p['role'], 'cleaner')
+        # a quick look over a paused bot: its RuneLite profile isn't switched
+        from wizard_eyes.agent import COMMANDS
+        self.assertIn('-BotPaused', COMMANDS['hand_start'](h['args']))
+        self.assertNotIn('-BotPaused', COMMANDS['hand_start']({'vm': 'vm1'}))
         (lock,) = self.store.locks()
         self.assertEqual((lock['account'], lock['role']), ('Afantii', HAND))
         # not until the bot has it, and answers

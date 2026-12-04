@@ -136,7 +136,10 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
     # (no farm: a VM that is no bot's home, played by hand all the same)
     'hand_start': lambda a: _ps('hand-play.ps1') + [
         '-Vm', a['vm'], '-Action', 'start'] + (
-            ['-Farm', a['farm']] if a.get('farm') else []),
+            ['-Farm', a['farm']] if a.get('farm') else []) + (
+            # (a bot paused for it: a quick look or fix, its RuneLite
+            # profile left as it is; user, 2026-12-04)
+            ['-BotPaused'] if a.get('paused') else []),
     'hand_stop': lambda a: _ps('hand-play.ps1') + [
         '-Vm', a['vm'], '-Action', 'stop'] + (
             ['-Farm', a['farm']] if a.get('farm') else []),
