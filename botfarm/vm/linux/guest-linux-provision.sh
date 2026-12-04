@@ -68,6 +68,9 @@ if [ -x "$engine/venv/bin/python" ] && [ -f "$engine/config/assets.local.json" ]
     else
         (cd "$engine" && PYTHONPATH="$engine/python" venv/bin/python utility/runelite_profile.py --import-profile 2>&1 |
             grep -E '^(Imported|Profile |Set to|ERROR|OK|FAIL)' | sed 's/^/   /')
+        # the hand-play profile beside it (user, 2026-12-04: Play by hand switches to it, a bot start back)
+        (cd "$engine" && PYTHONPATH="$engine/python" venv/bin/python utility/runelite_profile.py --import-profile --name good --no-activate 2>&1 |
+            grep -E '^(Imported|Profile |ERROR)' | sed 's/^/   /')
     fi
 else
     echo '   --   no engine venv or no R2 config: no reference profile'

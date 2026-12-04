@@ -127,6 +127,8 @@ try {
         }
         if ($open -match 'OPEN=yes') { Say 'a game client or launcher is already open' }
         else {
+            # the hand-play RuneLite profile (a bot start switches back to the bot's)
+            foreach ($p in @(Set-GuestRuneLiteProfile $Vm 'good')) { Say "RuneLite: $p" }
             Say "opening the $(if (Test-LinuxVm $Vm) { 'Bolt launcher' } else { 'Jagex Launcher' })"
             Restart-GuestLauncher $Vm
         }

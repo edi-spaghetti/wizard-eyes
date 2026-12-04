@@ -259,3 +259,49 @@ class TestActivateProfile(TestCase):
         with mock.patch.object(runelite_profile, 'runelite_running', return_value=True):
             with self.assertRaises(RuneLiteRunning):
                 runelite_profile.activate_profile('naughty', self.rl)
+
+class TestHandProfile(TestCase):
+    """The hand-play profile 'good' beside the bot's (user, 2026-12-04)."""
+
+    def setUp(self):
+        self.rl = tempfile.mkdtemp()
+        self.src = os.path.join(self.rl, 'good.properties')
+        with open(self.src, 'w') as f:
+            f.write('a.b=1\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.rl, ignore_errors=True)
+
+    def profiles(self):
+        with open(os.path.join(self.rl, 'profiles2', 'profiles.json')) as f:
+            return [(p['name'], p['active']) for p in json.load(f)['profiles']]
+
+    def test_placed_beside_never_activated(self):
+        with mock.patch.object(runelite_profile, 'runelite_running', return_value=False):
+            runelite_profile.import_profile(self.src, 'naughty', self.rl)
+            self.assertEqual(runelite_profile.place_profile(self.src, 'good', self.rl), 'imported')
+            self.assertEqual(self.profiles(), [('naughty', True), ('good', False)])
+            self.assertEqual(runelite_profile.place_profile(self.src, 'good', self.rl), 'current')
+            with open(self.src, 'w') as f:
+                f.write('a.b=2\n')
+            self.assertEqual(runelite_profile.place_profile(self.src, 'good', self.rl), 'imported')
+            self.assertEqual(self.profiles(), [('naughty', True), ('good', False)])
+
+    def test_one_made_by_hand_is_left_alone(self):
+        os.makedirs(os.path.join(self.rl, 'profiles2'))
+        with open(os.path.join(self.rl, 'profiles2', 'profiles.json'), 'w') as f:
+            json.dump({'profiles': [{'id': 5, 'name': 'good', 'active': True}]}, f)
+        with mock.patch.object(runelite_profile, 'runelite_running', return_value=False):
+            self.assertEqual(runelite_profile.place_profile(self.src, 'good', self.rl), 'kept')
+        self.assertEqual(self.profiles(), [('good', True)])
+
+    def test_strip_personal(self):
+        text = ('# made by hand\n'
+                'discordlootlogger.webhook=https\\://discord.com/api/webhooks/1/x\n'
+                'discordlootlogger.sendScreenshot=true\n'
+                'rsprofile.loginSalt=abc\n'
+                'banktags.tagtabs=x\r\n')
+        out, removed = runelite_profile.strip_personal(text)
+        self.assertEqual(out, '# made by hand\ndiscordlootlogger.sendScreenshot=true\n'
+                              'banktags.tagtabs=x\r\n')
+        self.assertEqual(removed, ['discordlootlogger.webhook', 'rsprofile.loginSalt'])

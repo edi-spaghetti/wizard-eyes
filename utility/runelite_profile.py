@@ -9,6 +9,14 @@ Usage:
         # it already is the active one, was imported from this same reference
         # (by content) and passes. A changed reference is imported again; the
         # profile it replaces is kept as .bak-<time>. (RuneLite must be closed)
+    python utility/runelite_profile.py --import-profile --name good --no-activate
+        # put data/runelite/good.properties (the hand-play profile) in place
+        # beside it, not active; one made by hand in this VM is left alone
+    python utility/runelite_profile.py --activate naughty|good
+        # what RuneLite starts with next (nothing if RuneLite is running)
+    python utility/runelite_profile.py --strip IN OUT
+        # IN without anything of one person or account (rsprofile.*, Discord
+        # webhooks), to publish as a shared profile
 
 Exit code is 0 if all required settings match, 1 otherwise.
 """
@@ -18,9 +26,10 @@ import sys
 
 from wizard_eyes.file_path_utils import ensure_local, get_root
 from wizard_eyes.runelite_profile import (
-    CheckResult, Profile, RuneLiteRunning, active_profile,
+    CheckResult, Profile, RuneLiteRunning, activate_profile, active_profile,
     check_active_profile, check_properties, fix_profile, import_profile,
-    load_properties, load_rules, reference_is_current, runelite_running,
+    load_properties, load_rules, place_profile, reference_is_current,
+    runelite_running, strip_personal,
 )
 
 
@@ -36,15 +45,54 @@ def main(argv=None) -> int:
                              'already so and it passes the check')
     parser.add_argument('--name', default='naughty',
                         help='profile name for --import-profile')
+    parser.add_argument('--no-activate', action='store_true',
+                        help='--import-profile: beside the active one')
+    parser.add_argument('--activate', metavar='NAME',
+                        help='make profile NAME the one RuneLite starts with')
+    parser.add_argument('--strip', nargs=2, metavar=('IN', 'OUT'),
+                        help='write IN without personal keys to OUT')
     args = parser.parse_args(argv)
+
+    if args.strip:
+        with open(args.strip[0], 'r', encoding='latin-1') as f:
+            text, removed = strip_personal(f.read())
+        with open(args.strip[1], 'w', encoding='latin-1', newline='') as f:
+            f.write(text)
+        print(f'Taken out: {", ".join(removed) or "nothing"}')
+        return 0
+
+    if args.activate:
+        # (never fails a start: the profile is a preference, not a must)
+        try:
+            before = activate_profile(args.activate, args.runelite_dir)
+        except RuneLiteRunning:
+            print(f'Not switched to {args.activate}: RuneLite is running')
+            return 0
+        except (KeyError, OSError, ValueError) as e:
+            print(f'Not switched to {args.activate}: {e}')
+            return 0
+        print(f'Profile {args.activate} active' + (
+            f' (was {before})' if before != args.activate else ''))
+        return 0
 
     if args.import_profile is not None:
         source = args.import_profile or os.path.join(
-            get_root(), 'data', 'runelite', 'naughty.properties')
+            get_root(), 'data', 'runelite', f'{args.name}.properties')
         ensure_local(source)
         if not os.path.isfile(source):
             print(f'ERROR: reference profile not found: {source}')
             return 1
+        if args.no_activate:
+            try:
+                how = place_profile(source, args.name, args.runelite_dir)
+            except RuneLiteRunning as e:
+                print(f'ERROR: {e}')
+                return 1
+            print({'imported': f'Imported {args.name} (not active)',
+                   'current': f'Profile {args.name} is up to date',
+                   'kept': f'Profile {args.name} was made by hand here: '
+                           'left as it is'}[how])
+            return 0
         current = active_profile(args.runelite_dir)
         if (current and current.name == args.name
                 and os.path.isfile(current.path)

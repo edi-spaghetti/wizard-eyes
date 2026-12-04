@@ -129,7 +129,7 @@ if ($setupExit -ne 0) { "   WARN setup.ps1 exit code $setupExit"; $setupOut | Se
 $summary = $false
 foreach ($l in $setupOut) { if ($l -match '^== Summary') { $summary = $true; continue }; if ($summary -and $l -match '^==') { break }; if ($summary -and $l.Trim()) { $l } }
 
-Write-Step '5b. RuneLite profile (the reference "naughty" profile, made the active one)'
+Write-Step '5b. RuneLite profiles (the reference "naughty" profile, made the active one; "good" for hand play)'
 # the same files as RuneLite's own Import button; not while RuneLite runs (it would overwrite them)
 $ErrorActionPreference = 'Continue'
 $env:PYTHONPATH = Join-Path $Engine 'python'
@@ -138,6 +138,11 @@ $profExit = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($profExit -eq 0) { $profOut | Where-Object { $_ -match 'already|Imported' } | ForEach-Object { "   OK   $_" } }
 else { "   WARN profile not imported (close RuneLite and re-run): $(($profOut | Select-Object -Last 2) -join ' ')" }
+# the hand-play profile beside it (user, 2026-12-04: Play by hand switches to it, a bot start back)
+$ErrorActionPreference = 'Continue'
+$handOut = & (Join-Path $Engine 'venv\Scripts\python.exe') (Join-Path $Engine 'utility\runelite_profile.py') --import-profile --name good --no-activate 2>&1 | ForEach-Object { "$_" }
+$ErrorActionPreference = 'Stop'
+$handOut | Where-Object { $_ -match '^(Imported|Profile |ERROR)' } | ForEach-Object { if ($_ -match '^ERROR') { "   WARN $_" } else { "   OK   $_" } }
 
 Write-Step '6. Jagex Launcher'
 $jagex = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |

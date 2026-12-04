@@ -251,6 +251,61 @@ def activate_profile(name: str, runelite_dir: Optional[str] = None,
     return before
 
 
+BOT_PROFILE = 'naughty'
+"""The profile a bot plays with (the reference: data/runelite/naughty.properties)."""
+HAND_PROFILE = 'good'
+"""The profile a person plays with by hand (user, 2026-12-04: theirs, made in
+vm9, every VM gets it; data/runelite/good.properties). Bot starts switch to
+:data:`BOT_PROFILE`, hand play to this one (when RuneLite is closed)."""
+
+
+def place_profile(properties_path: str, name: str,
+                  runelite_dir: Optional[str] = None) -> str:
+    """Put a second profile in place without making it the active one:
+    ``'imported'`` (new, or a changed reference), ``'current'`` (already
+    imported from this same file) or ``'kept'`` (a profile of that name made
+    by hand in this VM, never imported by us: left alone).
+
+    :raises RuneLiteRunning: RuneLite is running (it rewrites profiles.json
+        when it closes, and would drop the new entry).
+    """
+    runelite_dir = runelite_dir or default_runelite_dir()
+    profiles_dir = os.path.join(runelite_dir, 'profiles2')
+    marker = _read_reference_marker(profiles_dir)
+    if marker.get(name) == _sha256(properties_path):
+        return 'current'
+    index = os.path.join(profiles_dir, 'profiles.json')
+    if name not in marker and os.path.isfile(index):
+        with open(index, 'r', encoding='utf-8') as f:
+            if any(p.get('name') == name
+                   for p in json.load(f).get('profiles', [])):
+                return 'kept'
+    import_profile(properties_path, name, runelite_dir, activate=False)
+    return 'imported'
+
+
+PERSONAL_KEYS = ('webhook',)
+"""Keys holding a person's own endpoints (Discord webhooks: a bot account's
+loot posted to the person's Discord would tie the accounts together)."""
+
+
+def strip_personal(text: str):
+    """A profile with nothing of one person or account in it, to share
+    between VMs: no ``rsprofile.*`` (an account's own), no ``*webhook*``.
+    Returns (text, the keys taken out)."""
+    out, removed = [], []
+    for line in text.splitlines(keepends=True):
+        s = line.lstrip()
+        if s and s[0] not in '#!':
+            key = _unescape(_split_key(s.rstrip('\r\n'))[0].strip())
+            if key.startswith('rsprofile.') or any(
+                    k in key.lower() for k in PERSONAL_KEYS):
+                removed.append(key)
+                continue
+        out.append(line)
+    return ''.join(out), removed
+
+
 REFERENCE_MARKER = 'wizard-eyes-reference.json'
 """Written next to profiles.json at each import: which reference file (by
 hash) each profile name was last imported from, so a changed reference is

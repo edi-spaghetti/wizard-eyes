@@ -341,6 +341,25 @@ function Stop-GuestBot($Role) {
     Invoke-Guest $n "Stop-ScheduledTask '$($Role.Task)'; Start-Sleep 1; Get-CimInstance Win32_Process -Filter `"Name='python.exe'`" | ? { `$_.CommandLine -match '$leaf' } | % { Stop-Process -Id `$_.ProcessId -Force -EA 0 }" 60 -AllowFail | Out-Null
 }
 
+# The RuneLite profile the VM's RuneLite starts with next (user, 2026-12-04): 'naughty' for a bot, 'good' for a
+# person playing by hand. Nothing while RuneLite is open (it keeps its own; its profile panel switches by hand),
+# nor with an engine older than --activate. 'good' is first put in place (or brought up to date) from the asset
+# store, so a VM provisioned before it existed gets it at its next start. Returns the tool's lines. Inside
+# Use-VmPassword.
+function Set-GuestRuneLiteProfile([string]$Vm, [ValidateSet('naughty', 'good')][string]$Name) {
+    $root = Get-GuestRoot $Vm
+    $code = if (Test-LinuxVm $Vm) {
+        "cd '$root/wizard-eyes' 2>/dev/null && [ -x venv/bin/python ] && { pgrep -f -i 'java.*runelite' >/dev/null || " +
+        "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --import-profile --name good --no-activate; " +
+        "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --activate $Name; }"
+    } else {
+        "`$e = '$root\wizard-eyes'; if (Test-Path `"`$e\venv\Scripts\python.exe`") { `$env:PYTHONPATH = `"`$e\python`"; " +
+        "if (-not (Get-Process RuneLite -EA 0)) { & `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --import-profile --name good --no-activate }; " +
+        "& `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --activate $Name }"
+    }
+    @(Invoke-Guest $Vm $code 90 -AllowFail) | Where-Object { $_ -match '^(Profile|Not switched|Imported)' }
+}
+
 # Sends the role's start script (and makes its task, Windows) and starts the bot, its old log deleted.
 # Inside Use-VmPassword.
 # Linux VMs: Xfce's second panel (the dock at the bottom, auto-hidden) gone from the desktop (user, 2026-12-04):
