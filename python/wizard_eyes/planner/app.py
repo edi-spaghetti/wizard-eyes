@@ -602,9 +602,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     screens = Screens()
 
     @app.get('/api/vms/{vm}/screen.jpg')
-    async def api_vm_screen(vm: str):
+    async def api_vm_screen(vm: str, full: bool = False):
         """The VM's screen now (a JPEG, ~1 s fresh): read without touching
-        the VM (.screen). This PC's VMs, not templates."""
+        the VM (.screen). This PC's VMs, not templates. ``?full=1``: at the
+        VM's own size (zoomed in: a debug overlay's details)."""
         def go():
             v = store.vm(vm)
             if not v or v.get('template'):
@@ -613,7 +614,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 raise farms_mod.FarmEditRefused(
                     f"{vm} is on {v['host']}: other machines' screens are "
                     'still to come')
-            return screens.picture(vm)
+            return screens.picture(vm, full=full)
         try:
             jpeg = await call(go)
         except NoPicture as e:

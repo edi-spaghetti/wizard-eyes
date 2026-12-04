@@ -4,12 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Farm setup</title>
+<script>
+  // (the phone app says so in its user agent: its dark, black and green look)
+  if (/FarmPlanner\//.test(navigator.userAgent)) document.documentElement.classList.add('herb');
+</script>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2330; --dim:#5d6878; --line:#e2e6ec;
           --ok:#1f8a4c; --todo:#b86e00; --bad:#c23b3b; --act:#2f5fd0; }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#14171c; --card:#1d2128; --ink:#e6e9ee; --dim:#9aa4b2; --line:#2c323b;
             --ok:#4cc27e; --todo:#e3a43c; --bad:#ec6b6b; --act:#7fa2ff; } }
+  /* the phone app (html.herb): dark, black and green, as the Herbitrage app was (user, 2026-12-04) */
+  html.herb { color-scheme: dark; --bg:#151a15; --card:#1e251e; --ink:#e4eae0; --dim:#98a394; --line:#343d33;
+              --ok:#7cc88f; --todo:#e0b65a; --bad:#f08a7c; --act:#7cc88f; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.45 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--ink); }
   header { padding:18px 24px 6px; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }

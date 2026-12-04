@@ -20,6 +20,8 @@ VBOXMANAGE = r'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
 FRESH_SECONDS = 0.8
 WIDTH = 960
 QUALITY = 65
+FULL_WIDTH = 4096       # (not made smaller)
+FULL_QUALITY = 85
 TIMEOUT = 10
 CREATE_NO_WINDOW = 0x08000000
 
@@ -73,13 +75,18 @@ class Screens:
         self.guard = threading.Lock()
         self.last: Dict[str, Tuple[float, bytes]] = {}
 
-    def picture(self, vm: str, width: Optional[int] = None) -> bytes:
+    def picture(self, vm: str, width: Optional[int] = None,
+                full: bool = False) -> bytes:
+        """``full``: the VM's own size, sharper (zoomed in on the page: a
+        debug overlay's thin boxes and small text stay readable)."""
         with self.guard:
             lock = self.locks.setdefault(vm, threading.Lock())
+        key = f'{vm}#full' if full else vm
         with lock:
-            got = self.last.get(vm)
+            got = self.last.get(key)
             if got and self.clock() - got[0] < FRESH_SECONDS:
                 return got[1]
-            jpeg = to_jpeg(self.grab(vm), width or WIDTH)
-            self.last[vm] = (self.clock(), jpeg)
+            jpeg = (to_jpeg(self.grab(vm), FULL_WIDTH, FULL_QUALITY) if full
+                    else to_jpeg(self.grab(vm), width or WIDTH))
+            self.last[key] = (self.clock(), jpeg)
             return jpeg

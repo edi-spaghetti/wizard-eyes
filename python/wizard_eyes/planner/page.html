@@ -72,7 +72,7 @@
   body.phone #topbar { display: flex; align-items: center; gap: .3rem; position: fixed; top: 0; left: 0; right: 0;
     height: 3rem; padding: 0 .4rem; background: Canvas; border-bottom: 1px solid #8884; z-index: 5; }
   body.phone #sectitle { font-weight: 600; }
-  body.phone > *:not(#topbar):not(#panel):not(#screen):not(#msg):not(details.sec) { margin-left: .6rem; margin-right: .6rem; }
+  body.phone > *:not(#topbar):not(#panel):not(#screen):not(#debugsheet):not(#msg):not(details.sec) { margin-left: .6rem; margin-right: .6rem; }
   body.phone details.sec { display: none; margin: 0 .6rem; }
   body.phone details.sec.current { display: block; }
   body.phone details.sec > summary { display: none; }
@@ -89,8 +89,24 @@
   /* the live screen of a VM */
   #screen { position: fixed; inset: 0; background: #000d; display: none; flex-direction: column;
     align-items: center; justify-content: center; z-index: 10; padding: .5rem; }
-  #screen img { max-width: 100%; max-height: calc(100% - 3rem); object-fit: contain; background: #222; }
-  #screen .bar { color: #fff; display: flex; gap: 1rem; align-items: center; margin-top: .4rem; }
+  #screenwrap { max-width: 100%; max-height: calc(100% - 3rem); display: flex; justify-content: center; }
+  #screen img { max-width: 100%; max-height: 100%; object-fit: contain; background: #222; cursor: zoom-in; }
+  /* zoomed: the VM's own size, scrolled with a finger (a debug overlay's thin boxes, small text) */
+  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; display: block;
+    -webkit-overflow-scrolling: touch; }
+  #screen.zoom img { max-width: none; max-height: none; cursor: zoom-out; }
+  #screen.zoom { background: #000; }
+  #screen .bar { color: #fff; display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin-top: .4rem; }
+  /* debug mode: which sections to draw */
+  #debugsheet { position: fixed; inset: 0; background: #0008; display: none; align-items: center; justify-content: center;
+    z-index: 11; padding: .6rem; }
+  #debugsheet > div { background: Canvas; color: CanvasText; border-radius: 10px; padding: 1rem; max-width: 30rem;
+    width: 100%; max-height: 100%; overflow: auto; box-sizing: border-box; }
+  #debugsheet .chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
+  #debugsheet .chips label { border: 1px solid #8886; border-radius: 99px; padding: .35rem .7rem; user-select: none; }
+  #debugsheet .chips input { margin: 0 .3rem 0 0; }
+  #debugsheet input[type=text] { width: 100%; box-sizing: border-box; }
+  #debugsheet .row { display: flex; gap: .6rem; justify-content: flex-end; margin-top: .8rem; flex-wrap: wrap; }
   /* a phone: tables become cards, help hidden, less margin */
   @media (max-width: 720px) {
     html, body { overflow-x: hidden; }
@@ -121,7 +137,35 @@
     input, select { max-width: 100%; }
   }
   #msg { position: fixed; bottom: 1rem; left: 1rem; right: 1rem; max-width: 40rem; padding: .6rem .8rem; border-radius: 6px; background: #c62828; color: #fff; display: none; }
+  /* the phone app (html.herb): dark, black and green, as the Herbitrage app was (user, 2026-12-04) */
+  html.herb { color-scheme: dark; --bg: #151a15; --card: #1e251e; --ink: #e4eae0; --line: #343d33;
+    --muted: #98a394; --ok: #7cc88f; --warn: #e0b65a; --bad: #f08a7c; background: var(--bg); }
+  html.herb body { background: var(--bg); color: var(--ink); }
+  html.herb a { color: var(--ok); }
+  html.herb th, html.herb td { border-bottom-color: var(--line); }
+  html.herb tr { border-color: var(--line) !important; }
+  html.herb button, html.herb select, html.herb input:not([type=checkbox]):not([type=radio]) {
+    background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: .3rem .7rem; }
+  html.herb input[type=checkbox], html.herb input[type=radio] { accent-color: var(--ok); }
+  html.herb button:active { background: #2a352a; }
+  html.herb button:disabled { opacity: .5; }
+  html.herb button.danger { color: var(--bad); border-color: #f08a7c66; }
+  html.herb button.ico { background: none; border: 0; padding: .35rem; color: var(--ok); }
+  html.herb .card, html.herb #debugsheet > div { background: var(--card); color: var(--ink); border-color: var(--line); }
+  html.herb #debugsheet .chips label { border-color: var(--line); }
+  html.herb .banner { background: #f08a7c22; }
+  html.herb #msg { background: #8a2a1e; }
+  html.herb .tabs button.on { background: #7cc88f26; border-color: var(--ok); }
+  html.herb .blk { background: #2f8a47dd; } html.herb .blk.sleep { background: #2f8a4777; }
+  html.herb body.phone #topbar { background: var(--bg); border-bottom-color: var(--line); }
+  html.herb #secico { color: var(--ok); }
+  html.herb body.phone.home #panel button { background: var(--card); border-color: var(--line); color: var(--ok); }
+  @media (max-width: 720px) { html.herb tr { background: var(--card); } }
 </style>
+<script>
+  // (the phone app says so in its user agent: its dark, black and green look)
+  if (/FarmPlanner\//.test(navigator.userAgent)) document.documentElement.classList.add('herb');
+</script>
 </head>
 <body>
 <!-- the phone's control bar (body.phone): home (the panel), the section's icon, rotate, updates -->
@@ -203,8 +247,18 @@
 <details class="sec" data-sec="events" open><summary><h2>Recent events</h2></summary>
 <table id="events"><thead><tr><th>When</th><th>What</th><th></th></tr></thead><tbody></tbody></table>
 </details>
-<div id="screen"><img id="screenimg" alt="the VM's screen">
-  <div class="bar"><b id="screenvm"></b> <span id="screenstate" class="muted"></span> <button id="screenclose">Close</button></div></div>
+<div id="screen"><div id="screenwrap"><img id="screenimg" alt="the VM's screen" title="tap: zoom in / out"></div>
+  <div class="bar"><b id="screenvm"></b> <span id="screenstate" class="muted"></span>
+    <button id="screenzoom">Zoom in</button> <button id="screenturn" style="display:none">Turn</button>
+    <button id="screenclose">Close</button></div></div>
+<div id="debugsheet"><div>
+  <b>Debug <span id="debugrole"></span></b>
+  <div class="muted" style="font-size:.85rem">What it sees and thinks, drawn over the game in its VM: watch it on its Screen (zoom in for the details). The bot never sees the drawing.</div>
+  <div class="chips" id="debugchips"></div>
+  <label>Other sections <span class="muted">(space between, e.g. one object's mixer_bbox)</span><input type="text" id="debugother" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <div class="muted" id="debugnote" style="font-size:.85rem;margin-top:.4rem"></div>
+  <div class="row"><button id="debugcancel">Cancel</button> <button id="debuggo"><b>Start</b></button></div>
+</div></div>
 <div id="msg"></div>
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -331,15 +385,7 @@ document.addEventListener('click', async e => {
       await api('POST', `/api/vms/${encodeURIComponent(vm)}/decommission`, {reason: why, confirm: name.trim()}).catch(() => {});
       load(); return;
     }
-    if (t.dataset.debug) {
-      const last = localStorage.getItem('debugShow') || '*bbox *state mouse';
-      const show = prompt(`Debug mode for ${t.dataset.debug}: the sections to draw over the game (space between them; e.g. *bbox *cbox *state *name mouse grid, or one object's <name>_bbox)` +
-        (t.dataset.action === 'restart' ? '\n\nIt restarts (it carries on in the game where it is).' : ''), last);
-      if (show === null || !show.trim()) return;
-      localStorage.setItem('debugShow', show.trim());
-      await api('POST', `/api/roles/${encodeURIComponent(t.dataset.debug)}/${t.dataset.action}`, {show: show.trim().split(/\s+/)}).catch(() => {});
-      load(); return;
-    }
+    if (t.dataset.debug) { openDebug(t.dataset.debug, t.dataset.action, t.dataset.vm); return; }
     if (t.dataset.roleAct) {
       await api('POST', `/api/roles/${encodeURIComponent(t.dataset.roleAct)}/${t.dataset.action}`, {}).catch(() => {});
       load(); return;
@@ -589,7 +635,7 @@ function drawFarm(o) {
         : b.phase === 'bot' && !v.hand);
       // debug mode: (re)started with --show, its sections drawn over the client in an overlay the bot never sees
       const dbg = (on || canStart) && !(v.hand && !r.diagnostic)
-        ? ` <button data-debug="${esc(r.name)}" data-action="${on ? 'restart' : 'start'}" title="${on ? 'restart it' : 'start it'} in debug mode: what it sees and thinks (bounding boxes, states...) drawn over the game in its VM (Screen, or Play by hand to watch)">Debug</button>` : '';
+        ? ` <button data-debug="${esc(r.name)}" data-vm="${esc(n)}" data-action="${on ? 'restart' : 'start'}" title="${on ? 'restart it' : 'start it'} in debug mode: what it sees and thinks (bounding boxes, states...) drawn over the game in its VM (Screen, or Play by hand to watch)">Debug</button>` : '';
       const btn = busyJob ? ' <span class="warn">...</span>'
         : on ? ` <button data-role-act="${esc(r.name)}" data-action="stop">Stop</button>${dbg}`
         : canStart ? ` <button data-role-act="${esc(r.name)}" data-action="start" title="${r.diagnostic ? 'diagnostic: only watches and reports, fine while you play by hand' : 'start its bot'}">Start</button>${dbg}` : '';
@@ -790,7 +836,8 @@ function nextFrame() {
   if (!screenVm) return;
   const img = document.getElementById('screenimg');
   const t0 = Date.now();
-  fetch(`/api/vms/${encodeURIComponent(screenVm)}/screen.jpg?t=${t0}`, {cache: 'no-store'}).then(async r => {
+  const full = document.getElementById('screen').classList.contains('zoom') ? '&full=1' : '';
+  fetch(`/api/vms/${encodeURIComponent(screenVm)}/screen.jpg?t=${t0}${full}`, {cache: 'no-store'}).then(async r => {
     if (!screenVm) return;
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
@@ -798,25 +845,102 @@ function nextFrame() {
       setTimeout(nextFrame, 3000); return;
     }
     const url = URL.createObjectURL(await r.blob());
-    img.onload = () => URL.revokeObjectURL(url);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      // (zoomed in: centred once the sharp picture is in)
+      if (centreAt && full) { centreNow(); centreAt = null; }
+    };
     img.src = url;
     document.getElementById('screenstate').textContent = new Date().toLocaleTimeString();
     setTimeout(nextFrame, Math.max(200, 1000 - (Date.now() - t0)));
   }).catch(() => { document.getElementById('screenstate').textContent = 'planner unreachable'; setTimeout(nextFrame, 3000); });
 }
-function showScreen(vm) {
+function showScreen(vm, zoom) {
+  const was = screenVm;
   screenVm = vm;
   document.getElementById('screenvm').textContent = vm;
   document.getElementById('screenstate').textContent = 'loading...';
   document.getElementById('screenimg').removeAttribute('src');
   document.getElementById('screen').style.display = 'flex';
-  nextFrame();
+  setZoom(!!zoom);
+  // (the turn button: the app turns the phone, for a wide screen)
+  document.getElementById('screenturn').style.display = APP_BRIDGE && APP_BRIDGE.rotate ? '' : 'none';
+  // (Android's back button closes it, in the app or the browser)
+  if (!was) history.pushState({screen: vm}, '');
+  if (!was) nextFrame();
 }
 function hideScreen() { screenVm = null; document.getElementById('screen').style.display = 'none'; }
-document.getElementById('screenclose').addEventListener('click', hideScreen);
-document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') hideScreen(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') hideScreen(); });
+function closeScreen() {
+  if (!screenVm) return;
+  if (history.state && history.state.screen) history.back(); else hideScreen();
+}
+function setZoom(on) {
+  document.getElementById('screen').classList.toggle('zoom', on);
+  document.getElementById('screenzoom').textContent = on ? 'Zoom out' : 'Zoom in';
+}
+function toggleZoom(e) {
+  const scr = document.getElementById('screen'), img = document.getElementById('screenimg');
+  const on = !scr.classList.contains('zoom');
+  // (zooming in on a tap: centre on where it was tapped)
+  const fx = e && e.target === img && img.width ? e.offsetX / img.width : .5;
+  const fy = e && e.target === img && img.height ? e.offsetY / img.height : .5;
+  setZoom(on);
+  centreAt = on ? [fx, fy] : null;
+  if (on) requestAnimationFrame(centreNow);
+}
+let centreAt = null;
+function centreNow() {
+  if (!centreAt) return;
+  const wrap = document.getElementById('screenwrap'), img = document.getElementById('screenimg');
+  wrap.scrollLeft = centreAt[0] * img.width - wrap.clientWidth / 2;
+  wrap.scrollTop = centreAt[1] * img.height - wrap.clientHeight / 2;
+}
+document.getElementById('screenclose').addEventListener('click', closeScreen);
+document.getElementById('screenzoom').addEventListener('click', () => toggleZoom());
+document.getElementById('screenimg').addEventListener('click', toggleZoom);
+document.getElementById('screenturn').addEventListener('click', () => APP_BRIDGE.rotate());
+document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') closeScreen(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeScreen(); closeDebug(); } });
 document.addEventListener('click', e => { const vm = e.target.dataset && e.target.dataset.screen; if (vm) showScreen(vm); });
+// ------------------------------------------- debug mode: the sections to draw
+const APP_BRIDGE = window.PlannerApp;
+const DEBUG_SECTIONS = [
+  ['*bbox', 'boxes'], ['*cbox', 'click boxes'], ['*state', 'states'], ['*name', 'names'], ['mouse', 'mouse'],
+  ['*dist', 'distances'], ['*coords', 'coordinates'], ['*contact', 'contact'], ['*cmb_state', 'combat'],
+  ['*path', 'path'], ['grid', 'tile grid'], ['xp', 'xp'],
+];
+let debugAsk = null;
+function openDebug(role, action, vm) {
+  debugAsk = {role, action, vm};
+  const chosen = new Set((localStorage.getItem('debugShow') || '*bbox *state mouse').split(/\s+/).filter(x => x));
+  const known = new Set(DEBUG_SECTIONS.map(s => s[0]));
+  document.getElementById('debugrole').textContent = role;
+  document.getElementById('debugchips').innerHTML = DEBUG_SECTIONS.map(([k, label]) =>
+    `<label title="${esc(k)}"><input type="checkbox" value="${esc(k)}"${chosen.has(k) ? ' checked' : ''}>${esc(label)}</label>`).join('');
+  document.getElementById('debugother').value = [...chosen].filter(x => !known.has(x)).join(' ');
+  document.getElementById('debugnote').textContent = action === 'restart'
+    ? 'It restarts in debug mode (it carries on in the game where it is). End debug restarts it as usual.' : '';
+  document.getElementById('debuggo').innerHTML = `<b>${action === 'restart' ? 'Restart in debug' : 'Start in debug'}</b>`;
+  document.getElementById('debugsheet').style.display = 'flex';
+}
+function closeDebug() { debugAsk = null; document.getElementById('debugsheet').style.display = 'none'; }
+document.getElementById('debugcancel').addEventListener('click', closeDebug);
+document.getElementById('debugsheet').addEventListener('click', e => { if (e.target.id === 'debugsheet') closeDebug(); });
+document.getElementById('debuggo').addEventListener('click', async () => {
+  if (!debugAsk) return;
+  const show = [...document.querySelectorAll('#debugchips input:checked')].map(i => i.value)
+    .concat(document.getElementById('debugother').value.trim().split(/\s+/).filter(x => x));
+  if (!show.length) { say('Pick at least one thing to draw'); return; }
+  const {role, action, vm} = debugAsk;
+  localStorage.setItem('debugShow', show.join(' '));
+  closeDebug();
+  try {
+    await api('POST', `/api/roles/${encodeURIComponent(role)}/${action}`, {show});
+  } catch (_) { return; }
+  load();
+  // (watch it: its screen, which shows the drawing once the bot is back)
+  if (vm) showScreen(vm);
+});
 // ------------------------------------------- the phone's control panel
 const ICONS = {   // (Feather-style strokes, 24x24)
   vms: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
@@ -875,7 +999,11 @@ document.getElementById('panel').addEventListener('click', e => {
   if (b.dataset.go === 'schedule' && S && S.last) drawSchedule(S.last, true);
 });
 document.getElementById('tohome').addEventListener('click', () => showSection(''));
-window.addEventListener('popstate', () => showSection(''));
+window.addEventListener('popstate', () => {
+  // (back from a VM's screen: the section it was opened from)
+  if (screenVm) { hideScreen(); return; }
+  showSection('');
+});
 // rotate: the app does it (its PlannerApp bridge); a phone browser only in full screen
 const APP = window.PlannerApp;
 const canLock = !APP && screen.orientation && screen.orientation.lock && PHONE.matches;
