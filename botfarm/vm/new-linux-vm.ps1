@@ -280,13 +280,10 @@ Use-VmPassword {
         $remotes[$leaf] = [ordered]@{ url = (git -C $r.Dir remote get-url origin); code = $r.Code }
     }
     Write-Utf8 (Join-Path $stage 'remotes.json') ($remotes | ConvertTo-Json -Depth 5)
-    # (read-only R2 access only; this engine may have none yet: the bots that need it don't run on Linux yet)
-    $assets = Join-Path $Engine 'config\assets.local.json'
-    if (Test-Path $assets) {
-        $cfg = Get-Content $assets -Raw | ConvertFrom-Json
-        $ro = [ordered]@{ backend = $cfg.backend; local_dir = ''; r2 = $cfg.r2 }
-        Write-Utf8 (Join-Path $stage 'assets.local.json') ($ro | ConvertTo-Json -Depth 5)
-    } else { Write-Info "no R2 config in this engine ($assets): none goes in" }
+    # (read-only R2 access only: the engine's file, else the stored credential)
+    $ro = Get-R2ReadConfig $Engine
+    if ($ro) { Write-Utf8 (Join-Path $stage 'assets.local.json') ($ro | ConvertTo-Json -Depth 5) }
+    else { Write-Info "no R2 config (none in $Engine\config, none stored as wizard-eyes/r2): none goes in" }
     $script = Copy-LinuxScript $Name 'guest-linux-provision.sh'
     foreach ($f in Get-ChildItem $stage) { Copy-ToGuest $Name $f.FullName "$drop/$($f.Name)" }
     Remove-Item $stage -Recurse -Force

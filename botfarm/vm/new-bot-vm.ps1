@@ -399,8 +399,8 @@ if ($svc) { 'running services: ' + ($svc -join ', ') }
     }
     Write-Utf8 (Join-Path $stage 'remotes.json') ($remotes | ConvertTo-Json)
     # read-only R2 access only; never the publish keys
-    $cfg = Get-Content (Join-Path $Engine 'config\assets.local.json') -Raw | ConvertFrom-Json
-    $ro = [ordered]@{ backend = $cfg.backend; local_dir = ''; r2 = $cfg.r2 }
+    $ro = Get-R2ReadConfig $Engine
+    if (-not $ro) { throw "no R2 config (none in $Engine\config, none stored as wizard-eyes/r2): the planner's setup page" }
     Write-Utf8 (Join-Path $stage 'assets.local.json') ($ro | ConvertTo-Json -Depth 5)
     Copy-Item (Join-Path $PSScriptRoot 'guest-provision.ps1') $stage
     Guest "New-Item -ItemType Directory -Force '$GuestDrop' | Out-Null" 60 | Out-Null

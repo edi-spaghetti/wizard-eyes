@@ -1559,6 +1559,22 @@ function Get-FarmSecrets($Farm, [switch]$Online) {
 # R2 read-only access for the asset store: user = "<account id>/<bucket>/<access key id>", secret = the
 # secret access key. Returns a hashtable or $null.
 $R2Credential = 'wizard-eyes/r2'
+
+# The read-only R2 config a VM gets (its engine's config\assets.local.json): from this engine's own file, else
+# from the stored credential (the planner's setup page keeps it there: an engine clone made since, like the live
+# one, has no file of its own; vm10 was built without one, 2026-12-04). Never the publish keys. $null if neither.
+function Get-R2ReadConfig([string]$Engine) {
+    $file = Join-Path $Engine 'config\assets.local.json'
+    if (Test-Path $file) {
+        $cfg = Get-Content $file -Raw | ConvertFrom-Json
+        return [ordered]@{ backend = $cfg.backend; local_dir = ''; r2 = $cfg.r2 }
+    }
+    $r2 = Get-R2Credential
+    if (-not $r2) { return $null }
+    [ordered]@{ backend = 'r2'; local_dir = ''; r2 = [ordered]@{ account_id = $r2.account_id; bucket = $r2.bucket
+        access_key_id = $r2.access_key_id; secret_access_key = $r2.secret_access_key } }
+}
+
 function Get-R2Credential {
     $secret = Get-StoredSecret $R2Credential
     if (-not $secret) { return $null }
