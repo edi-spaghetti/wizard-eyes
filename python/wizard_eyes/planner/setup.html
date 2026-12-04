@@ -47,6 +47,15 @@
   .wide { grid-column: 1 / -1; }
   section h2.level { font-size:18px; margin:0; justify-content:flex-start; }
   label.skip { font-size:12px; color:var(--dim); display:flex; gap:4px; align-items:center; }
+  /* foldable sections (user, 2026-12-04): a click on the heading; one whose items are all done folds by itself */
+  section[data-fold] > h2 { cursor:pointer; user-select:none; justify-content:flex-start; }
+  section[data-fold] > h2::before { content:"\25BE"; color:var(--dim); font-size:12px; }
+  section[data-fold].folded > h2::before { content:"\25B8"; }
+  section[data-fold].folded { align-self:start; }
+  section[data-fold].folded > h2 { margin:0; }
+  section[data-fold].folded > :not(h2) { display:none; }
+  section[data-fold] > h2 > button:first-of-type { margin-left:auto; }
+  section[data-fold] > h2 .foldnote { font-weight:400; }
   .conf { margin-top:6px; padding:6px 8px; border:1px dashed var(--act); border-radius:6px; font-size:13px; }
   /* progress dialog */
   #shade { position:fixed; inset:0; background:rgba(10,14,20,.45); display:none; align-items:flex-start; justify-content:center; padding:5vh 16px; z-index:10; }
@@ -104,33 +113,33 @@
 </header>
 <main>
   <section class="wide"><h2 class="level">The farm <span class="detail">this PC's planner and everything its groups share</span></h2></section>
-  <section>
+  <section data-fold="phone">
     <h2>1. Your phone <button id="phonecheck">Check again</button></h2>
     <div class="detail">The farm's planner on your phone through Tailscale (your own devices only). Everything but the credentials can then be done from there.</div>
     <div id="phone"></div>
   </section>
-  <section>
+  <section data-fold="secrets">
     <h2>2. Farm credentials <button id="recheck">Check again</button></h2>
     <div class="detail">Typed in on the farm PC only, kept in its Credential Manager. Never shown again.</div>
     <div id="secrets"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-fold="steps">
     <h2>3. Farm steps <button class="main" id="runall">Run everything</button></h2>
     <div class="detail">Each step checks itself first; "Run everything" (farm and group steps) stops at the first one that still needs a person.</div>
     <div id="steps"></div>
   </section>
   <section class="wide"><h2 class="level"><span id="grouptitle">Group</span> <span class="detail">its bots: their VMs, VPNs and game accounts</span></h2></section>
-  <section>
+  <section data-fold="botsecrets">
     <h2>4. Its bots' credentials</h2>
     <div class="detail">The same: typed in on the farm PC only.</div>
     <div id="botsecrets"></div>
   </section>
-  <section>
+  <section data-fold="groupsteps">
     <h2>5. Its steps</h2>
     <div class="detail">Per bot: VM, VPN, the account's mailbox and launcher sign-in, then the bots working.</div>
     <div id="groupsteps"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-fold="output" data-fold-never-auto>
     <h2><span>Output <span class="detail" id="jobtitle"></span></span> <button id="stop" disabled>Stop</button></h2>
     <pre id="log">Nothing run yet.</pre>
   </section>
@@ -164,6 +173,47 @@ async function api(path, body) {
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
 }
+
+// ------------------------------------------------ foldable sections
+// A section folds when every item in it is done (optional ones don't hold it open); a click on its heading
+// folds / opens it by hand, and that choice holds until the section's done-ness changes (user, 2026-12-04).
+const FOLD_KEY = 'setup:folds';
+let folds = {};
+try { folds = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch (_) { folds = {}; }
+function sectionDone(sec) {
+  const items = sec.querySelectorAll('.item');
+  if (!state.checked || !items.length || sec.hasAttribute('data-fold-never-auto')) return null;
+  return !sec.querySelector('.chip.todo, .chip.bad');
+}
+function applyFolds() {
+  for (const sec of document.querySelectorAll('section[data-fold]')) {
+    const key = sec.dataset.fold, done = sectionDone(sec);
+    let mine = folds[key];
+    if (mine && mine.done !== done) { delete folds[key]; mine = null; }     // (it changed: back to automatic)
+    // never fold away what's being typed in
+    const typing = sec.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+    const fold = typing ? false : mine ? mine.folded : !!done;
+    sec.classList.toggle('folded', fold);
+    const h = sec.querySelector(':scope > h2');
+    let note = h.querySelector('.foldnote');
+    if (!note) {
+      note = document.createElement('span');
+      note.className = 'foldnote';
+      const firstEl = [...h.children].find(c => c.tagName === 'BUTTON');
+      h.insertBefore(note, firstEl || null);
+    }
+    const opt = sec.querySelectorAll('.chip.opt').length;
+    note.innerHTML = done ? `<span class="chip ok">all done</span>${opt ? ` <span class="detail">${opt} optional</span>` : ''}` : '';
+  }
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify(folds)); } catch (_) {}
+}
+document.addEventListener('click', e => {
+  const h = e.target.closest('section[data-fold] > h2');
+  if (!h || e.target.closest('button, a, input, select, label')) return;
+  const sec = h.parentElement;
+  folds[sec.dataset.fold] = {folded: !sec.classList.contains('folded'), done: sectionDone(sec)};
+  applyFolds();
+});
 
 const chip = (s) => {
   const cls = {ok:'ok', missing:'todo', bad:'bad', optional:'opt'}[s] || 'todo';
@@ -314,7 +364,7 @@ function render() {
   const o = state.other_runs || [];
   $('other').style.display = o.length ? '' : 'none';
   $('other').textContent = o.length ? `Another setup run is going on this PC (process ${o[0].pid}, started ${o[0].started.replace('T', ' ')}): Run is off until it ends` : '';
-  renderPhone(); renderSecrets(); renderSteps();
+  renderPhone(); renderSecrets(); renderSteps(); applyFolds();
 }
 
 let qrFor = null;
