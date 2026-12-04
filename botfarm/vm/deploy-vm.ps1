@@ -1,6 +1,6 @@
 <#
 Put a chosen commit of the engine and of the farm's repo into bot VMs, over what's there (data / venv
-stay). Bots keep running their old code until they're restarted (bot-control.ps1 -Action restart, or the
+stay). Windows VMs (C:\Users\<user>\wizard-eyes) and Linux VMs (/home/<user>/wizard-eyes, unpacked with python3). Bots keep running their old code until they're restarted (bot-control.ps1 -Action restart, or the
 farm's page).
 
     deploy-vm.ps1 [-Name wizard-eyes-vm1] [-Farm <folder>] [-EngineRef <commit|tag|branch>] [-FarmRef <...>]
@@ -38,16 +38,33 @@ try {
     }
     Use-VmPassword {
         foreach ($vm in $vms) {
+            $linux = Test-LinuxVm $vm
             foreach ($r in $repos) {
-                Copy-ToGuest $vm $r.Zip "$GuestDrop\$($r.Leaf).zip"
-                $dest = "$(Get-GuestRoot $vm)\$($r.Leaf)"
                 $c = [ordered]@{}; foreach ($k in $r.Code.Keys) { $c[$k] = $r.Code[$k] }
                 $c.deployed = (Get-Date).ToUniversalTime().ToString('o')
-                Set-GuestText $vm "$GuestDrop\$($r.Leaf).code.local.json" ($c | ConvertTo-Json)
-                $count = Invoke-Guest $vm ("Expand-Archive -Force $GuestDrop\$($r.Leaf).zip $dest; " +
-                    "Copy-Item -Force $GuestDrop\$($r.Leaf).code.local.json $dest\code.local.json; " +
-                    "'FILES ' + (Get-ChildItem $dest -Recurse -Filter *.py | ? FullName -notmatch 'venv').Count") 180
-                $n = (@($count | Where-Object { $_ -match '^FILES ' })[-1] -replace '^FILES ', '')
+                $json = $c | ConvertTo-Json
+                if ($linux) {
+                    # (the zip by its own name into the drop folder; python3 unpacks it: unzip may be missing;
+                    # code.local.json written from base64, no temp file name to carry over)
+                    $drop = Get-GuestDrop $vm
+                    $dest = "$(Get-GuestRoot $vm)/$($r.Leaf)"
+                    Invoke-Guest $vm "install -d -m 700 '$drop'" 60 | Out-Null
+                    Copy-ToGuest $vm $r.Zip "$drop/"
+                    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+                    $count = Invoke-Guest $vm ("mkdir -p '$dest' && python3 -c `"import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])`" " +
+                        "'$drop/$($r.Leaf).zip' '$dest' && echo '$b64' | base64 -d > '$dest/code.local.json' && " +
+                        "echo FILES `$(find '$dest' -name '*.py' -not -path '*/venv/*' | wc -l)") 180
+                } else {
+                    Copy-ToGuest $vm $r.Zip "$GuestDrop\$($r.Leaf).zip"
+                    $dest = "$(Get-GuestRoot $vm)\$($r.Leaf)"
+                    Set-GuestText $vm "$GuestDrop\$($r.Leaf).code.local.json" $json
+                    $count = Invoke-Guest $vm ("Expand-Archive -Force $GuestDrop\$($r.Leaf).zip $dest; " +
+                        "Copy-Item -Force $GuestDrop\$($r.Leaf).code.local.json $dest\code.local.json; " +
+                        "'FILES ' + (Get-ChildItem $dest -Recurse -Filter *.py | ? FullName -notmatch 'venv').Count") 180
+                }
+                $files = @($count | Where-Object { $_ -match '^FILES ' })
+                if (-not $files) { throw "unpacking $($r.Leaf) in $vm failed: $($count -join ' ')" }
+                $n = $files[-1] -replace '^FILES ', ''
                 "$vm  $($r.Leaf) at $($r.Code.version) ($($r.Code.short), from '$($r.Code.ref)'): $n py files"
             }
         }
