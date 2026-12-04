@@ -265,6 +265,10 @@
 </details>
 <div id="screen"><div id="screenwrap"><img id="screenimg" alt="the VM's screen" draggable="false" title="tap: zoom in / out; pinch (or Ctrl + wheel) to zoom; drag to move about"></div>
   <div class="bar"><b id="screenvm"></b> <span id="screenstate" class="muted"></span>
+    <label title="pictures a second, kept for each kind of network (Wi-Fi / mobile data): ~60 KB each, ~290 KB zoomed in">
+      <select id="screenfps"><option value="0.5">½ fps</option><option value="1">1 fps</option>
+        <option value="2">2 fps</option><option value="3">3 fps</option><option value="5">5 fps</option></select>
+      <span id="screennet" class="muted"></span></label>
     <button id="screenzoom">Zoom in</button> <button id="screenturn" style="display:none">Turn</button>
     <button id="screenclose">Close</button></div></div>
 <div id="debugsheet"><div>
@@ -950,8 +954,31 @@ async function load(force) {
   rows('events', o.events.slice().reverse(), e => [time(e.at), `${esc(e.kind)} <b>${esc(e.subject)}</b>`,
     `<span class="${e.kind === 'alarm' ? 'bad' : ''}">${esc(e.text)}</span>`]);
 }
-// ------------------------------------------- a VM's screen, live (~1/s)
+// ------------------------------------------- a VM's screen, live
 let screenVm = null;
+// frame rate (user, 2026-12-04: configurable): chosen in the screen's bar, kept per kind of network, as the app
+// reaches motherbear through Tailscale at home and away alike. Wi-Fi 2/s, mobile data 1/s unless changed;
+// 5/s at most (a picture takes motherbear ~0.18 s). ~60 KB a picture, ~290 KB zoomed in (full size).
+const FPS_DEFAULT = {wifi: 2, mobile: 1};
+function netKind() {
+  const c = navigator.connection;
+  return c && c.type === 'cellular' ? 'mobile' : 'wifi';
+}
+function fpsKey() { return `screen:fps:${netKind()}`; }
+function screenFps() {
+  const f = parseFloat(localStorage.getItem(fpsKey()));
+  return f > 0 ? Math.min(5, f) : FPS_DEFAULT[netKind()];
+}
+function showFps() {
+  document.getElementById('screenfps').value = String(screenFps());
+  document.getElementById('screennet').textContent = netKind() === 'mobile' ? 'on mobile data' : '';
+}
+document.getElementById('screenfps').addEventListener('change', e => {
+  localStorage.setItem(fpsKey(), e.target.value);
+});
+if (navigator.connection && navigator.connection.addEventListener)
+  navigator.connection.addEventListener('change', showFps);
+let frameTimes = [];
 function nextFrame() {
   if (!screenVm) return;
   const img = document.getElementById('screenimg');
@@ -971,8 +998,12 @@ function nextFrame() {
       if (zs > 1 && !img.style.width) setZoom(zs);
     };
     img.src = url;
-    document.getElementById('screenstate').textContent = new Date().toLocaleTimeString();
-    setTimeout(nextFrame, Math.max(200, 1000 - (Date.now() - t0)));
+    // (the rate it really gets, over the last few pictures: a slow network shows here)
+    frameTimes.push(Date.now()); frameTimes = frameTimes.slice(-6);
+    const got = frameTimes.length > 2
+      ? ` · ${((frameTimes.length - 1) * 1000 / (frameTimes[frameTimes.length - 1] - frameTimes[0])).toFixed(1)} fps` : '';
+    document.getElementById('screenstate').textContent = new Date().toLocaleTimeString() + got;
+    setTimeout(nextFrame, Math.max(0, 1000 / screenFps() - (Date.now() - t0)));
   }).catch(() => { document.getElementById('screenstate').textContent = 'planner unreachable'; setTimeout(nextFrame, 3000); });
 }
 function showScreen(vm, zoom) {
@@ -983,6 +1014,8 @@ function showScreen(vm, zoom) {
   document.getElementById('screenimg').removeAttribute('src');
   document.getElementById('screen').style.display = 'flex';
   setZoom(zoom ? ZTAP : 1);
+  showFps();
+  if (!was) frameTimes = [];
   // (the turn button: the app turns the phone, for a wide screen)
   document.getElementById('screenturn').style.display = APP_BRIDGE && APP_BRIDGE.rotate ? '' : 'none';
   // (Android's back button closes it, in the app or the browser)

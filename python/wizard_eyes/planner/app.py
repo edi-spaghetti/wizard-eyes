@@ -700,7 +700,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     @app.get('/api/vms/{vm}/screen.jpg')
     async def api_vm_screen(vm: str, full: bool = False):
-        """The VM's screen now (a JPEG, ~1 s fresh): read without touching
+        """The VM's screen now (a JPEG, at most ``screen.FRESH_SECONDS``
+        old; the page asks at the frame rate chosen there): read without touching
         the VM (.screen). This PC's VMs, not templates. ``?full=1``: at the
         VM's own size (zoomed in: a debug overlay's details)."""
         def go():

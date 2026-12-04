@@ -27,7 +27,7 @@ class TestScreens(unittest.TestCase):
         jpeg = s.picture('vm8')
         img = Image.open(io.BytesIO(jpeg))
         self.assertEqual((img.format, img.size), ('JPEG', (960, 600)))
-        t[0] = 0.5
+        t[0] = 0.1
         self.assertIs(s.picture('vm8'), jpeg)          # shared
         t[0] = 1.0
         s.picture('vm8')
