@@ -25,6 +25,7 @@ from .game_entities.entity import GameEntity
 from .game_entities.screen import ClickChecker
 from .game_objects.game_objects import GameObject
 from .game_objects.gauges.gps import Map
+from .debug_overlay import DebugOverlay
 from .log_overlay import LogOverlay
 from .script_utils import int_or_str
 from . import login, planner_client, rest, startup_checks
@@ -1391,6 +1392,11 @@ class Application(ABC):
             self._reported_sleeping = self.sleeping
             if self.sleeping:
                 self.report_state('paused')
+                # (nothing stale over a client a person may be playing)
+                if self.debug_overlay is not None and \
+                        self.client.original_img is not None:
+                    self.debug_overlay.show(
+                        numpy.zeros_like(self.client.original_img))
             else:
                 self._working_again()
 
@@ -1447,6 +1453,7 @@ class Application(ABC):
         # run
         print('Entering Main Loop')
         self.start_log_overlay()
+        self.start_debug_overlay()
         self.client.activate()
         self.start_time = time.time()
         self.start_rests()
@@ -1552,20 +1559,40 @@ class Application(ABC):
 
         self.stop()
 
+    debug_overlay: Optional[DebugOverlay] = None
+
+    def start_debug_overlay(self):
+        """Debug mode (``--show <sections>``): the sections drawn over the
+        client in a transparent overlay the bot never sees (Windows; see
+        :mod:`wizard_eyes.debug_overlay`)."""
+        args = self.client.args
+        if not args.show or args.show_as != 'overlay':
+            return
+        if not desktop.WINDOWS:
+            # (the bots read the screen there: they would see it)
+            self.client.logger.warning(
+                'No debug overlay on Linux: the bot reads the screen there, '
+                'so it would see it. Use --show-as window for a window of '
+                'its own.')
+            args.show = set()
+            return
+        try:
+            self.debug_overlay = DebugOverlay(self.client._win_handle)
+        except OSError as e:
+            self.client.logger.warning(f'No debug overlay: {e}')
+            return
+        self.client.logger.warning(
+            f'Debug overlay: {" ".join(sorted(args.show))}')
+
     def show(self):
         """
-        Show images per client args.
+        Show images per client args: what the draw calls drew (``--show``)
+        over the client in the debug overlay, or in a window of its own.
         """
 
-        # if we're in static mode draw calls will overwrite out static image,
-        # take a copy of it and swap the original back at the end.
-        img = None
-        if self.client.args.static_img:
-            img = self.client._original_img
-            self.client._original_img = img.copy()
-
-        # all subscribed draw calls can now be executed
-        for draw in self.client.draw_calls:
+        # all subscribed draw calls can now be executed (on the client's
+        # draw_img: never the image the bot reads)
+        for draw in self.client.draw_calls or []:
             try:
                 draw()
             except Exception as e:
@@ -1573,8 +1600,12 @@ class Application(ABC):
 
         images = list()
         if self.client.args.show:
-            name = 'Client'
-            images.append((name, self.client.original_img))
+            if self.debug_overlay is not None:
+                self.debug_overlay.show(self.client.draw_img,
+                                        self.client._win_handle)
+            elif self.client.args.show_as == 'window' and \
+                    self.client.draw_img is not None:
+                images.append(('Client', self.client.draw_img))
 
         if self.client.args.show_map:
             name = 'Map'
@@ -1618,7 +1649,3 @@ class Application(ABC):
                 widths = [im.shape[1] for _, im in images[:i]]
                 cv2.moveWindow(name, 5 + sum(widths), 20)
             cv2.waitKey(1)
-
-        # set the original original image back for next loop update
-        if self.client.args.static_img:
-            self.client._original_img = img

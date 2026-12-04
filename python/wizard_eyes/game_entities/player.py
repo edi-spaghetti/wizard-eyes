@@ -149,7 +149,7 @@ class Player(GameEntity):
 
             # draw the tile marker where we think it is
             cv2.rectangle(
-                self.client.original_img,
+                self.client.draw_img,
                 (x1, y1), (x2, y2), self.colour, 1)
 
             px, _, _, py = self.get_bbox()
@@ -158,7 +158,7 @@ class Player(GameEntity):
 
             # write confidence bottom left (under combat status)
             cv2.putText(
-                self.client.original_img, f'conf: {self.tile_confidence:.3f}',
+                self.client.draw_img, f'conf: {self.tile_confidence:.3f}',
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,
@@ -227,7 +227,7 @@ class Player(GameEntity):
 
                 # draw a rect around entity on main screen
                 cv2.rectangle(
-                    self.client.original_img, (x1, y1), (x2, y2),
+                    self.client.draw_img, (x1, y1), (x2, y2),
                     self.colour, 1)
 
         if 'player_camera_drag' in self.client.args.show:
@@ -238,7 +238,7 @@ class Player(GameEntity):
             y_display_offset = -10
 
             cv2.putText(
-                self.client.original_img, str(self.camera_drag),
+                self.client.draw_img, str(self.camera_drag),
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,

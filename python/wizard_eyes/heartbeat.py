@@ -111,6 +111,11 @@ def snapshot(app) -> Dict[str, Any]:
         # (read only: planning one belongs to the bot's own thread)
         beat['next_rest'] = {'kind': upcoming.kind, 'start': upcoming.start,
                              'until': upcoming.end}
+    if getattr(app, 'debug_overlay', None) is not None:
+        # debug mode: the sections drawn in its overlay
+        show = getattr(getattr(getattr(app, 'client', None), 'args', None),
+                       'show', None)
+        beat['debug'] = sorted(show or [])
     progress = getattr(app, 'progress', None)
     if progress is not None:
         beat['progress'] = progress

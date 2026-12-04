@@ -60,7 +60,7 @@ class XPTracker(Locatable):
                 x1, y1, x2, y2 = self.client.localise(
                     x1, y1, x2, y2, draw=True)
                 cv2.rectangle(
-                    self.client.original_img, (x1, y1), (x2, y2),
+                    self.client.draw_img, (x1, y1), (x2, y2),
                     self.colour, 1)
 
     def update(self):

@@ -30,12 +30,12 @@ class GroundItem(GameEntity):
             x1, y1, x2, y2 = self.client.localise(x1, y1, x2, y2, draw=True)
 
             cv2.rectangle(
-                self.client.original_img,
+                self.client.draw_img,
                 (x1, y1), (x2, y2),
                 self.colour, 1)
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 str(self.state), (x1, y2 + 5), cv2.FONT_HERSHEY_SIMPLEX,
                 0.25, self.colour
             )

@@ -347,12 +347,12 @@ class Screen(object):
 
             # draw a white circle around current mouse position
             cv2.circle(
-                self.client.original_img, (x, y),
+                self.client.draw_img, (x, y),
                 self.MOUSE_ORB_RADIUS, WHITE, 1)
 
             # if mouse has moved, draw a line to more easily see where it went
             if self._mouse_position and self._mouse_position != (x, y):
                 ox, oy = self._mouse_position
-                cv2.line(self.client.original_img, (x, y), (ox, oy), WHITE)
+                cv2.line(self.client.draw_img, (x, y), (ox, oy), WHITE)
 
             self._mouse_position = x, y

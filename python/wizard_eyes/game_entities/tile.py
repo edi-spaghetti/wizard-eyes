@@ -173,10 +173,10 @@ class TileMarker(GameObject):
                     sx, sy = self.project(vector)  # screen x and y
 
                     cv2.circle(
-                        self.client.original_img, (sx, sy),
+                        self.client.draw_img, (sx, sy),
                         self.GRID_POINT_RADIUS, WHITE, 1)
 
                     cv2.putText(
-                        self.client.original_img, f'{x},{z}', (sx - 4, sy + 8),
+                        self.client.draw_img, f'{x},{z}', (sx - 4, sy + 8),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.25, WHITE, thickness=1
                     )

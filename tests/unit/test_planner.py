@@ -765,6 +765,31 @@ class TestBots(unittest.TestCase):
         except Refused as e:
             self.assertNotIn('Linux', str(e))
 
+    def test_debug_mode(self):
+        """A start / restart in debug mode (--show sections; user,
+        2026-12-04): checked names only, Windows VMs only."""
+        from wizard_eyes.agent import COMMANDS
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        self.store.save_vm('vm1', host='pc', state='running')
+        self.store.save_host('pc', 'agent', {})
+        jobs = Jobs(self.store)
+        j = jobs.bot('cleaner', 'restart', show=['*bbox', 'mouse'])
+        self.assertEqual(j['args']['show'], ['*bbox', 'mouse'])
+        cmd = COMMANDS['bot_restart'](j['args'])
+        self.assertEqual(cmd[-2:], ['-Show', '*bbox mouse'])
+        self.assertNotIn('-Show', COMMANDS['bot_start'](
+            {'role': 'r', 'vm': 'v', 'farm': 'f'}))
+        self.store.finish_job(j['id'], 'done', {})
+        for bad in (['a b"&calc'], ['x;y']):
+            with self.assertRaises(Refused):
+                jobs.bot('cleaner', 'start', show=bad)
+        self.store.save_vm('vm1', host='pc', state='missing')
+        farms.set_bot(self.store, 'vm1', vm_type='linux')
+        self.store.save_vm('vm1', host='pc', state='running')
+        with self.assertRaises(Refused) as e:
+            jobs.bot('cleaner', 'start', show='*bbox')
+        self.assertIn('Windows only', str(e.exception))
+
     def test_play_by_hand(self):
         """Play by hand: the account locked to its VM for the person, no
         script there meanwhile; Done lets it go."""

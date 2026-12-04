@@ -78,7 +78,7 @@ class ClickChecker(GameObject):
             x, y, _, _ = self.client.localise(self.x, self.y, 0, 0)
             state = self.state or 'none'
             cv2.putText(
-                self.client.original_img, state, (x, y + 20),
+                self.client.draw_img, state, (x, y + 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, self.colour, 1
             )
 
@@ -404,10 +404,10 @@ class Grid(GameObject):
                 colour = (0, 255, 0)
 
             cv2.rectangle(
-                self.client.original_img, (x, y), (x+w, y+h), colour, 1
+                self.client.draw_img, (x, y), (x+w, y+h), colour, 1
             )
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 str((rx, ry)),
                 (int(x + w / 2),
                  int(y + h / 4)),

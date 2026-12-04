@@ -119,6 +119,8 @@ def overview(store: PlannerStore) -> dict:
             'heard': bool(seen) and now - seen <= SILENT_AFTER,
             'state': entry.get('state'), 'step': entry.get('step'),
             'progress': (entry.get('heartbeat') or {}).get('progress'),
+            # debug mode: the sections it draws over its client
+            'debug': (entry.get('heartbeat') or {}).get('debug'),
             # when its chores are next due (the planner's timetable)
             'chores': Timetable(store).chores_of(r['name']),
             # what the bot runs (its heartbeat) and whether it's what its
@@ -662,10 +664,11 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     @app.post('/api/roles/{role}/{action}')
     async def api_bot(role: str, action: str, request: Request):
-        """start / restart (``{"vm": ...}``: on that VM) / stop"""
+        """start / restart (``{"vm": ...}``: on that VM) / stop;
+        ``{"show": [sections]}``: in debug mode (start / restart)"""
         b = await _body(request) or {}
         out = await call(jobs.bot, role, action, b.get('vm'),
-                         by(request, b))
+                         by(request, b), False, b.get('show'))
         if app.state.loop:          # a person's start / stop: counts reset
             app.state.loop.forget(role)
         return out

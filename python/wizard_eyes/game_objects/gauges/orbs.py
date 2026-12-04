@@ -60,7 +60,7 @@ class Orb(GameObject):
             y_display_offset = 5
 
             cv2.putText(
-                self.client.original_img, str(self.value),
+                self.client.draw_img, str(self.value),
                 # convert relative to client image so we can draw
                 (x1, y2 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,

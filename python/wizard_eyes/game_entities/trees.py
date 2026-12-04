@@ -103,11 +103,11 @@ class Tree(GameEntity):
             x1, y1, x2, y2 = self.client.localise(x1, y1, x2, y2, draw=True)
 
             cv2.rectangle(
-                self.client.original_img,
+                self.client.draw_img,
                 (x1, y1), (x2, y2), self.colour, 1)
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 'stump', (x1, y2 + 5), cv2.FONT_HERSHEY_SIMPLEX,
                 0.25, self.colour
             )
@@ -164,7 +164,7 @@ class Tree(GameEntity):
                 *gps.get_coordinates(real=True)[:2]
             )
             cv2.putText(
-                self.client.original_img, f'Contact: {base_contact}',
+                self.client.draw_img, f'Contact: {base_contact}',
                 # convert relative to client image so we can draw
                 (x1, y2 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,
@@ -187,7 +187,7 @@ class Tree(GameEntity):
                 gps.get_coordinates(real=True)
             )
             cv2.putText(
-                self.client.original_img, f'Distance: {distance:.2f}',
+                self.client.draw_img, f'Distance: {distance:.2f}',
                 # convert relative to client image so we can draw
                 (x1, y2 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,

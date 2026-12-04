@@ -24,6 +24,7 @@ import fnmatch
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -63,6 +64,16 @@ def planner_of(url: str, timeout: float = 10) -> Optional[str]:
 
 def _ps(script: str) -> List[str]:
     return ['botfarm\\' + script]
+
+
+SHOW_SECTION = re.compile(r'^[A-Za-z0-9_*^.-]{1,64}$')
+
+
+def _show(a: dict) -> List[str]:
+    """-Show: debug mode's sections (each checked: they go into the bot's
+    command line in the VM)."""
+    show = [s for s in (a.get('show') or []) if SHOW_SECTION.match(str(s))]
+    return ['-Show', ' '.join(show)] if show else []
 
 
 def _refs(a: dict) -> List[str]:
@@ -110,14 +121,15 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
     # cover got in the way of other windows: user, 2026-12-02)
     # (-Auto: the group loop asked, not a person: bot-control keeps what a
     # person last wanted)
+    # (show: debug mode, the sections the bot draws in its debug overlay)
     'bot_start': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'start',
         '-Farm', a['farm'], '-Background'] + (['-Auto'] if a.get('auto')
-                                              else []),
+                                              else []) + _show(a),
     'bot_restart': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'restart',
         '-Farm', a['farm'], '-Background'] + (['-Auto'] if a.get('auto')
-                                              else []),
+                                              else []) + _show(a),
     'bot_stop': lambda a: _ps('bot-control.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'stop',
         '-Farm', a['farm']] + (['-Auto'] if a.get('auto') else []),

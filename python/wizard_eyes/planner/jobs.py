@@ -94,6 +94,8 @@ def hand_state(store: PlannerStore, vm: str,
         return 'playing'
     return None
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+SHOW_SECTION = re.compile(r'^[A-Za-z0-9_*^.-]{1,64}$')
+"""A debug-mode section (``--show``): e.g. ``*bbox``, ``mixer_state``."""
 AGENT_SEEN = 60.0
 """An agent not heard from for this long isn't offered new work."""
 
@@ -321,7 +323,8 @@ class Jobs:
         return r
 
     def bot(self, role: str, action: str, vm: Optional[str] = None,
-            by: str = '', auto: bool = False) -> dict:
+            by: str = '', auto: bool = False,
+            show: Optional[list] = None) -> dict:
         """Start / restart / stop a role's bot. One bot per VM, the VM its
         home for good: a role runs only in its own VM (``vm``, if given,
         must be that one), and only once its bot's phase is ``bot`` (not
@@ -333,9 +336,23 @@ class Jobs:
         A diagnostic role (farm.json ``"diagnostic": true``: it only watches
         and reports, no game input, no login) may run beside a person playing
         by hand and in any phase but retired / banned, and takes no account
-        lock (user, 2026-12-03)."""
+        lock (user, 2026-12-03).
+
+        ``show``: debug mode (user, 2026-12-04), for this start / restart:
+        the sections the bot draws over its client in a transparent overlay
+        it never sees itself (``--show``; Windows VMs only: a Linux bot reads
+        the screen, so it would)."""
         if action not in ('start', 'restart', 'stop'):
             raise Refused(f'no bot action {action}')
+        if show is not None:
+            if isinstance(show, str):
+                show = show.split()
+            show = [str(s) for s in show if str(s).strip()]
+            bad = [s for s in show if not SHOW_SECTION.match(s)]
+            if bad:
+                raise Refused(f"not a section name: {', '.join(bad)}")
+            if action == 'stop':
+                show = None
         r = self._role(role)
         diag = farms_mod.is_diagnostic(r)
         place = next((p for p in self.store.placements()
@@ -400,6 +417,12 @@ class Jobs:
         args = {'role': role, 'vm': vm, 'farm': f['folder']}
         if auto:
             args['auto'] = True
+        if show:
+            if ((self.store.home(vm) or {}).get('vm_type')
+                    or 'windows') != 'windows':
+                raise Refused('debug mode is Windows only: on Linux the bot '
+                              'reads the screen, so it would see the overlay')
+            args['show'] = show
         if action != 'stop' and code_mod.pinned(f):
             # the VM must have the farm's pinned code: deploy it first
             try:

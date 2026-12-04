@@ -20,12 +20,22 @@ param([Parameter(Mandatory)][string]$Role,
       [switch]$Background,
       # the planner's group loop asks (its rest-time stop isn't a person's stop: what a person last asked for,
       # wanted-<role>.local, is left as it is)
-      [switch]$Auto)
+      [switch]$Auto,
+      # debug mode (user, 2026-12-04): the sections the bot draws over its client in a transparent overlay it never
+      # sees itself (--show; Windows VMs), e.g. '*bbox *state mouse'. For this start only.
+      [string]$Show)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 $fm = Get-Farm $Farm
 $Bot = $fm.Roles[$Role]
 if (-not $Bot) { throw "No role '$Role' in $($fm.Name) (roles: $($fm.Roles.Keys -join ', '))" }
+if ($Show) {
+    $sections = @($Show -split '\s+' | Where-Object { $_ })
+    $bad = @($sections | Where-Object { $_ -notmatch '^[A-Za-z0-9_*^.-]{1,64}$' })
+    if ($bad) { throw "not a section name: $($bad -join ', ')" }
+    if (Test-LinuxVm $Bot.Vm) { throw "debug mode is Windows only: on Linux the bot reads the screen, so it would see the overlay" }
+    $Bot.Args = @($Bot.Args | Where-Object { $_ }) + '--show' + $sections
+}
 if ($Action -in 'start', 'restart') {
     if ($Vm -and $Vm -ne $Bot.Vm) { throw "$Role's bot lives in $($Bot.Vm): one bot per VM, it plays nowhere else (asked: $Vm)" }
     if ($Bot.Diagnostic) {

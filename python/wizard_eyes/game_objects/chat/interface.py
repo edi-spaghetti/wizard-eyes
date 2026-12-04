@@ -60,7 +60,7 @@ class ChatInterface(AbstractInterface):
                 )
 
                 cv2.putText(
-                    self.client.original_img,
+                    self.client.draw_img,
                     line,
                     (int(x1 + w * 0.1), int(y1 + h * 0.1 + i * th)),
                     cv2.FONT_HERSHEY_SIMPLEX,

@@ -58,7 +58,7 @@ class AbstractIcon(GameObject, ABC):
 
                 # draw the state just under the bbox
                 cv2.putText(
-                    self.client.original_img, str(self.state), (x1, y2 + 5),
+                    self.client.draw_img, str(self.state), (x1, y2 + 5),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.25, self.colour, thickness=1
                 )
 

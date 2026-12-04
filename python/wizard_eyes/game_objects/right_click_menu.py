@@ -202,7 +202,7 @@ class MenuItem(GameObject):
 
                 # draw the state just under the bbox
                 cv2.putText(
-                    self.client.original_img, str(self.value),
+                    self.client.draw_img, str(self.value),
                     (x1, y2),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.25, self.colour,
                     thickness=1

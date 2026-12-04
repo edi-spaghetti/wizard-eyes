@@ -406,7 +406,7 @@ class GameEntity(GameObject):
                     x1, y1, x2, y2, draw=True)
 
                 cv2.rectangle(
-                    self.client.original_img,
+                    self.client.draw_img,
                     (x1, y1), (x2, y2), self.colour, 1)
             except (TypeError, ValueError):
                 # no hit splats were found, so either the location is still
@@ -428,14 +428,14 @@ class GameEntity(GameObject):
 
             # draw a rect around entity on minimap
             cv2.rectangle(
-                self.client.original_img, (x1, y1), (x2, y2), self.colour, 1)
+                self.client.draw_img, (x1, y1), (x2, y2), self.colour, 1)
 
             x1, y1, x2, y2 = self.get_bbox()
             x1, y1, x2, y2 = self.client.localise(x1, y1, x2, y2, draw=True)
 
             # draw a rect around entity on main screen
             cv2.rectangle(
-                self.client.original_img, (x1, y1), (x2, y2),
+                self.client.draw_img, (x1, y1), (x2, y2),
                 self.colour, 1)
 
         big_bboxes = {'*big_bbox', f'{self.name}_big_bbox'}
@@ -452,7 +452,7 @@ class GameEntity(GameObject):
 
                 # draw a rect around entity on main screen
                 cv2.rectangle(
-                    self.client.original_img, (x1, y1), (x2, y2),
+                    self.client.draw_img, (x1, y1), (x2, y2),
                     self.colour, 1)
 
         ids = {'*id', f'{self.name}_id'}
@@ -464,7 +464,7 @@ class GameEntity(GameObject):
             y_display_offset = -8
 
             cv2.putText(
-                self.client.original_img, self.id[:8],
+                self.client.draw_img, self.id[:8],
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,
@@ -480,7 +480,7 @@ class GameEntity(GameObject):
             y_display_offset = 7
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 f'{self.name} ({self.__class__.__name__})',
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
@@ -497,7 +497,7 @@ class GameEntity(GameObject):
             y_display_offset = -7
 
             cv2.putText(
-                self.client.original_img, str(self.state),
+                self.client.draw_img, str(self.state),
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,
@@ -513,7 +513,7 @@ class GameEntity(GameObject):
             y_display_offset = 18
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 f'distance: {self.distance_from_player():.3f}',
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
@@ -529,7 +529,7 @@ class GameEntity(GameObject):
             y_display_offset = 18
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 f'coords: {self.get_global_coordinates()}',
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,
@@ -543,7 +543,7 @@ class GameEntity(GameObject):
             y_display_offset = 28
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 f'contact: {self.in_base_contact(0, 0)}',
                 (x1, y2 + y_display_offset),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33,
@@ -562,7 +562,7 @@ class GameEntity(GameObject):
             y_display_offset = 10
 
             cv2.putText(
-                self.client.original_img,
+                self.client.draw_img,
                 f'combat: {self.combat_status}',
                 # convert relative to client image so we can draw
                 (px - x1 + 1, py - y1 + 1 + y_display_offset),

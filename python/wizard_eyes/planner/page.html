@@ -331,6 +331,15 @@ document.addEventListener('click', async e => {
       await api('POST', `/api/vms/${encodeURIComponent(vm)}/decommission`, {reason: why, confirm: name.trim()}).catch(() => {});
       load(); return;
     }
+    if (t.dataset.debug) {
+      const last = localStorage.getItem('debugShow') || '*bbox *state mouse';
+      const show = prompt(`Debug mode for ${t.dataset.debug}: the sections to draw over the game (space between them; e.g. *bbox *cbox *state *name mouse grid, or one object's <name>_bbox)` +
+        (t.dataset.action === 'restart' ? '\n\nIt restarts (it carries on in the game where it is).' : ''), last);
+      if (show === null || !show.trim()) return;
+      localStorage.setItem('debugShow', show.trim());
+      await api('POST', `/api/roles/${encodeURIComponent(t.dataset.debug)}/${t.dataset.action}`, {show: show.trim().split(/\s+/)}).catch(() => {});
+      load(); return;
+    }
     if (t.dataset.roleAct) {
       await api('POST', `/api/roles/${encodeURIComponent(t.dataset.roleAct)}/${t.dataset.action}`, {}).catch(() => {});
       load(); return;
@@ -578,10 +587,15 @@ function drawFarm(o) {
       const busyJob = o.jobs.some(j => j.role === r.name && ['queued', 'running', 'cancelling'].includes(j.state));
       const canStart = r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
         : b.phase === 'bot' && !v.hand);
+      // debug mode: (re)started with --show, its sections drawn over the client in an overlay the bot never sees
+      const dbg = (on || canStart) && (b.vm_type || 'windows') === 'windows' && !(v.hand && !r.diagnostic)
+        ? ` <button data-debug="${esc(r.name)}" data-action="${on ? 'restart' : 'start'}" title="${on ? 'restart it' : 'start it'} in debug mode: what it sees and thinks (bounding boxes, states...) drawn over the game in its VM (Screen, or Play by hand to watch)">Debug</button>` : '';
       const btn = busyJob ? ' <span class="warn">...</span>'
-        : on ? ` <button data-role-act="${esc(r.name)}" data-action="stop">Stop</button>`
-        : canStart ? ` <button data-role-act="${esc(r.name)}" data-action="start" title="${r.diagnostic ? 'diagnostic: only watches and reports, fine while you play by hand' : 'start its bot'}">Start</button>` : '';
-      return `<b>${esc(r.label || r.name)}</b>${r.diagnostic ? ' <span class="muted">(diagnostic)</span>' : ''} ${st}${btn}${step}${chores}`;
+        : on ? ` <button data-role-act="${esc(r.name)}" data-action="stop">Stop</button>${dbg}`
+        : canStart ? ` <button data-role-act="${esc(r.name)}" data-action="start" title="${r.diagnostic ? 'diagnostic: only watches and reports, fine while you play by hand' : 'start its bot'}">Start</button>${dbg}` : '';
+      const debugging = on && r.debug ? `<br><span class="warn">debug: ${esc(r.debug.join(' '))}</span>` +
+        (busyJob ? '' : ` <button data-role-act="${esc(r.name)}" data-action="restart" title="restart it as usual (no overlay)">End debug</button>`) : '';
+      return `<b>${esc(r.label || r.name)}</b>${r.diagnostic ? ' <span class="muted">(diagnostic)</span>' : ''} ${st}${btn}${debugging}${step}${chores}`;
     }).join('<br>');
     const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
     const here = v.state && !v.template && (!v.host || v.host === o.this_host);
