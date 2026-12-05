@@ -13,7 +13,7 @@ Host PC
    * - Windows
      - Windows 11 (the scripts are Windows PowerShell 5.1). An account with admin rights.
    * - Memory
-     - About 4–6 GB per running VM (``vm_defaults.memory_mb``) plus ~4 GB for the host.
+     - About 4 GB per running VM (``vm_defaults.memory_mb``) plus ~4 GB for the host.
        Tested: 32 GB with two farm VMs and one test VM. With four VMs up, the host ran out.
        Run at most one *test* VM next to a working farm.
    * - Disk

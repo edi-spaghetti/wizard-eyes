@@ -252,7 +252,7 @@ def plan(store, body: dict, catalog: Dict[str, dict], port: int) -> dict:
         'page': f'http://127.0.0.1:{port}',
         'planner': {'args': []},
         'deploy_paths': ['bots'],
-        'vm_defaults': {'memory_mb': 6144, 'cpus': 6, 'disk_gb': 64,
+        'vm_defaults': {'memory_mb': 4096, 'cpus': 6, 'disk_gb': 64,
                         'width': 1920, 'height': 1200},
         'accounts': accounts_def,
         'plugins': plugins_def,

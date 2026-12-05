@@ -65,7 +65,7 @@ Scripts take `-Farm <folder>`; without it they use `$env:WIZARD_EYES_FARM`
   "coordination": "http://127.0.0.1:8765",
   "icon": "herbitrage.ico",
   "deploy_paths": ["bots"],
-  "vm_defaults": {"memory_mb": 6144, "cpus": 6, "disk_gb": 64, "width": 1920, "height": 1200},
+  "vm_defaults": {"memory_mb": 4096, "cpus": 6, "disk_gb": 64, "width": 1920, "height": 1200},
   "roles": {
     "cleaner": {"vm": "wizard-eyes-vm1", "task": "WizardEyesHerbCleaner",
                 "script": "bots\\herblore\\herb-cleaner.py",
