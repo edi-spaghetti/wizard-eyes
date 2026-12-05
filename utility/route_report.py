@@ -1,4 +1,4 @@
-"""Report on a route recording (scripts/route_recorder.py): where the time
+"""Report on a route recording (experiments bots/route/route_recorder.py): where the time
 went and which walks could have been shorter or faster.
 
 Usage::

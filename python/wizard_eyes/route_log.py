@@ -1,6 +1,6 @@
 """Routes taken by a hand-played account: recording and analysis.
 
-``scripts/route_recorder.py`` reads the player's tile from RuneLite's World
+The route recorder (experiments ``bots/route/route_recorder.py``) reads the player's tile from RuneLite's World
 Location overlay (grid info, see ``game_objects/gauges/grid_info.py``) and
 writes a JSON-lines file; ``utility/route_report.py`` splits it into legs
 (walking between stops), stops and transports, and compares every leg with

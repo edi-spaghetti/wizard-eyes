@@ -179,10 +179,16 @@ try {
             Say "OK VPN connected, exit address $($vpn.exit_ip) ($($vpn.region))"
         }
 
-        # Linux: no auto-hidden dock strip over the game (before the bot: its window settles meanwhile)
-        if ((Remove-GuestLinuxDock $n) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
-        # the bot's RuneLite profile, not the hand-play one a person may have left active
-        foreach ($p in @(Set-GuestRuneLiteProfile $n 'naughty')) { Say "RuneLite: $p" }
+        if ($Bot.Diagnostic) {
+            # a person may be playing: their RuneLite profile and their desktop are left as they are (the dock's
+            # removal makes the top panel and a maximised window jump; the bot's profile isn't theirs)
+            Say 'diagnostic: RuneLite profile and desktop left as they are'
+        } else {
+            # Linux: no auto-hidden dock strip over the game (before the bot: its window settles meanwhile)
+            if ((Remove-GuestLinuxDock $n) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
+            # the bot's RuneLite profile, not the hand-play one a person may have left active
+            foreach ($p in @(Set-GuestRuneLiteProfile $n 'naughty')) { Say "RuneLite: $p" }
+        }
 
         # settings sent at every start; the task made if it's missing (Windows; Linux: a systemd user unit per start)
         if (-not $state -and -not (Test-LinuxVm $n)) { Say "creating the scheduled task $($Bot.Task)" }
