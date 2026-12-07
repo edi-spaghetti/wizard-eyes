@@ -1,7 +1,8 @@
 ﻿<#
 The overlay on a VM's window on this PC (user, 2026-12-04: ONE overlay, not a lock strip here and a log strip there):
 a strip that says what the VM's bot is doing (from the farm planner: working / resting / a SCHEDULED BREAK and when
-it's back / paused / played by hand / failed), its latest lines, and the button for the input lock.
+it's back / paused / played by hand / failed), its latest line, its own buttons (Pause / Resume and its plugin's, e.g.
+the route recorder's Sync levels: user, 2026-12-07) and the button for the input lock. One row, always.
 
 Input lock: while a script runs in the VM, the host's mouse must not reach it. VirtualBox's own "mouse integration"
 toggle can't be driven (its menu bar is hidden in the scaled window), so a nearly invisible cover over the VM window
@@ -54,29 +55,29 @@ $Moods = @{   # strip colour while locked; unlocked is always amber
     hand = [Drawing.Color]::FromArgb(160, 100, 0); unknown = [Drawing.Color]::FromArgb(70, 70, 70)
 }
 $Amber = [Drawing.Color]::FromArgb(160, 100, 0)
-$LineCount = 3
 
 $cover = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; TopMost = $false; ShowInTaskbar = $false
     StartPosition = 'Manual'; BackColor = [Drawing.Color]::Black; Opacity = 0.02; Cursor = [Windows.Forms.Cursors]::No }
+# ONE row, always (user, 2026-12-07): state | the running bot's latest line | its own buttons | the mouse lock. It sits
+# just under VirtualBox's title bar, over the guest's top panel / RuneLite's title bar, never over the game. Bots
+# draw no strips of their own when the planner runs them (the route recorder's is gone), and one bot runs in a VM at
+# a time, so one log line is enough.
+$RowHeight = 28
 $strip = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; TopMost = $false; ShowInTaskbar = $false
-    StartPosition = 'Manual'; Height = 26; Width = 760; BackColor = $Moods.unknown; AutoScaleMode = 'None' }
-# Two sizes (user, 2026-12-04: on vm11 the strip covered the route recorder's strip on RuneLite's title bar):
-# with no bot lines (a person playing) only the one 26 px row, which stays within a Linux guest's top panel at the
-# usual window scale; with a bot's lines the log rows open below it.
-$RowHeight = 26
-$FullHeight = $RowHeight + 2 + $LineCount * 16 + 6
+    StartPosition = 'Manual'; Height = $RowHeight; Width = 760; BackColor = $Moods.unknown; AutoScaleMode = 'None' }
 $label = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::White; AutoSize = $false; Left = 8; Top = 0
-    Width = 552; Height = $RowHeight; TextAlign = 'MiddleLeft'; AutoEllipsis = $true
+    Width = 300; Height = $RowHeight; TextAlign = 'MiddleLeft'; AutoEllipsis = $true
     Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold); Text = "$Name - asking the planner..." }
-$btn = New-Object Windows.Forms.Button -Property @{ Left = 568; Top = 2; Width = 184; Height = $RowHeight - 4; Text = 'Unlock (manual step)'
-    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8) }
-$logs = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::FromArgb(160, 232, 160); AutoSize = $false
-    Left = 4; Top = $RowHeight + 2; Width = 752; Height = $LineCount * 16 + 2; BackColor = [Drawing.Color]::FromArgb(16, 16, 16); Visible = $false
-    Font = New-Object Drawing.Font('Consolas', 9); Padding = New-Object Windows.Forms.Padding(4, 1, 4, 1); Text = '' }
-$strip.Controls.AddRange(@($label, $btn, $logs))
+$logs = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::FromArgb(185, 240, 185); AutoSize = $false
+    Left = 316; Top = 4; Width = 200; Height = $RowHeight - 8; BackColor = [Drawing.Color]::FromArgb(20, 20, 20); TextAlign = 'MiddleLeft'
+    AutoEllipsis = $true; Font = New-Object Drawing.Font('Consolas', 9); Padding = New-Object Windows.Forms.Padding(4, 0, 4, 0); Text = '' }
+$btn = New-Object Windows.Forms.Button -Property @{ Top = 3; Width = 150; Height = $RowHeight - 6; Text = 'Unlock mouse'
+    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold) }
+$strip.Controls.AddRange(@($label, $logs, $btn))
 
 $state = @{ locked = -not $Unlocked; owner = [IntPtr]::Zero; mood = 'unknown'; headline = "$Name - asking the planner..."
-    lines = New-Object Collections.Generic.List[string]; task = $null; client = $null; asked = [datetime]::MinValue; down = 0 }
+    line = ''; task = $null; client = $null; asked = [datetime]::MinValue; down = 0
+    controls = ''; buttons = New-Object Collections.Generic.List[object]; post = $null }
 
 # a bot's status line, tidied as the engine's log overlay does ("Time 0h 9m 59s 0.310 - world hop in: 1.3 hours - x")
 function Format-Line([string]$t) {
@@ -91,30 +92,62 @@ function Format-Line([string]$t) {
     }
     $t
 }
-function Add-Line([string]$t) {
-    $t = Format-Line $t
-    if (-not $t) { return }
-    $l = $state.lines
-    $same = { param($a) ($a -split '  ', 2)[-1] }
-    if ($l.Count -and (& $same $l[$l.Count - 1]) -eq (& $same $t)) { $l[$l.Count - 1] = $t; return }
-    $l.Add($t)
-    while ($l.Count -gt $LineCount) { $l.RemoveAt(0) }
-}
-
 function Show-State {
     if ($state.locked) {
         $strip.BackColor = $Moods[$state.mood]
         if (-not $strip.BackColor) { $strip.BackColor = $Moods.unknown }
-        $btn.Text = 'Unlock (manual step)'
+        $btn.Text = 'Unlock mouse'
         $label.Text = $state.headline
     } else {
         $strip.BackColor = $Amber
-        $btn.Text = 'Done, lock again'
-        $label.Text = "UNLOCKED (mouse reaches the VM)  |  $($state.headline)"
+        $btn.Text = 'Done, lock mouse'
+        $label.Text = "UNLOCKED  |  $($state.headline)"
     }
-    $logs.Text = $state.lines -join "`n"
-    $full = $state.lines.Count -gt 0
-    if ($logs.Visible -ne $full) { $logs.Visible = $full; $strip.Height = if ($full) { $FullHeight } else { $RowHeight } }
+    $logs.Text = $state.line
+    $logs.Visible = [bool]$state.line
+}
+
+# the running bot's own buttons (the planner's "controls": Pause / Resume, and its plugin's, e.g. Sync levels): a
+# click sends the bot that command through the planner; "..." until the bot has picked it up and answered
+function Send-Control([string]$command) {
+    if ($state.post -and -not $state.post.IsCompleted) { return }
+    $c = New-Object Net.WebClient
+    $c.Encoding = [Text.Encoding]::UTF8
+    $c.Headers['Content-Type'] = 'application/json'
+    $state.post = $c.UploadStringTaskAsync("$Planner/api/vms/$([uri]::EscapeDataString($Name))/control",
+        (@{ command = $command; by = 'vm strip' } | ConvertTo-Json -Compress))
+    $state.asked = [datetime]::MinValue        # (ask again now: the button shows "...")
+}
+function Set-Controls($list) {
+    $key = ($list | ForEach-Object { "$($_.command):$($_.label):$($_.busy)" }) -join '|'
+    if ($key -eq $state.controls) { return }
+    $state.controls = $key
+    foreach ($b in $state.buttons) { $strip.Controls.Remove($b); $b.Dispose() }
+    $state.buttons.Clear()
+    foreach ($c in $list) {
+        $b = New-Object Windows.Forms.Button -Property @{ Top = 3; Height = $RowHeight - 6; FlatStyle = 'Flat'
+            ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8); AutoSize = $true
+            Text = if ($c.busy) { "$($c.label)..." } else { [string]$c.label }; Enabled = -not $c.busy; Tag = [string]$c.command }
+        $b.Add_Click({ param($s, $e) Send-Control ([string]$s.Tag) })
+        $strip.Controls.Add($b)
+        $state.buttons.Add($b)
+    }
+    Set-Layout
+}
+# left to right: state, log line (the rest of the width), the bot's buttons, the lock
+function Set-Layout {
+    $w = $strip.Width
+    $x = $w - $btn.Width - 6
+    $btn.Left = $x
+    for ($i = $state.buttons.Count - 1; $i -ge 0; $i--) {
+        $b = $state.buttons[$i]
+        $x -= $b.PreferredSize.Width + 4
+        $b.Left = $x
+        $b.Width = $b.PreferredSize.Width
+    }
+    $label.Width = [Math]::Min(340, [int](($x - 16) * 0.42))
+    $logs.Left = $label.Left + $label.Width + 6
+    $logs.Width = [Math]::Max(40, $x - 8 - $logs.Left)
 }
 
 $btn.Add_Click({
@@ -134,8 +167,8 @@ function Update-FromPlanner {
                 $o = $t.Result | ConvertFrom-Json
                 $state.mood = if ($Moods.ContainsKey([string]$o.mood)) { [string]$o.mood } else { 'unknown' }
                 $state.headline = "$Short  |  $($o.headline)"
-                # (no line: no bot reporting here, only a diagnostic one with its own strip: back to one row)
-                if ($o.line) { Add-Line ([string]$o.line) } else { $state.lines.Clear() }
+                $state.line = if ($o.line) { Format-Line ([string]$o.line) } else { '' }
+                Set-Controls @($o.controls | Where-Object { $_ })
             } catch { $state.headline = "$Name - (the planner's answer didn't read)" }
         } else {
             $state.down++
@@ -168,15 +201,14 @@ $timer.Add_Tick({
     if (-not [Lk.Win]::GetWindowRect($h, [ref]$r)) { return }
     $top = $r.T + 31                      # below the VirtualBox title bar
     $cover.SetBounds($r.L, $top, $r.R - $r.L, $r.B - $top)
-    $strip.Width = [Math]::Min(760, $r.R - $r.L - 20)
-    $btn.Left = $strip.Width - $btn.Width - 8; $label.Width = $btn.Left - 16; $logs.Width = $strip.Width - 8
-    $strip.Left = $r.L + [int](($r.R - $r.L - $strip.Width) / 2); $strip.Top = $top
+    $w = [Math]::Max(300, $r.R - $r.L - 16)
+    if ($strip.Width -ne $w) { $strip.Width = $w; Set-Layout }
+    $strip.Left = $r.L + 8; $strip.Top = $top
     if (-not $cover.Visible -and $state.locked) { $cover.Show() }
     if ($cover.Visible -and -not $state.locked) { $cover.Hide() }
-    if (-not $strip.Visible) { $strip.Show() }
+    if (-not $strip.Visible) { $strip.Show(); Set-Layout }
     # (a form is made at least Windows' minimum window size, 39 px here: the height only sticks once it's shown)
-    $want = if ($logs.Visible) { $FullHeight } else { $RowHeight }
-    if ($strip.Height -ne $want) { $strip.Height = $want }
+    if ($strip.Height -ne $RowHeight) { $strip.Height = $RowHeight }
 })
 $script:gone = 0
 Show-State

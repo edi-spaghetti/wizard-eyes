@@ -743,7 +743,9 @@ function drawFarm(o) {
       // start / stop by hand; while a person plays only a diagnostic bot (it only watches) may start
       const on = r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state);
       const busyJob = o.jobs.some(j => j.role === r.name && ['queued', 'running', 'cancelling'].includes(j.state));
-      const canStart = r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
+      // (one bot in a VM at a time, diagnostic or not: user, 2026-12-07)
+      const other = runs.find(x => x !== r && x.heard && !['stopping', 'failed', 'banned'].includes((x.state || {}).state));
+      const canStart = !other && r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
         : b.phase === 'bot' && !v.hand);
       // debug mode: (re)started with --show, its sections drawn over the client in an overlay the bot never sees
       const dbg = (on || canStart) && !(v.hand && !r.diagnostic)

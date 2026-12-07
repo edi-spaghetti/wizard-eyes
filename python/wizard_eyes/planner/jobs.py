@@ -407,6 +407,12 @@ class Jobs:
                     place['vm']):
                 raise Refused(f"{role} is running on {place['vm']}: stop it "
                               'there first')
+            # one bot runs in a VM at a time, diagnostic or not (user,
+            # 2026-12-07: the VM window's strip shows one bot's line)
+            others = [o for o in self.heard_on(vm) if o != role]
+            if others:
+                raise Refused(f"{others[0]} is running in {vm}: stop it "
+                              'first (one bot in a VM at a time)')
             self._busy(vm)
             # (a diagnostic bot plays no account: it takes no lock, and never
             # the one a person playing by hand holds)

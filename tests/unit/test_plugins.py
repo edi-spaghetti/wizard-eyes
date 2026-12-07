@@ -95,6 +95,21 @@ class TestPlugins(unittest.TestCase):
         self.assertIn('placeholder',
                       plugins.discover([self.repo])[1][0]['problem'])
 
+    def test_controls(self):
+        """A plugin's own buttons on the VM window's strip (2026-12-07)."""
+        self.put(dict(CLEANER, controls=[
+            {'command': 'sync_levels', 'label': 'Sync levels',
+             'when': 'working'}]))
+        c = plugins.discover([self.repo])[0]['herb-cleaner']
+        self.assertEqual(c['controls'], [{'command': 'sync_levels',
+                                          'label': 'Sync levels',
+                                          'when': ['working']}])
+        for bad in ([{'command': 'Bad Name'}], [{'command': 'pause'}],
+                    {'command': 'x'}, [{'command': 'x', 'when': 3}]):
+            self.put(dict(CLEANER, controls=bad))
+            self.assertNotIn('herb-cleaner', plugins.discover([self.repo])[0],
+                             bad)
+
     def test_command_line(self):
         self.put(MIXER)
         self.put(CLEANER)

@@ -24,7 +24,9 @@ the farm's repos::
      "args": ["--username", "{account}", "--teleports", "{teleports}",
               "--coordinator", "{planner}"],   # always given
      "chores": {"bank_move": {"every": [4, 8], "label": "..."}},
-     "checklist": ["what a person does once in the VM", ...]}
+     "checklist": ["what a person does once in the VM", ...],
+     "controls": [{"command": "sync_levels", "label": "Sync levels",
+                   "when": ["working"]}]}     # VM window strip buttons
 
 Setting types: ``flag`` (``arg`` when on, ``off_arg`` when off), ``choices``
 (one of ``choices``, or several with ``multiple``), ``text``, ``number``
@@ -45,6 +47,7 @@ NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,47}$')
 TYPES = ('flag', 'choices', 'text', 'number')
 VM_TYPES = ('windows', 'linux')
 SKIP_DIRS = {'.git', 'venv', '__pycache__', 'node_modules', '.venv'}
+COMMAND = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 PLACEHOLDER = re.compile(r'\{(account|teleports|planner|partner:[a-z0-9_-]+)\}')
 
 
@@ -197,6 +200,25 @@ def load(path: Path, root: Optional[Path] = None) -> dict:
     if not isinstance(checklist, list) or not all(
             isinstance(c, str) for c in checklist):
         raise BadPlugin('checklist: a list of sentences')
+    controls = d.get('controls') or []
+    if not isinstance(controls, list):
+        raise BadPlugin('controls: a list of {"command", "label", "when"?}')
+    tidy = []
+    for c in controls:
+        if not isinstance(c, dict) or not isinstance(c.get('command'), str) \
+                or not COMMAND.match(c['command']):
+            raise BadPlugin('controls: each a {"command": name (a-z, _), '
+                            '"label": text, "when": [states]?}')
+        if c['command'] in ('pause', 'resume', 'stop'):
+            raise BadPlugin(f"controls: {c['command']} is every bot's already")
+        when = c.get('when') or []
+        when = [when] if isinstance(when, str) else when
+        if not isinstance(when, list) or not all(isinstance(w, str)
+                                                 for w in when):
+            raise BadPlugin(f"controls: {c['command']}: when = bot states")
+        tidy.append({'command': c['command'],
+                     'label': str(c.get('label') or c['command']),
+                     'when': when})
     script_rel = str(script.relative_to(root)) if root else str(script)
     return {
         'name': name, 'title': str(d.get('title') or name),
@@ -215,6 +237,9 @@ def load(path: Path, root: Optional[Path] = None) -> dict:
         'args': args,
         'chores': chores,
         'checklist': checklist,
+        # buttons on the VM window's strip besides every bot's Pause /
+        # Resume, each sending the bot a planner command (user, 2026-12-07)
+        'controls': tidy,
     }
 
 

@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib import request as urlrequest
 
 try:
@@ -18,6 +19,7 @@ except ImportError:
 from wizard_eyes import game_status
 from wizard_eyes.coordination import (CoordinationError, Coordinator,
                                       CoordinatorRefused)
+from wizard_eyes.planner import app as app_mod
 from wizard_eyes.planner import farms
 from wizard_eyes.planner.app import create_app
 from wizard_eyes.planner.store import LockConflict, PlannerStore
@@ -636,28 +638,45 @@ class TestBots(unittest.TestCase):
         self.assertIn('SCHEDULED BREAK - back at', o['headline'])
         self.assertTrue(o['back_at'])
 
-    def test_vm_overlay_diagnostic(self):
-        """A diagnostic bot (route recorder) draws its own strip: its lines
-        stay off the VM window's strip, the headline names it, and it isn't
-        "paused" by hand play (user, 2026-12-07)."""
+    def test_vm_overlay_one_strip(self):
+        """ONE strip (user, 2026-12-07): the running bot's line, even a
+        diagnostic one's; its buttons (Pause / Resume + its plugin's); a bot
+        hand play paused gets none (Done resumes it)."""
         from wizard_eyes.planner.app import vm_overlay
         write_farm(self.folder, roles={
             'cleaner': {'vm': 'vm1'}, 'mixer': {'vm': 'vm2'},
             'recorder': {'vm': 'vm2', 'diagnostic': True}},
             accounts={'cleaner': 'Afantii', 'mixer': 'Goblin'})
         farms.import_farm(self.store, self.folder, engine=self.root)
-        self.store.beat('recorder', {'line': 'recording 12 tiles'})
+        extra = [{'command': 'sync_levels', 'label': 'Sync levels',
+                  'when': ['working']}]
+        of = lambda role: extra if role == 'recorder' else []
+        self.store.beat('recorder', {'line': 'REC 3m 3213,3221'})
         self.store.set_state('recorder', {'state': 'working'})
-        o = vm_overlay(self.store, 'vm2')
-        self.assertIsNone(o['line'])
-        self.assertEqual(o['watching'], ['recorder'])
-        self.assertEqual(o['mood'], 'stopped')
-        self.assertIn('recorder running', o['headline'])
-        self.store.beat('mixer', {'line': 'Time 0h 1m 2s 0.5 - opening bank'})
-        self.store.set_state('mixer', {'state': 'working'})
-        o = vm_overlay(self.store, 'vm2')
-        self.assertEqual((o['mood'], o['role']), ('working', 'mixer'))
-        self.assertEqual(o['line'], 'Time 0h 1m 2s 0.5 - opening bank')
+        o = vm_overlay(self.store, 'vm2', of)
+        self.assertEqual((o['role'], o['line'], o['mood']),
+                         ('recorder', 'REC 3m 3213,3221', 'working'))
+        self.assertEqual([c['command'] for c in o['controls']],
+                         ['pause', 'sync_levels'])
+        self.store.command('recorder', 'pause')
+        self.store.set_state('recorder', {'state': 'paused'})
+        o = vm_overlay(self.store, 'vm2', of)
+        self.assertEqual(o['controls'], [{'command': 'resume',
+                                          'label': 'Resume', 'busy': False}])
+        # a person playing: the recorder keeps its buttons
+        with mock.patch.object(app_mod.jobs_mod, 'hand_state',
+                               return_value='playing'):
+            o = vm_overlay(self.store, 'vm2', of)
+            self.assertIn('recorder paused', o['headline'])
+            self.assertEqual(o['mood'], 'hand')
+            self.assertEqual(len(o['controls']), 1)
+            # ... a bot it paused gets none
+            self.store.set_state('recorder', {'state': 'stopping'})
+            self.store.beat('mixer', {'line': 'x'})
+            self.store.set_state('mixer', {'state': 'paused'})
+            o = vm_overlay(self.store, 'vm2', of)
+            self.assertEqual((o['role'], o['controls']), ('mixer', []))
+            self.assertIn('(mixer paused)', o['headline'])
 
     def test_two_accounts_in_one_vm_is_a_problem(self):
         write_farm(self.folder, roles={
@@ -910,6 +929,12 @@ class TestBots(unittest.TestCase):
         s = jobs.bot('watcher', 'stop')
         jobs.finished({**s, 'state': 'done', 'result': {}})
         self.assertEqual(self.store.locks()[0]['role'], HAND)
+        # one bot in a VM at a time, diagnostic or not (user, 2026-12-07)
+        with mock.patch.object(Jobs, 'heard_on', side_effect=lambda vm, diagnostic=True:
+                               ['cleaner'] if vm == 'vm1' else []):
+            with self.assertRaises(Refused) as e:
+                jobs.bot('watcher', 'start')
+            self.assertIn('cleaner is running in vm1', str(e.exception))
         # retired / banned: not even a diagnostic one
         farms.set_bot(self.store, 'vm1', phase='retired')
         with self.assertRaises(Refused):

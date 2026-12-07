@@ -22,7 +22,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -207,25 +207,35 @@ def _clock(at: Optional[float]) -> Optional[str]:
                                   if days == 1 else t.strftime(' %a'))
 
 
-def vm_overlay(store: PlannerStore, vm: str) -> dict:
-    """What the VM window's strip shows (botfarm\\vm\\vm-lock.ps1, user
+PAUSE_CONTROLS = [{'command': 'pause', 'label': 'Pause', 'not': ['paused']},
+                  {'command': 'resume', 'label': 'Resume', 'when': ['paused']}]
+"""Every bot's own buttons on the strip (the engine's Application and the
+route recorder answer both)."""
+
+
+def vm_overlay(store: PlannerStore, vm: str,
+               controls_of: Optional[Callable[[str], list]] = None) -> dict:
+    """What the VM window's strip shows (botfarm\\vm\\vm-lock.ps1; user
     2026-12-04: one overlay with the mouse lock button and what the bot is
-    doing, its scheduled breaks made clear): ``headline`` (one line),
-    ``mood`` (working / resting / paused / stopped / problem / hand / idle)
-    and ``line`` (the bot's latest status / step, for the strip's own
-    history)."""
+    doing, its scheduled breaks made clear; 2026-12-07: ONE strip, one row,
+    the running bot's own buttons and one log line; one bot runs in a VM at
+    a time, diagnostic or not): ``headline`` (one line), ``mood`` (working /
+    resting / paused / stopped / problem / hand / idle), ``line`` (the
+    running bot's latest status line), ``controls`` (its buttons:
+    ``{command, label, busy}``; ``controls_of(role)``: its plugin's own, from
+    the manifest)."""
     now = store.clock()
     v = store.vm(vm) or {}
     h = store.home(vm)
     out = {'vm': vm, 'bot': bool(h), 'account': (h or {}).get('account'),
            'phase': (h or {}).get('phase'), 'group': (h or {}).get('farm'),
            'hand': jobs_mod.hand_state(store, vm, v.get('state') == 'running'),
-           'line': None, 'role': None, 'state': None}
+           'line': None, 'role': None, 'state': None, 'controls': []}
     if not h:
         out.update(mood='idle', headline='no bot lives here')
         return out
     bots = store.bots()
-    running, latest, watching = None, None, []
+    running, latest = None, None
     for r in h.get('roles') or []:
         entry = bots.get(r) or {}
         seen = max(float(entry.get('alive') or 0),
@@ -235,31 +245,43 @@ def vm_overlay(store: PlannerStore, vm: str) -> dict:
         cand = {'role': r, 'heard': heard, 'seen': seen,
                 'state': st.get('state'), 'reason': st.get('reason'),
                 'step': (entry.get('step') or {}).get('name'),
-                'beat': (entry.get('heartbeat') or {}).get('line')}
-        up = heard and cand['state'] not in ('stopping', 'failed', 'banned')
-        if farms_mod.is_diagnostic(store.role(r) or {}):
-            # (a diagnostic bot, e.g. the route recorder, draws its own strip
-            # on RuneLite's title bar: its lines would open the log rows over
-            # it (user, 2026-12-07); the headline names it instead)
-            if up:
-                watching.append(r)
-            continue
+                'beat': (entry.get('heartbeat') or {}).get('line'),
+                'diagnostic': farms_mod.is_diagnostic(store.role(r) or {})}
         if latest is None or seen > latest['seen']:
             latest = cand
-        if up:
-            running = cand
+        if heard and cand['state'] not in ('stopping', 'failed', 'banned'):
+            # (one at a time; were there two, the one that isn't diagnostic)
+            if running is None or running['diagnostic']:
+                running = cand
     shown = running or latest
     if shown:
         # (lines only from a bot running now: a stopped one's last line, days
         # old, opened the log rows over a hand-played VM, user 2026-12-07)
         out.update(role=shown['role'], state=shown['state'],
                    line=(shown['beat'] or shown['step']) if running else None)
+    hand = out['hand'] == 'playing'
+    if running and not (hand and not running['diagnostic']):
+        # (a bot hand play paused is resumed by Done, never by a button
+        # under the person's hands)
+        busy = {c['name'] for c in (store.commands(running['role']).get(
+            running['role']) or []) if c['state'] in ('pending', 'sent')}
+        st = running['state'] or ''
+        for c in PAUSE_CONTROLS + list(
+                (controls_of(running['role']) if controls_of else None) or []):
+            if (c.get('when') and st not in c['when']) or \
+                    st in (c.get('not') or []):
+                continue
+            out['controls'].append({'command': c['command'],
+                                    'label': c['label'],
+                                    'busy': c['command'] in busy})
     blocks = h.get('schedule')
     plan = schedule_mod.state_at(blocks, vm, now) if blocks else None
     who = h.get('account') or vm
-    if out['hand'] == 'playing':
-        out.update(mood='hand', headline=f'{who}: played by hand'
-                   + (f" ({running['role']} paused)" if running else ''))
+    if hand:
+        out.update(mood='hand', headline=f'{who}: played by hand' + (
+            (f" · {running['role']} {running['state'] or 'running'}"
+             if running['diagnostic'] else f" ({running['role']} paused)")
+            if running else ''))
     elif running and running['state'] == 'resting':
         out.update(mood='resting', headline=f"{who}: resting"
                    + (f" ({running['reason']})" if running['reason'] else ''))
@@ -284,9 +306,6 @@ def vm_overlay(store: PlannerStore, vm: str) -> dict:
                    + (f" ({latest['reason']})" if latest['reason'] else ''))
     else:
         out.update(mood='stopped', headline=f'{who}: not running')
-    if watching:
-        out['headline'] += f" · {', '.join(watching)} running"
-    out['watching'] = watching
     out['play_until'] = plan['until'] if plan and plan['playing'] else None
     out['back_at'] = plan['until'] if plan and not plan['playing'] else None
     return out
@@ -733,10 +752,42 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         return Response(jpeg, media_type='image/jpeg',
                         headers={'Cache-Control': 'no-store'})
 
+    plugin_cache = {'at': 0.0, 'found': {}}
+
+    def controls_of(role: str) -> list:
+        """The role's plugin's own strip buttons (its manifest's
+        ``controls``; the catalog read again at most once a minute)."""
+        r = store.role(role) or {}
+        name = (r.get('definition') or {}).get('plugin')
+        if not name:
+            return []
+        if time.time() - plugin_cache['at'] > 60:
+            plugin_cache['found'] = {p['name']: p
+                                     for p in catalog()['plugins']}
+            plugin_cache['at'] = time.time()
+        return (plugin_cache['found'].get(name) or {}).get('controls') or []
+
     @app.get('/api/vms/{vm}/overlay')
     async def api_vm_overlay(vm: str):
         """What the VM window's strip says (:func:`vm_overlay`)."""
-        return await call(vm_overlay, store, vm)
+        return await call(vm_overlay, store, vm, controls_of)
+
+    @app.post('/api/vms/{vm}/control')
+    async def api_vm_control(vm: str, request: Request):
+        """{command}: a button on the VM window's strip: that command to the
+        bot running in the VM, if the strip offers it now."""
+        b = await _body(request) or {}
+
+        def go():
+            o = vm_overlay(store, vm, controls_of)
+            name = str(b.get('command') or '')
+            if name not in {c['command'] for c in o['controls']}:
+                raise farms_mod.FarmEditRefused(
+                    f'{vm}: no {name or "command"} button now')
+            return store.command(o['role'], name, b.get('args'),
+                                 by=by(request, b) or 'vm strip',
+                                 expires_in=120)
+        return await call(go)
 
     @app.post('/api/vms/{vm}/hand/{action}')
     async def api_vm_hand(vm: str, action: str, request: Request):
