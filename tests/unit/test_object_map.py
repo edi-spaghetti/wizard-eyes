@@ -89,6 +89,16 @@ class TestObjectMap(TestCase):
         self.assertEqual(self.om.find('Bank booth', 'Collect'), [])
         self.assertEqual(len(self.om.find(action=re.compile('^Ban'))), 2)
 
+    def test_in_region(self):
+        from wizard_eyes.navigation.object_map import region_bounds, region_of
+        self.assertEqual(region_of(t(10, 10)), (RX, RY, 0))
+        self.assertEqual(region_bounds((RX, RY, 0))[:2], (BASE_X, BASE_Y))
+        booths = self.om.in_region((RX, RY, 0), 'Bank booth')
+        self.assertEqual([o.tile for o in booths], [t(10, 10), t(20, 10)])
+        self.assertEqual(len(self.om.in_region((RX, RY, 0))), 7)
+        self.assertEqual(self.om.in_region((RX + 1, RY, 0)), [])
+        self.assertEqual(self.om.in_region((RX, RY, 1)), [])
+
     def test_radius(self):
         self.assertEqual(len(self.om.find('Bank booth', near=t(0, 10),
                                           radius=10)), 1)
