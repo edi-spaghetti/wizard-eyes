@@ -134,7 +134,8 @@ function Update-FromPlanner {
                 $o = $t.Result | ConvertFrom-Json
                 $state.mood = if ($Moods.ContainsKey([string]$o.mood)) { [string]$o.mood } else { 'unknown' }
                 $state.headline = "$Short  |  $($o.headline)"
-                if ($o.line) { Add-Line ([string]$o.line) }
+                # (no line: no bot reporting here, only a diagnostic one with its own strip: back to one row)
+                if ($o.line) { Add-Line ([string]$o.line) } else { $state.lines.Clear() }
             } catch { $state.headline = "$Name - (the planner's answer didn't read)" }
         } else {
             $state.down++

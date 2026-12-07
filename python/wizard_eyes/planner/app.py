@@ -225,7 +225,7 @@ def vm_overlay(store: PlannerStore, vm: str) -> dict:
         out.update(mood='idle', headline='no bot lives here')
         return out
     bots = store.bots()
-    running, latest = None, None
+    running, latest, watching = None, None, []
     for r in h.get('roles') or []:
         entry = bots.get(r) or {}
         seen = max(float(entry.get('alive') or 0),
@@ -236,9 +236,17 @@ def vm_overlay(store: PlannerStore, vm: str) -> dict:
                 'state': st.get('state'), 'reason': st.get('reason'),
                 'step': (entry.get('step') or {}).get('name'),
                 'beat': (entry.get('heartbeat') or {}).get('line')}
+        up = heard and cand['state'] not in ('stopping', 'failed', 'banned')
+        if farms_mod.is_diagnostic(store.role(r) or {}):
+            # (a diagnostic bot, e.g. the route recorder, draws its own strip
+            # on RuneLite's title bar: its lines would open the log rows over
+            # it (user, 2026-12-07); the headline names it instead)
+            if up:
+                watching.append(r)
+            continue
         if latest is None or seen > latest['seen']:
             latest = cand
-        if heard and cand['state'] not in ('stopping', 'failed', 'banned'):
+        if up:
             running = cand
     shown = running or latest
     if shown:
@@ -274,6 +282,9 @@ def vm_overlay(store: PlannerStore, vm: str) -> dict:
                    + (f" ({latest['reason']})" if latest['reason'] else ''))
     else:
         out.update(mood='stopped', headline=f'{who}: not running')
+    if watching:
+        out['headline'] += f" · {', '.join(watching)} running"
+    out['watching'] = watching
     out['play_until'] = plan['until'] if plan and plan['playing'] else None
     out['back_at'] = plan['until'] if plan and not plan['playing'] else None
     return out

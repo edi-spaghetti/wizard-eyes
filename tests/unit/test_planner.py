@@ -623,14 +623,38 @@ class TestBots(unittest.TestCase):
         self.assertEqual(vm_overlay(self.store, 'vm2')['mood'], 'resting')
         # its play hours are over: stopped for the break
         self.store.set_state('mixer', {'state': 'stopping'})
-        later = (dt.datetime.now() + dt.timedelta(hours=6)).strftime('%H:00')
-        end = (dt.datetime.now() + dt.timedelta(hours=7)).strftime('%H:00')
+        # (a play block away from now that never crosses midnight)
+        later, end = (('13:00', '14:00') if dt.datetime.now().hour < 12
+                      else ('02:00', '03:00'))
         farms.set_schedule(self.store, 'vm2', [
             {'from': later, 'to': end, 'days': 'daily', 'jitter': 0}])
         o = vm_overlay(self.store, 'vm2')
         self.assertEqual(o['mood'], 'resting')
         self.assertIn('SCHEDULED BREAK - back at', o['headline'])
         self.assertTrue(o['back_at'])
+
+    def test_vm_overlay_diagnostic(self):
+        """A diagnostic bot (route recorder) draws its own strip: its lines
+        stay off the VM window's strip, the headline names it, and it isn't
+        "paused" by hand play (user, 2026-12-07)."""
+        from wizard_eyes.planner.app import vm_overlay
+        write_farm(self.folder, roles={
+            'cleaner': {'vm': 'vm1'}, 'mixer': {'vm': 'vm2'},
+            'recorder': {'vm': 'vm2', 'diagnostic': True}},
+            accounts={'cleaner': 'Afantii', 'mixer': 'Goblin'})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        self.store.beat('recorder', {'line': 'recording 12 tiles'})
+        self.store.set_state('recorder', {'state': 'working'})
+        o = vm_overlay(self.store, 'vm2')
+        self.assertIsNone(o['line'])
+        self.assertEqual(o['watching'], ['recorder'])
+        self.assertEqual(o['mood'], 'stopped')
+        self.assertIn('recorder running', o['headline'])
+        self.store.beat('mixer', {'line': 'Time 0h 1m 2s 0.5 - opening bank'})
+        self.store.set_state('mixer', {'state': 'working'})
+        o = vm_overlay(self.store, 'vm2')
+        self.assertEqual((o['mood'], o['role']), ('working', 'mixer'))
+        self.assertEqual(o['line'], 'Time 0h 1m 2s 0.5 - opening bank')
 
     def test_two_accounts_in_one_vm_is_a_problem(self):
         write_farm(self.folder, roles={
