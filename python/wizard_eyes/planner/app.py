@@ -250,8 +250,10 @@ def vm_overlay(store: PlannerStore, vm: str) -> dict:
             running = cand
     shown = running or latest
     if shown:
+        # (lines only from a bot running now: a stopped one's last line, days
+        # old, opened the log rows over a hand-played VM, user 2026-12-07)
         out.update(role=shown['role'], state=shown['state'],
-                   line=shown['beat'] or shown['step'])
+                   line=(shown['beat'] or shown['step']) if running else None)
     blocks = h.get('schedule')
     plan = schedule_mod.state_at(blocks, vm, now) if blocks else None
     who = h.get('account') or vm

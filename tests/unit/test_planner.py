@@ -621,6 +621,9 @@ class TestBots(unittest.TestCase):
                          ('working', 'Time 0h 1m 2s 0.5 - opening bank'))
         self.store.set_state('mixer', {'state': 'resting', 'reason': 'break'})
         self.assertEqual(vm_overlay(self.store, 'vm2')['mood'], 'resting')
+        # a stopped bot's last line isn't shown (only a running bot's)
+        self.store.set_state('mixer', {'state': 'stopping'})
+        self.assertIsNone(vm_overlay(self.store, 'vm2')['line'])
         # its play hours are over: stopped for the break
         self.store.set_state('mixer', {'state': 'stopping'})
         # (a play block away from now that never crosses midnight)
