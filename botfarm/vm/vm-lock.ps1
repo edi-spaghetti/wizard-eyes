@@ -1,4 +1,4 @@
-﻿<#
+<#
 The overlay on a VM's window on this PC (user, 2026-12-04: ONE overlay, not a lock strip here and a log strip there):
 a strip that says what the VM's bot is doing (from the farm planner: working / resting / a SCHEDULED BREAK and when
 it's back / paused / played by hand / failed), its latest line, its own buttons (Pause / Resume and its plugin's, e.g.
@@ -145,7 +145,7 @@ function Set-Layout {
         $b.Left = $x
         $b.Width = $b.PreferredSize.Width
     }
-    $label.Width = [Math]::Min(340, [int](($x - 16) * 0.42))
+    $label.Width = [Math]::Min(560, [int](($x - 16) * 0.45))
     $logs.Left = $label.Left + $label.Width + 6
     $logs.Width = [Math]::Max(40, $x - 8 - $logs.Left)
 }
