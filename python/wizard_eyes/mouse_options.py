@@ -1,4 +1,5 @@
-from typing import Iterable
+import re
+from typing import Dict, Iterable
 
 import cv2
 import numpy
@@ -41,6 +42,8 @@ class MouseOptions(OCRReadable):
         self.thresh_lower = 195
         self.thresh_upper = 255
 
+        self.colour_names = []
+        """Names of the colours added (:meth:`add_colours`), in order."""
         self.system_templates = self.load_system_templates()
         self.use_ocr = True
 
@@ -64,6 +67,37 @@ class MouseOptions(OCRReadable):
                 parsed.append(f'_{name}')
 
         return parsed
+
+    def add_colours(self, *colours: str):
+        """As :meth:`OCRReadable.add_colours`, remembering the names (in
+        order: the state is read colour by colour, joined with ' | ')."""
+        super().add_colours(*colours)
+        self.colour_names.extend(colours)
+
+    def parts(self) -> Dict[str, str]:
+        """The last read split by colour, e.g. with white, cyan and orange
+        added, "Chop down Willow tree / 2 more options" is
+        ``{'white': 'Chopdown', 'cyan': 'Willowtree', 'orange': ''}`` and
+        "Use Logs -> Fire" ``{'white': 'Use->', 'cyan': 'Fire', 'orange':
+        'Logs'}`` (spaces dropped by the OCR's character list; the "/ N more
+        options" tail taken off). Empty when the state isn't one read per
+        colour (a system message, nothing read yet)."""
+        texts = str(self._state or '').split(' | ')
+        if self._state is None or len(texts) != len(self.colour_names):
+            return {}
+        return {n: re.sub(r'/?\s*\d*\s*moreoptions?$', '', t.strip()).strip()
+                for n, t in zip(self.colour_names, texts)}
+
+    def says(self, colour: str, text: str, least: float = 0.8) -> bool:
+        """Whether the ``colour`` part of the last read is ``text``, fuzzily
+        (case and spaces ignored; OCR slips like 'Uillowtree' for 'Willow
+        tree' pass at the default). ``text`` '' asks for that part empty."""
+        from difflib import SequenceMatcher
+        got = re.sub(r'\s', '', self.parts().get(colour, '')).lower()
+        want = re.sub(r'\s', '', text).lower()
+        if not want:
+            return colour in self.parts() and not got
+        return SequenceMatcher(None, got, want).ratio() >= least
 
     def load_system_templates(self):
         """
