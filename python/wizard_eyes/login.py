@@ -623,8 +623,10 @@ def wait_for_launcher_page(handle: int, timeout: float = LAUNCHER_PAGE_TIMEOUT):
 # membership: a free account plays on free worlds
 # --------------------------------------------------------------------------
 
-FREE_WORLDS = (301, 308, 316, 326, 335)
-"""Long-standing free-to-play worlds (no skill total, no PvP)."""
+FREE_WORLDS = (335, 382, 384, 435, 451, 452, 453, 456)
+"""Plain free-to-play worlds (no activity, skill total, PvP or LMS), for
+when the world list can't be read. Not 301 / 308 (busy, user 2026-12-09),
+316 (PvP) or 326 (LMS) any more."""
 
 
 def members() -> bool:
@@ -637,11 +639,18 @@ def members() -> bool:
 
 
 def free_world(username: str) -> int:
-    """The free world this account plays on: WIZARD_EYES_WORLD if set,
-    else one of :data:`FREE_WORLDS`, the same one each time for an account."""
+    """The free world this account logs in on: WIZARD_EYES_WORLD if set,
+    else a quiet plain free world from the game's world list now
+    (:func:`wizard_eyes.worlds.quiet_world`), else (list not read) one of
+    :data:`FREE_WORLDS`, the same one each time for an account."""
     w = os.environ.get('WIZARD_EYES_WORLD', '').strip()
     if w.isdigit():
         return int(w)
+    from . import worlds
+    quiet = worlds.quiet_world(members=False)
+    if quiet:
+        logger.info(f'Quiet free world: {quiet.id} ({quiet.players} players)')
+        return quiet.id
     return FREE_WORLDS[sum(map(ord, username.lower())) % len(FREE_WORLDS)]
 
 
