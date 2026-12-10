@@ -285,7 +285,8 @@ class Agent:
                  vms: Optional[List[str]] = None, slots: int = 2,
                  engine: Optional[Path] = None,
                  powershell: str = 'powershell.exe',
-                 info: Optional[Callable[[], dict]] = None):
+                 info: Optional[Callable[[], dict]] = None,
+                 vpn_every: float = 0):
         self.planner = planner
         self.host = host or socket.gethostname().lower()
         self.vms = list(vms or [])
@@ -299,6 +300,12 @@ class Agent:
         self.stopped = threading.Event()
         self.interval = 5.0
         self._vbox_version: Optional[str] = None
+        # its VMs' VPNs (vpn-status.ps1), looked at every vpn_every s (0:
+        # never) and right after a job that may have changed one
+        self.vpn_every = vpn_every
+        self.vpn: Dict[str, dict] = {}
+        self.vpn_at = 0.0
+        self.vpn_now = threading.Event()
 
     def _info(self) -> dict:
         from ..planner.watch import VirtualBox, host_info
@@ -308,6 +315,44 @@ class Agent:
             except Exception:
                 self._vbox_version = ''
         return host_info(self._vbox_version or None)
+
+    # -------------------------------------------------------- the VPNs
+    def look_at_vpns(self):
+        r = subprocess.run(
+            [self.powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass',
+             '-File', str(self.engine / 'botfarm' / 'vpn-status.ps1')]
+            + (['-Vms', ','.join(self.vms)] if self.vms else []),
+            cwd=str(self.engine), capture_output=True, text=True,
+            errors='replace', stdin=subprocess.DEVNULL, timeout=180,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        line = next((x for x in reversed(r.stdout.splitlines())
+                     if x.startswith('{')), None)
+        if r.returncode or not line:
+            raise JobError(f'vpn-status: {(r.stderr or r.stdout).strip()[:300]}')
+        with self.lock:
+            self.vpn, self.vpn_at = json.loads(line), time.monotonic()
+
+    def watch_vpns(self):
+        failing = False
+        while not self.stopped.is_set():
+            self.vpn_now.clear()
+            try:
+                self.look_at_vpns()
+                failing = False
+            except Exception as e:      # (the planner sees it get old)
+                if not failing:
+                    logger.warning(f'VPN check failed: {e}')
+                failing = True
+            self.vpn_now.wait(self.vpn_every)
+
+    def vpn_report(self) -> dict:
+        """For the poll: what was seen, and how many seconds ago (not a
+        time: another PC's clock may be off)."""
+        with self.lock:
+            if not self.vpn_at:
+                return {}
+            return {'vpn': {'age': round(time.monotonic() - self.vpn_at, 1),
+                            'vms': self.vpn}}
 
     # ------------------------------------------------------------- jobs
     def allowed(self, vm: Optional[str]) -> bool:
@@ -350,6 +395,7 @@ class Agent:
         body = {'ok': ok, 'result': result, 'cancelled': rj.cancelled}
         with self.lock:
             self.done.append((rj.id, body))
+        self.vpn_now.set()
         self.send_done()
 
     def send_done(self):
@@ -381,7 +427,8 @@ class Agent:
         if self.done:
             self.send_done()
         r = self.planner.post('/api/agent/poll', {
-            'info': self.info(), 'running': self.running(),
+            'info': {**self.info(), **self.vpn_report()},
+            'running': self.running(),
             'slots': self.slots, 'vms': self.vms, 'version': VERSION})
         self.interval = float(r.get('poll') or self.interval)
         with self.lock:
@@ -397,6 +444,9 @@ class Agent:
         logger.info(f'Agent for {self.host} -> {self.planner.url}'
                     + (f" (VMs: {', '.join(self.vms)})" if self.vms
                        else ' (any VM)'))
+        if self.vpn_every:
+            threading.Thread(target=self.watch_vpns, daemon=True,
+                             name='vpns').start()
         down = False
         while not self.stopped.is_set():
             try:
@@ -414,3 +464,4 @@ class Agent:
 
     def stop(self):
         self.stopped.set()
+        self.vpn_now.set()

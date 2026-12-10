@@ -213,6 +213,44 @@ PAUSE_CONTROLS = [{'command': 'pause', 'label': 'Pause', 'not': ['paused']},
 route recorder answer both)."""
 
 
+VPN_OLD = 200.0
+"""A VPN last looked at longer ago than this (s) isn't known any more (the
+agent looks every minute)."""
+
+
+def vm_vpn(store: PlannerStore, vm: str) -> dict:
+    """The VM's VPN as its host's agent last saw it (user, 2026-12-10: on
+    the VM window's strip): ``text`` ("VPN: Active - UK#2") and ``level``
+    (ok / warn / bad / unknown). Never "Active" from an old look."""
+    now = store.clock()
+    host = (store.vm(vm) or {}).get('host')
+    for h in store.hosts():
+        seen = (h['info'] or {}).get('vpn') or {}
+        s = (seen.get('vms') or {}).get(vm)
+        if h['name'] != host or not s:
+            continue
+        if now - (h['seen'] or 0) + float(seen.get('age') or 0) > VPN_OLD:
+            break
+        state = s.get('state')
+        at = f" - {s['server']}" if s.get('server') else ''
+        if s.get('leak'):
+            return {'level': 'bad', 'text': "VPN: NOT WORKING - this PC's own "
+                                            'address shows'}
+        if state == 'Connected':
+            if not s.get('lock'):
+                return {'level': 'warn',
+                        'text': f'VPN: Active{at} (firewall lock off)'}
+            return {'level': 'ok', 'text': f'VPN: Active{at}'}
+        if state == 'Connecting':
+            return {'level': 'warn', 'text': f'VPN: No connection{at}'}
+        if state == 'Disconnected':
+            return {'level': 'bad', 'text': 'VPN: Off'}
+        if state == 'none':
+            return {'level': 'bad', 'text': 'VPN: None set up'}
+        break
+    return {'level': 'unknown', 'text': 'VPN: Not known'}
+
+
 def vm_overlay(store: PlannerStore, vm: str,
                controls_of: Optional[Callable[[str], list]] = None) -> dict:
     """What the VM window's strip shows (botfarm\\vm\\vm-lock.ps1; user
@@ -223,14 +261,15 @@ def vm_overlay(store: PlannerStore, vm: str,
     resting / paused / stopped / problem / hand / idle), ``line`` (the
     running bot's latest status line), ``controls`` (its buttons:
     ``{command, label, busy}``; ``controls_of(role)``: its plugin's own, from
-    the manifest)."""
+    the manifest), ``vpn`` (:func:`vm_vpn`)."""
     now = store.clock()
     v = store.vm(vm) or {}
     h = store.home(vm)
     out = {'vm': vm, 'bot': bool(h), 'account': (h or {}).get('account'),
            'phase': (h or {}).get('phase'), 'group': (h or {}).get('farm'),
            'hand': jobs_mod.hand_state(store, vm, v.get('state') == 'running'),
-           'line': None, 'role': None, 'state': None, 'controls': []}
+           'line': None, 'role': None, 'state': None, 'controls': [],
+           'vpn': vm_vpn(store, vm)}
     if not h:
         out.update(mood='idle', headline='no bot lives here')
         return out

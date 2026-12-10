@@ -901,6 +901,12 @@ $WgDoneFile = "$GuestDrop\vpn-config.sha256"
 # The Credential Manager target holding a VM's WireGuard config
 function Get-VpnConfigTarget([string]$Vm) { "wizard-eyes/vpn/$Vm" }
 
+# The Proton server a WireGuard config is for, by the comment Proton writes in it ("# UK#2", "# CH-UK#1",
+# "# US-FREE#12"); $null if it has none
+function Get-WireGuardServer([string]$Conf) {
+    if ($Conf -match '(?m)^\s*#\s*([A-Z]{2}(?:-[A-Z0-9]+)*#\d+)\b') { $Matches[1] } else { $null }
+}
+
 # The VPN as the VM sees it, for a WireGuard tunnel: {state, region, exit_ip, lock}. Inside Use-VmPassword.
 function Get-GuestWireGuardStatus([string]$Vm) {
     if (Test-LinuxVm $Vm) {

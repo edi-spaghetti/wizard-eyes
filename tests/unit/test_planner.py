@@ -638,6 +638,34 @@ class TestBots(unittest.TestCase):
         self.assertIn('SCHEDULED BREAK - back at', o['headline'])
         self.assertTrue(o['back_at'])
 
+    def test_vm_overlay_vpn(self):
+        """The VM's VPN on its strip (user, 2026-12-10), never Active from an
+        old look or another host's."""
+        from wizard_eyes.planner.app import vm_overlay
+        ok = {'state': 'Connected', 'server': 'UK#2', 'lock': True,
+              'leak': False}
+
+        def said(s, age=5, host='pc'):
+            self.store.save_host(host, 'agent', {
+                'vpn': {'age': age, 'vms': {'vm2': s}}})
+            v = vm_overlay(self.store, 'vm2')['vpn']
+            return v['level'], v['text']
+        self.store.save_vm('vm2', host='pc', state='running')
+        self.assertEqual(vm_overlay(self.store, 'vm2')['vpn']['level'],
+                         'unknown')
+        self.assertEqual(said(ok, host='other')[0], 'unknown')
+        self.assertEqual(said(ok), ('ok', 'VPN: Active - UK#2'))
+        self.assertEqual(said({**ok, 'server': None}), ('ok', 'VPN: Active'))
+        self.assertEqual(said(ok, age=900)[0], 'unknown')
+        self.assertEqual(said({**ok, 'leak': True})[0], 'bad')
+        self.assertEqual(said({**ok, 'lock': False})[0], 'warn')
+        self.assertEqual(said({**ok, 'state': 'Connecting'}),
+                         ('warn', 'VPN: No connection - UK#2'))
+        self.assertEqual(said({**ok, 'state': 'Disconnected'}),
+                         ('bad', 'VPN: Off'))
+        self.assertEqual(said({'state': 'none'})[0], 'bad')
+        self.assertEqual(said({'state': 'unknown'})[0], 'unknown')
+
     def test_vm_overlay_one_strip(self):
         """ONE strip (user, 2026-12-07): the running bot's line, even a
         diagnostic one's; its buttons (Pause / Resume + its plugin's); a bot

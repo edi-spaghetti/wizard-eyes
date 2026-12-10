@@ -1,7 +1,7 @@
 <#
 The overlay on a VM's window on this PC (user, 2026-12-04: ONE overlay, not a lock strip here and a log strip there):
 a strip that says what the VM's bot is doing (from the farm planner: working / resting / a SCHEDULED BREAK and when
-it's back / paused / played by hand / failed), its latest line, its own buttons (Pause / Resume and its plugin's, e.g.
+it's back / paused / played by hand / failed), its VPN ("VPN: Active - UK#2": user, 2026-12-10), its latest line, its own buttons (Pause / Resume and its plugin's, e.g.
 the route recorder's Sync levels: user, 2026-12-07) and the button for the input lock. One row, always.
 
 Input lock: while a script runs in the VM, the host's mouse must not reach it. VirtualBox's own "mouse integration"
@@ -73,7 +73,13 @@ $logs = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]:
     AutoEllipsis = $true; Font = New-Object Drawing.Font('Consolas', 9); Padding = New-Object Windows.Forms.Padding(4, 0, 4, 0); Text = '' }
 $btn = New-Object Windows.Forms.Button -Property @{ Top = 3; Width = 150; Height = $RowHeight - 6; Text = 'Unlock mouse'
     FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold) }
-$strip.Controls.AddRange(@($label, $logs, $btn))
+# the VM's VPN, always there in full, locked or not
+$VpnColours = @{ ok = [Drawing.Color]::FromArgb(25, 105, 50); warn = [Drawing.Color]::FromArgb(150, 85, 0)
+    bad = [Drawing.Color]::FromArgb(190, 25, 25); unknown = [Drawing.Color]::FromArgb(60, 60, 60) }
+$vpn = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::White; AutoSize = $false; Top = 4
+    Height = $RowHeight - 8; TextAlign = 'MiddleCenter'; BackColor = $VpnColours.unknown
+    Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold); Text = 'VPN: Not known' }
+$strip.Controls.AddRange(@($label, $vpn, $logs, $btn))
 
 $state = @{ locked = -not $Unlocked; owner = [IntPtr]::Zero; mood = 'unknown'; headline = "$Name - asking the planner..."
     line = ''; task = $null; client = $null; asked = [datetime]::MinValue; down = 0
@@ -134,7 +140,12 @@ function Set-Controls($list) {
     }
     Set-Layout
 }
-# left to right: state, log line (the rest of the width), the bot's buttons, the lock
+function Set-Vpn([string]$text, [string]$level) {
+    if (-not $text) { $text = 'VPN: Not known'; $level = 'unknown' }
+    $vpn.BackColor = if ($VpnColours.ContainsKey($level)) { $VpnColours[$level] } else { $VpnColours.unknown }
+    if ($vpn.Text -ne $text) { $vpn.Text = $text; Set-Layout }
+}
+# left to right: state, VPN, log line (the rest of the width), the bot's buttons, the lock
 function Set-Layout {
     $w = $strip.Width
     $x = $w - $btn.Width - 6
@@ -145,8 +156,10 @@ function Set-Layout {
         $b.Left = $x
         $b.Width = $b.PreferredSize.Width
     }
-    $label.Width = [Math]::Min(560, [int](($x - 16) * 0.45))
-    $logs.Left = $label.Left + $label.Width + 6
+    $vpn.Width = $vpn.PreferredWidth + 12
+    $label.Width = [Math]::Max(60, [Math]::Min(560, [int](($x - 22 - $vpn.Width) * 0.5)))
+    $vpn.Left = $label.Left + $label.Width + 6
+    $logs.Left = $vpn.Left + $vpn.Width + 6
     $logs.Width = [Math]::Max(40, $x - 8 - $logs.Left)
 }
 
@@ -168,11 +181,12 @@ function Update-FromPlanner {
                 $state.mood = if ($Moods.ContainsKey([string]$o.mood)) { [string]$o.mood } else { 'unknown' }
                 $state.headline = "$Short  |  $($o.headline)"
                 $state.line = if ($o.line) { Format-Line ([string]$o.line) } else { '' }
+                Set-Vpn ([string]$o.vpn.text) ([string]$o.vpn.level)
                 Set-Controls @($o.controls | Where-Object { $_ })
             } catch { $state.headline = "$Name - (the planner's answer didn't read)" }
         } else {
             $state.down++
-            if ($state.down -ge 3) { $state.mood = 'unknown'; $state.headline = "$Name - the planner doesn't answer ($Planner)" }
+            if ($state.down -ge 3) { Set-Vpn '' ''; $state.mood = 'unknown'; $state.headline = "$Name - the planner doesn't answer ($Planner)" }
         }
         Show-State
     }
