@@ -228,7 +228,10 @@ function secretForm(s) {
     const files = (state.conf_files || []).map(c => `<div class="conf row">
         <span>${esc(c.name)} &middot; server ${esc(c.server)}${c.problems.length ? ' &middot; <span class="bad">' + esc(c.problems.join(', ')) + '</span>' : ''}</span>
         <button data-conf="${esc(c.name)}" data-target="${t}" ${c.problems.length ? 'disabled' : ''}>Use for ${esc(s.vm)}</button></div>`).join('');
-    return `<ol class="how">
+    const swap = s.state === 'ok' ? `<div class="detail">A new config replaces the one stored. ${esc(s.vm)} switches to it the next
+        time its VPN is put up (Play by hand, or its bot's next start); the game client and launcher in it are closed first
+        if they are open. Pick a server the Jagex Launcher accepts (UK ones work).</div>` : '';
+    return `${swap}<ol class="how">
         <li>${open} &rarr; <b>Downloads</b> &rarr; <b>WireGuard configuration</b></li>
         <li>Platform <b>Windows</b>, device name <b>${esc(name)}</b>, a UK server, then <b>Create</b> and <b>Download</b></li>
         <li>It shows up below by itself (Downloads folder): click "Use for ${esc(s.vm)}". The file is deleted once stored.</li></ol>
@@ -294,6 +297,10 @@ function typedValues() {
 
 // a bot's own credentials (its VM's VPN, its game account) vs the farm's (Telegram, R2...)
 const BOT_KINDS = ['vpn', 'jagex', 'mail', 'totp', 'email', 'account'];
+// stored ones that can be replaced ("Change"), and those the user has opened to replace (by target)
+const CHANGEABLE = ['vpn', 'jagex', 'mail', 'gmail', 'totp', 'telegram', 'r2', 'email'];
+const changing = new Set();
+const canEnter = s => state.credentials_here || ['account', 'email'].includes(s.kind);
 function renderSecrets() {
   const boxes = [$('secrets'), $('botsecrets')];
   // never redraw under the cursor
@@ -306,10 +313,12 @@ function renderSecrets() {
 }
 function renderSecretBox(box, secrets, typed) {
   const msgs = [...box.querySelectorAll('.msg')].filter(m => m.textContent).map(m => [m.dataset.msg, m.className, m.textContent]);
+  for (const t of [...changing]) if (!state.secrets.some(s => s.target === t && s.state === 'ok')) changing.delete(t);
   box.innerHTML = secrets.map(s => `<div class="item">
-      <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
+      <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span>${s.state === 'ok' && CHANGEABLE.includes(s.kind) && canEnter(s)
+        ? ` <button data-change="${esc(s.target)}" title="replace what's stored">${changing.has(s.target) ? 'Cancel' : 'Change'}</button>` : ''}</div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}${s.stage ? ' &middot; asked for at the ' + esc(s.stage) + ' step (you can fill it in now)' : ''}</div>
-      ${(['missing','bad'].includes(s.state) || (['totp', 'mail', 'jagex', 'account'].includes(s.kind) && s.state === 'optional')) ? (state.credentials_here || ['account', 'email'].includes(s.kind) ? secretForm(s)
+      ${(['missing','bad'].includes(s.state) || changing.has(s.target) || (['totp', 'mail', 'jagex', 'account'].includes(s.kind) && s.state === 'optional')) ? (canEnter(s) ? secretForm(s)
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
     || `<div class="detail">${state.checked ? 'None needed.' : 'Checking&hellip;'}</div>`;
@@ -514,6 +523,11 @@ document.addEventListener('click', async (e) => {
   if (b.dataset.help) { showHelp(b.dataset.help); return; }
   if (b.id === 'helpclose') { $('help').close(); return; }
   if (b.disabled) return;
+  if (b.dataset.change) {
+    const t = b.dataset.change;
+    changing.has(t) ? changing.delete(t) : changing.add(t);
+    renderSecrets(); return;
+  }
   const done = busy(b);
   try {
     if (b.dataset.save) {
@@ -523,13 +537,14 @@ document.addEventListener('click', async (e) => {
       const parts = [...document.querySelectorAll(`[data-part="${CSS.escape(t)}"]`)].map(i => i.value.trim());
       const user = parts.length ? parts.join('/') : (u ? u.value : '');
       const r = await api('/api/setup/secret', {target: t, user, secret: p.value});
-      p.value = ''; say(t, r.note, 'ok'); await load();
+      p.value = ''; changing.delete(t); say(t, r.note, 'ok'); await load();
     } else if (b.dataset.conf) {
       const r = await api('/api/setup/conf', {target: b.dataset.target, name: b.dataset.conf});
-      say(b.dataset.target, r.note, 'ok'); await load();
+      changing.delete(b.dataset.target); say(b.dataset.target, r.note, 'ok'); await load();
     } else if (b.dataset.saveemail) {
       const i = document.querySelector(`[data-email="${CSS.escape(b.dataset.saveemail)}"]`);
       await api('/api/setup/email', {role: b.dataset.saveemail, address: i.value});
+      changing.delete('emails.' + b.dataset.saveemail);
       say('emails.' + b.dataset.saveemail, 'saved', 'ok'); await load();
     } else if (b.dataset.saveacct) {
       const i = document.querySelector(`[data-account="${CSS.escape(b.dataset.saveacct)}"]`);
@@ -565,7 +580,7 @@ document.addEventListener('change', async (e) => {
   if (el.dataset.file && el.files.length) {
     const t = el.dataset.file;
     try { const r = await api('/api/setup/secret', {target: t, user: 'wizard-eyes', secret: await el.files[0].text()});
-          say(t, r.note + ' (delete the file from where you saved it)', 'ok'); await load(); }
+          changing.delete(t); say(t, r.note + ' (delete the file from where you saved it)', 'ok'); await load(); }
     catch (err) { say(t, err.message, 'bad'); }
   }
 });

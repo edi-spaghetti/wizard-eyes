@@ -951,6 +951,14 @@ function Start-GuestWireGuard($Role, [scriptblock]$Say) {
     $done = if ($linux) { ((Invoke-Guest $vm "cat '$doneFile' 2>/dev/null" 60 -AllowFail) -join '').Trim() }
             else { ((Invoke-Guest $vm "Get-Content '$WgDoneFile' -EA 0" 60 -AllowFail) -join '').Trim() }
     $st = Get-GuestWireGuardStatus $vm
+    # a config other than the one in place (changed on the setup page, 2026-12-10) on a tunnel that is up:
+    # switching drops the connection, so the bot, the game client and the launcher are closed first, as for
+    # any deliberate VPN disconnect (user's rule, 2026-11-26)
+    if ($done -and $done -ne $hash -and $st -and $st.state -ne 'Disconnected') {
+        & $Say "the VPN config for $vm has changed: switching to it"
+        Stop-GuestVpn $null $Role $Say
+        $st = Get-GuestWireGuardStatus $vm
+    }
     # (put in again also when the tunnel service is stopped: Stop-GuestVpn, or it failed)
     if ($linux -and ($done -ne $hash -or -not $st -or -not $st.lock -or $st.state -eq 'Disconnected')) {
         & $Say "putting the WireGuard tunnel + nftables lock in $vm"
