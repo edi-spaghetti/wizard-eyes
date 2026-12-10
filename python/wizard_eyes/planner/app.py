@@ -331,7 +331,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         # (a person's browser / the phone app with the page key needs no bot token)
         if request.url.path.startswith(('/api/agent/', '/api/setup/', '/app/',
                                         '/api/ping.gif')) \
-                or request.url.path == '/setup' \
+                or request.url.path in ('/setup', '/api/setup-open') \
                 or getattr(request.state, 'page_key_ok', False):
             return await call_next(request)
         if token and request.headers.get('X-Token') != token:

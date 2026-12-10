@@ -101,6 +101,10 @@ function Get-Farm([string]$Farm) {
         LogDir = Join-Path $script:Engine 'logs'
         Roles = [ordered]@{}
     }
+    # VMs decommissioned for good and not given to a new bot since: their roles have no VM (planner farms.gone_vms)
+    $gone = @($local.decommissioned | Where-Object { $_.vm } | ForEach-Object { $_.vm } | Where-Object {
+        $b = if ($local.bots) { $local.bots.$_ } else { $null }
+        -not $b -or -not $b.phase -or $b.phase -in 'retired', 'banned' })
     foreach ($p in $def.roles.PSObject.Properties) {
         $r = $p.Value
         # one bot per VM, the VM its home (user, 2026-12-02); its phase (new / hand / bot / retired / banned)
@@ -112,7 +116,7 @@ function Get-Farm([string]$Farm) {
             VmType = if ($botHome -and $botHome.vm_type) { $botHome.vm_type } else { 'windows' }
             BotHost = if ($botHome -and $botHome.host) { $botHome.host } else { $null }
             Name = $p.Name
-            Vm = $r.vm
+            Vm = if ($r.vm -in $gone) { $null } else { $r.vm }
             Task = if ($r.task) { $r.task } else { "WizardEyes-$($def.name)-$($p.Name)" }
             Script = $r.script
             # only watches and reports (no game input, no login): may run beside a person playing by hand
@@ -137,7 +141,7 @@ function Get-Farm([string]$Farm) {
         if (-not $vpn) { $vpn = @($f.Roles.Values | Where-Object Vpn | ForEach-Object Vpn | Select-Object -First 1)[0] }
         if (-not $vpn) { $vpn = [pscustomobject]@{ provider = 'proton' } }
         foreach ($p in $local.bots.PSObject.Properties) {
-            if ($p.Name -in $homes -or $f.Roles.Contains($p.Name)) { continue }
+            if ($p.Name -in $gone -or $p.Name -in $homes -or $f.Roles.Contains($p.Name)) { continue }
             $b = $p.Value
             # its role from the catalog (bots.<vm>.role, picked on the planner's page): run under the VM's name
             $cat = if ($b.role -and $def.roles.($b.role)) { $def.roles.($b.role) } else { $null }

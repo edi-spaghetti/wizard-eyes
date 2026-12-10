@@ -358,11 +358,16 @@ class Wizard:
     def choices(self) -> List[str]:
         """What the setup can be for: the farm.json roles, and the bots
         added on the planner page with no role (named by their VM, as the
-        PowerShell side names them)."""
-        roles = list(self.definition.get('roles', {}))
-        homes = {r.get('vm') for r in self.definition.get('roles', {}).values()}
-        return roles + [vm for vm in (self.local().get('bots') or {})
-                        if vm not in homes and vm not in roles]
+        PowerShell side names them). Not those of a decommissioned VM."""
+        from .farms import gone_vms
+        local = self.local()
+        gone = gone_vms(local)
+        defs = self.definition.get('roles', {})
+        roles = [n for n, r in defs.items() if r.get('vm') not in gone]
+        homes = {r.get('vm') for r in defs.values()}
+        return roles + [vm for vm in (local.get('bots') or {})
+                        if vm not in homes and vm not in defs
+                        and vm not in gone]
 
     def known(self, role: str) -> bool:
         return role in self.choices()
@@ -863,14 +868,19 @@ def from_this_pc(headers) -> bool:
             and not any(h in headers for h in PROXY_HEADERS))
 
 
-def open_page(url: str):
+def open_page(url: str, user_agent: str = ''):
     """Chrome if it's installed (Windows' default browser may be another),
-    else the default browser."""
+    else the default browser. ``user_agent``: of the browser that asks, so
+    the page opens in that one (the key's cookie is per browser)."""
+    exe = (('Microsoft', 'Edge', 'Application', 'msedge.exe')
+           if 'Edg/' in user_agent else
+           ('Mozilla Firefox', 'firefox.exe') if 'Firefox/' in user_agent
+           else ('Google', 'Chrome', 'Application', 'chrome.exe'))
     for base in (os.environ.get('PROGRAMFILES', ''), os.environ.get('PROGRAMFILES(X86)', ''),
                  os.environ.get('LOCALAPPDATA', '')):
-        chrome = Path(base, 'Google', 'Chrome', 'Application', 'chrome.exe')
-        if base and chrome.is_file():
-            subprocess.Popen([str(chrome), url])
+        browser = Path(base, *exe)
+        if base and browser.is_file():
+            subprocess.Popen([str(browser), url])
             return
     webbrowser.open(url)
 
@@ -882,6 +892,27 @@ NO_KEY_PAGE = """<!doctype html><meta charset="utf-8"><title>Farm setup</title>
 <h1>Farm setup</h1><p>This page needs its key. On the farm PC run
 <code>botfarm\\planner.ps1 -Farm &lt;farm folder&gt;</code>: it opens the page
 with the key.</p></body>"""
+
+NO_KEY_HERE_PAGE = """<!doctype html><meta charset="utf-8"><title>Farm setup</title>
+<body style="font:16px system-ui;margin:3em">
+<h1>Farm setup</h1><p>This browser doesn't have the page's key (a new browser,
+or its cookies were cleared).</p>
+<p><button id="open" style="font:inherit;padding:.5em 1em">Open the setup page</button>
+<span id="said"></span></p>
+<p style="color:#777">It opens in a new tab on the farm PC, and this browser
+then keeps the key.</p>
+<script>
+document.getElementById('open').onclick = async () => {
+  const said = document.getElementById('said');
+  said.textContent = 'opening...';
+  try {
+    const r = await (await fetch('/api/setup-open', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: '{}'})).json();
+    said.textContent = r.ok ? 'opened in a new tab' : r.error;
+  } catch (e) { said.textContent = 'the planner did not answer'; }
+};
+</script></body>"""
+OPEN_EVERY = 3      # seconds between two pages opened by the button
 
 
 # --------------------------------------------------------------------------
@@ -966,8 +997,36 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     @app.get('/setup', response_class=HTMLResponse)
     async def setup_page(request: Request):
         if refused(request):
-            return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
+            return HTMLResponse(NO_KEY_HERE_PAGE
+                                if from_this_pc(request.headers)
+                                else NO_KEY_PAGE, 403, headers=headers())
         return HTMLResponse(PAGE.read_text('utf-8'), headers=headers())
+
+    opened = {'at': 0.0}
+
+    @app.post('/api/setup-open')
+    async def open_here(request: Request):
+        """The no-key page's button: the planner itself opens the page with
+        its key in this PC's browser. The key is never in the answer: a VM
+        can reach the planner and say it is 127.0.0.1, so whoever asks gets
+        nothing but a tab opened in front of the person at the PC."""
+        if not from_this_pc(request.headers) or not request.headers.get(
+                'content-type', '').startswith('application/json'):
+            return JSONResponse({'ok': False, 'error': 'forbidden'}, 403)
+        if time.monotonic() - opened['at'] < OPEN_EVERY:
+            return JSONResponse({'ok': False, 'error': 'just opened: look for '
+                                 'the new tab'}, 429)
+        opened['at'] = time.monotonic()
+        # (the same name, 127.0.0.1 or localhost: the cookie is per name)
+        host = host_name(request.headers['host'])
+        port = request.scope['server'][1]
+        try:
+            await run_in_threadpool(open_page,
+                                    f'http://{host}:{port}/setup?k={key}',
+                                    request.headers.get('user-agent', ''))
+        except OSError as e:
+            return JSONResponse({'ok': False, 'error': f'no browser: {e.strerror}'}, 500)
+        return JSONResponse({'ok': True}, headers=headers())
 
     async def answer(fn, *args):
         try:

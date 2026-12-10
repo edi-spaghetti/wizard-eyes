@@ -993,8 +993,8 @@ class TestBots(unittest.TestCase):
 
     def test_decommission(self):
         """A VM and its account done with for good: phase set at once, the
-        VM deleted by the job, then the bot written down (a page bot
-        forgotten; a farm.json bot stays at its phase)."""
+        VM deleted by the job, then the bot written down and gone from the
+        planner (a farm.json bot's roles stay, with no VM)."""
         from unittest import mock
         from wizard_eyes.agent import COMMANDS
         from wizard_eyes.planner.jobs import Jobs, Refused
@@ -1033,17 +1033,26 @@ class TestBots(unittest.TestCase):
                          ('vm7', 'Gone', 'banned'))
         with self.assertRaises(Refused):           # (gone)
             jobs.decommission('vm7', 'banned')
-        # a farm.json bot, retired: logins kept, it stays at 'retired'
+        # a farm.json bot, retired: logins kept
         self.store.save_vm('vm1', host='pc', state='off')
         j = jobs.decommission('vm1', 'retired')
         self.assertFalse(j['args']['forget_account'])
         self.assertNotIn('-ForgetAccount', COMMANDS['vm_delete'](j['args']))
         jobs.finished({**j, 'state': 'done', 'result': {}})
-        self.assertEqual(self.homes()['vm1']['phase'], 'retired')
+        self.assertNotIn('vm1', self.homes())      # (user, 2026-12-10)
         self.assertEqual(self.local()['decommissioned'][1]['account'],
                          'Afantii')
+        r = self.store.role('cleaner')
+        self.assertEqual((r['vm'], r['account']), (None, None))
+        self.assertNotIn('vm1', [p['vm'] for p in self.store.placements()])
         with self.assertRaises(Refused):
             jobs.bot('cleaner', 'start')
+        # its name given to a new bot: the roles are that bot's, without the
+        # old account
+        farms.add_bot(self.store, 'vm1', phase='hand', account='Fresh')
+        h = self.homes()['vm1']
+        self.assertEqual((h['phase'], h['account']), ('hand', 'Fresh'))
+        self.assertEqual(self.store.role('cleaner')['account'], 'Fresh')
         # a VM with no bot; a template never
         self.store.save_vm('spare', host='pc', state='off')
         j = jobs.decommission('spare', 'retired')

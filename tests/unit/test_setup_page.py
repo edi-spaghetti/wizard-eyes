@@ -293,6 +293,28 @@ class TestRoutes(WizardCase):
         self.assertEqual(status, 200)
         self.assertIn('Farm setup', page if isinstance(page, str) else page.decode())
 
+    def test_no_key_here_opens_the_page_on_this_pc(self):
+        """No key in this browser (user, 2026-12-10): a button has the planner
+        open the page; the key is never in an answer."""
+        status, page, _ = self.call('GET', '/setup')
+        self.assertEqual(status, 403)
+        self.assertIn(b'/api/setup-open', page)
+        self.assertNotIn(b'sekrit', page)
+        ts = {'host': 'planner.example.ts.net', 'Tailscale-User-Login': 'x'}
+        self.assertNotIn(b'/api/setup-open', self.call('GET', '/setup', **ts)[1])
+        with mock.patch.object(wz, 'open_page') as op:
+            for kw in (ts, {'host': 'evil.example'}, {'ctype': 'text/plain'}):
+                self.assertEqual(self.call('POST', '/api/setup-open', {}, **kw)[0], 403)
+            op.assert_not_called()
+            status, r, _ = self.call('POST', '/api/setup-open', {},
+                                     host=f'localhost:{self.port}',
+                                     **{'User-Agent': 'x Edg/140'})
+            self.assertEqual((status, r), (200, {'ok': True}))
+            op.assert_called_once_with(
+                f'http://localhost:{self.port}/setup?k=sekrit', 'x Edg/140')
+            self.assertEqual(self.call('POST', '/api/setup-open', {})[0], 429)
+            op.assert_called_once()
+
     def test_key_and_host_needed(self):
         self.assertEqual(self.call('GET', '/api/setup/state')[0], 403)
         self.assertEqual(self.call('GET', '/api/setup/state', key='wrong')[0], 403)
