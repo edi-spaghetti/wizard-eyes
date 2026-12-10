@@ -214,7 +214,9 @@ $timer.Add_Tick({
     $r = New-Object Lk.Win+RECT
     if (-not [Lk.Win]::GetWindowRect($h, [ref]$r)) { return }
     $top = $r.T + 31                      # below the VirtualBox title bar
-    $cover.SetBounds($r.L, $top, $r.R - $r.L, $r.B - $top)
+    # (below the strip, never over it: a click on the cover brings it to the front, and over the strip it swallowed
+    # the clicks on "Unlock mouse" too: user, 2026-12-10)
+    $cover.SetBounds($r.L, $top + $RowHeight, $r.R - $r.L, [Math]::Max(1, $r.B - $top - $RowHeight))
     $w = [Math]::Max(300, $r.R - $r.L - 16)
     if ($strip.Width -ne $w) { $strip.Width = $w; Set-Layout }
     $strip.Left = $r.L + 8; $strip.Top = $top
