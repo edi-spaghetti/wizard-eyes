@@ -445,6 +445,11 @@ class PlannerStore(Store):
                        f"{old[0]['vm']} -> {vm}"
                        + (' (seen)' if observed else ''))
 
+    def unplace(self, role: str, vm: str):
+        """``role`` isn't in ``vm`` any more (the VM is gone for good)."""
+        self._x('delete from placements where role = ? and vm = ?',
+                (role, vm))
+
     def placements(self) -> List[dict]:
         return self._q('select * from placements order by role')
 

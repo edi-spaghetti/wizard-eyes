@@ -44,7 +44,7 @@ def main(argv=None):
                  f"<the planner's database> (kept as "
                  f'{token_target(args.host, planner)})')
     agent = Agent(Planner(args.planner, token), args.host, args.vm,
-                  args.slots)
+                  args.slots, vpn_every=60)
     try:
         agent.run()
     except KeyboardInterrupt:

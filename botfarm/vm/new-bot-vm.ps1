@@ -88,7 +88,7 @@ $fm = Get-Farm $Farm
 $Engine = $fm.Engine
 # farm.json's vm_defaults unless given here
 $d = $fm.Def.vm_defaults
-if (-not $MemoryMB) { $MemoryMB = if ($d.memory_mb) { $d.memory_mb } else { 6144 } }
+if (-not $MemoryMB) { $MemoryMB = if ($d.memory_mb) { $d.memory_mb } else { 4096 } }
 if (-not $Cpus) { $Cpus = if ($d.cpus) { $d.cpus } else { 6 } }
 if (-not $DiskGB) { $DiskGB = if ($d.disk_gb) { $d.disk_gb } else { 64 } }
 if (-not $Width) { $Width = if ($d.width) { $d.width } else { 1920 } }

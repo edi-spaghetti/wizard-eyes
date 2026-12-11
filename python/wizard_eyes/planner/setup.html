@@ -47,6 +47,15 @@
   .wide { grid-column: 1 / -1; }
   section h2.level { font-size:18px; margin:0; justify-content:flex-start; }
   label.skip { font-size:12px; color:var(--dim); display:flex; gap:4px; align-items:center; }
+  /* foldable sections (user, 2026-12-04): a click on the heading; one whose items are all done folds by itself */
+  section[data-fold] > h2 { cursor:pointer; user-select:none; justify-content:flex-start; }
+  section[data-fold] > h2::before { content:"\25BE"; color:var(--dim); font-size:12px; }
+  section[data-fold].folded > h2::before { content:"\25B8"; }
+  section[data-fold].folded { align-self:start; }
+  section[data-fold].folded > h2 { margin:0; }
+  section[data-fold].folded > :not(h2) { display:none; }
+  section[data-fold] > h2 > button:first-of-type { margin-left:auto; }
+  section[data-fold] > h2 .foldnote { font-weight:400; }
   .conf { margin-top:6px; padding:6px 8px; border:1px dashed var(--act); border-radius:6px; font-size:13px; }
   /* progress dialog */
   #shade { position:fixed; inset:0; background:rgba(10,14,20,.45); display:none; align-items:flex-start; justify-content:center; padding:5vh 16px; z-index:10; }
@@ -98,38 +107,39 @@
   <span class="sub" id="sub"></span>
   <label class="sub">Group <select id="groupsel"></select></label>
   <label class="sub">Setting up <select id="focus"></select></label>
+  <a class="sub" href="/#addbot" title="a new bot's VM, in a group or in No group (to play by hand first): Add a bot on the planner page">add a VM</a>
   <a class="sub" href="/">planner</a>
   <span class="chip todo" id="other" style="display:none"></span>
 </header>
 <main>
   <section class="wide"><h2 class="level">The farm <span class="detail">this PC's planner and everything its groups share</span></h2></section>
-  <section>
+  <section data-fold="phone">
     <h2>1. Your phone <button id="phonecheck">Check again</button></h2>
     <div class="detail">The farm's planner on your phone through Tailscale (your own devices only). Everything but the credentials can then be done from there.</div>
     <div id="phone"></div>
   </section>
-  <section>
+  <section data-fold="secrets">
     <h2>2. Farm credentials <button id="recheck">Check again</button></h2>
     <div class="detail">Typed in on the farm PC only, kept in its Credential Manager. Never shown again.</div>
     <div id="secrets"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-fold="steps">
     <h2>3. Farm steps <button class="main" id="runall">Run everything</button></h2>
     <div class="detail">Each step checks itself first; "Run everything" (farm and group steps) stops at the first one that still needs a person.</div>
     <div id="steps"></div>
   </section>
   <section class="wide"><h2 class="level"><span id="grouptitle">Group</span> <span class="detail">its bots: their VMs, VPNs and game accounts</span></h2></section>
-  <section>
+  <section data-fold="botsecrets">
     <h2>4. Its bots' credentials</h2>
     <div class="detail">The same: typed in on the farm PC only.</div>
     <div id="botsecrets"></div>
   </section>
-  <section>
+  <section data-fold="groupsteps">
     <h2>5. Its steps</h2>
     <div class="detail">Per bot: VM, VPN, the account's mailbox and launcher sign-in, then the bots working.</div>
     <div id="groupsteps"></div>
   </section>
-  <section class="wide">
+  <section class="wide" data-fold="output" data-fold-never-auto>
     <h2><span>Output <span class="detail" id="jobtitle"></span></span> <button id="stop" disabled>Stop</button></h2>
     <pre id="log">Nothing run yet.</pre>
   </section>
@@ -164,6 +174,47 @@ async function api(path, body) {
   return j;
 }
 
+// ------------------------------------------------ foldable sections
+// A section folds when every item in it is done (optional ones don't hold it open); a click on its heading
+// folds / opens it by hand, and that choice holds until the section's done-ness changes (user, 2026-12-04).
+const FOLD_KEY = 'setup:folds';
+let folds = {};
+try { folds = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch (_) { folds = {}; }
+function sectionDone(sec) {
+  const items = sec.querySelectorAll('.item');
+  if (!state.checked || !items.length || sec.hasAttribute('data-fold-never-auto')) return null;
+  return !sec.querySelector('.chip.todo, .chip.bad');
+}
+function applyFolds() {
+  for (const sec of document.querySelectorAll('section[data-fold]')) {
+    const key = sec.dataset.fold, done = sectionDone(sec);
+    let mine = folds[key];
+    if (mine && mine.done !== done) { delete folds[key]; mine = null; }     // (it changed: back to automatic)
+    // never fold away what's being typed in
+    const typing = sec.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+    const fold = typing ? false : mine ? mine.folded : !!done;
+    sec.classList.toggle('folded', fold);
+    const h = sec.querySelector(':scope > h2');
+    let note = h.querySelector('.foldnote');
+    if (!note) {
+      note = document.createElement('span');
+      note.className = 'foldnote';
+      const firstEl = [...h.children].find(c => c.tagName === 'BUTTON');
+      h.insertBefore(note, firstEl || null);
+    }
+    const opt = sec.querySelectorAll('.chip.opt').length;
+    note.innerHTML = done ? `<span class="chip ok">all done</span>${opt ? ` <span class="detail">${opt} optional</span>` : ''}` : '';
+  }
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify(folds)); } catch (_) {}
+}
+document.addEventListener('click', e => {
+  const h = e.target.closest('section[data-fold] > h2');
+  if (!h || e.target.closest('button, a, input, select, label')) return;
+  const sec = h.parentElement;
+  folds[sec.dataset.fold] = {folded: !sec.classList.contains('folded'), done: sectionDone(sec)};
+  applyFolds();
+});
+
 const chip = (s) => {
   const cls = {ok:'ok', missing:'todo', bad:'bad', optional:'opt'}[s] || 'todo';
   return `<span class="chip ${cls}">${esc(s)}</span>`;
@@ -177,7 +228,10 @@ function secretForm(s) {
     const files = (state.conf_files || []).map(c => `<div class="conf row">
         <span>${esc(c.name)} &middot; server ${esc(c.server)}${c.problems.length ? ' &middot; <span class="bad">' + esc(c.problems.join(', ')) + '</span>' : ''}</span>
         <button data-conf="${esc(c.name)}" data-target="${t}" ${c.problems.length ? 'disabled' : ''}>Use for ${esc(s.vm)}</button></div>`).join('');
-    return `<ol class="how">
+    const swap = s.state === 'ok' ? `<div class="detail">A new config replaces the one stored. ${esc(s.vm)} switches to it the next
+        time its VPN is put up (Play by hand, or its bot's next start); the game client and launcher in it are closed first
+        if they are open. Pick a server the Jagex Launcher accepts (UK ones work).</div>` : '';
+    return `${swap}<ol class="how">
         <li>${open} &rarr; <b>Downloads</b> &rarr; <b>WireGuard configuration</b></li>
         <li>Platform <b>Windows</b>, device name <b>${esc(name)}</b>, a UK server, then <b>Create</b> and <b>Download</b></li>
         <li>It shows up below by itself (Downloads folder): click "Use for ${esc(s.vm)}". The file is deleted once stored.</li></ol>
@@ -243,6 +297,10 @@ function typedValues() {
 
 // a bot's own credentials (its VM's VPN, its game account) vs the farm's (Telegram, R2...)
 const BOT_KINDS = ['vpn', 'jagex', 'mail', 'totp', 'email', 'account'];
+// stored ones that can be replaced ("Change"), and those the user has opened to replace (by target)
+const CHANGEABLE = ['vpn', 'jagex', 'mail', 'gmail', 'totp', 'telegram', 'r2', 'email'];
+const changing = new Set();
+const canEnter = s => state.credentials_here || ['account', 'email'].includes(s.kind);
 function renderSecrets() {
   const boxes = [$('secrets'), $('botsecrets')];
   // never redraw under the cursor
@@ -255,10 +313,12 @@ function renderSecrets() {
 }
 function renderSecretBox(box, secrets, typed) {
   const msgs = [...box.querySelectorAll('.msg')].filter(m => m.textContent).map(m => [m.dataset.msg, m.className, m.textContent]);
+  for (const t of [...changing]) if (!state.secrets.some(s => s.target === t && s.state === 'ok')) changing.delete(t);
   box.innerHTML = secrets.map(s => `<div class="item">
-      <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span></div>
+      <div class="row">${chip(s.state)}<span class="name">${esc(s.for)}</span>${s.state === 'ok' && CHANGEABLE.includes(s.kind) && canEnter(s)
+        ? ` <button data-change="${esc(s.target)}" title="replace what's stored">${changing.has(s.target) ? 'Cancel' : 'Change'}</button>` : ''}</div>
       <div class="detail">${esc(s.target)}${s.note ? ' &middot; ' + esc(s.note) : ''}${s.stage ? ' &middot; asked for at the ' + esc(s.stage) + ' step (you can fill it in now)' : ''}</div>
-      ${(['missing','bad'].includes(s.state) || (['totp', 'mail', 'jagex', 'account'].includes(s.kind) && s.state === 'optional')) ? (state.credentials_here || ['account', 'email'].includes(s.kind) ? secretForm(s)
+      ${(['missing','bad'].includes(s.state) || changing.has(s.target) || (['totp', 'mail', 'jagex', 'account'].includes(s.kind) && s.state === 'optional')) ? (canEnter(s) ? secretForm(s)
           : '<div class="detail">Enter this one on the farm PC: credentials are only typed in there.</div>') : ''}
       <div class="msg" data-msg="${esc(s.target)}"></div></div>`).join('')
     || `<div class="detail">${state.checked ? 'None needed.' : 'Checking&hellip;'}</div>`;
@@ -313,7 +373,7 @@ function render() {
   const o = state.other_runs || [];
   $('other').style.display = o.length ? '' : 'none';
   $('other').textContent = o.length ? `Another setup run is going on this PC (process ${o[0].pid}, started ${o[0].started.replace('T', ' ')}): Run is off until it ends` : '';
-  renderPhone(); renderSecrets(); renderSteps();
+  renderPhone(); renderSecrets(); renderSteps(); applyFolds();
 }
 
 let qrFor = null;
@@ -463,6 +523,11 @@ document.addEventListener('click', async (e) => {
   if (b.dataset.help) { showHelp(b.dataset.help); return; }
   if (b.id === 'helpclose') { $('help').close(); return; }
   if (b.disabled) return;
+  if (b.dataset.change) {
+    const t = b.dataset.change;
+    changing.has(t) ? changing.delete(t) : changing.add(t);
+    renderSecrets(); return;
+  }
   const done = busy(b);
   try {
     if (b.dataset.save) {
@@ -472,13 +537,14 @@ document.addEventListener('click', async (e) => {
       const parts = [...document.querySelectorAll(`[data-part="${CSS.escape(t)}"]`)].map(i => i.value.trim());
       const user = parts.length ? parts.join('/') : (u ? u.value : '');
       const r = await api('/api/setup/secret', {target: t, user, secret: p.value});
-      p.value = ''; say(t, r.note, 'ok'); await load();
+      p.value = ''; changing.delete(t); say(t, r.note, 'ok'); await load();
     } else if (b.dataset.conf) {
       const r = await api('/api/setup/conf', {target: b.dataset.target, name: b.dataset.conf});
-      say(b.dataset.target, r.note, 'ok'); await load();
+      changing.delete(b.dataset.target); say(b.dataset.target, r.note, 'ok'); await load();
     } else if (b.dataset.saveemail) {
       const i = document.querySelector(`[data-email="${CSS.escape(b.dataset.saveemail)}"]`);
       await api('/api/setup/email', {role: b.dataset.saveemail, address: i.value});
+      changing.delete('emails.' + b.dataset.saveemail);
       say('emails.' + b.dataset.saveemail, 'saved', 'ok'); await load();
     } else if (b.dataset.saveacct) {
       const i = document.querySelector(`[data-account="${CSS.escape(b.dataset.saveacct)}"]`);
@@ -514,7 +580,7 @@ document.addEventListener('change', async (e) => {
   if (el.dataset.file && el.files.length) {
     const t = el.dataset.file;
     try { const r = await api('/api/setup/secret', {target: t, user: 'wizard-eyes', secret: await el.files[0].text()});
-          say(t, r.note + ' (delete the file from where you saved it)', 'ok'); await load(); }
+          changing.delete(t); say(t, r.note + ' (delete the file from where you saved it)', 'ok'); await load(); }
     catch (err) { say(t, err.message, 'bad'); }
   }
 });

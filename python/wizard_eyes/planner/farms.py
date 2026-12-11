@@ -174,6 +174,17 @@ def unfit(definition: dict, role: str, bot: dict) -> List[str]:
     return why
 
 
+def gone_vms(local: dict) -> set:
+    """VMs decommissioned for good (farm.local.json ``decommissioned``) and
+    not given to a new bot since: no bot lives there any more, and the
+    farm.json roles that name one have no VM (the PowerShell side's
+    Get-Farm goes by the same rule)."""
+    bots = local.get('bots') or {}
+    return {d['vm'] for d in local.get('decommissioned') or []
+            if d.get('vm') and (bots.get(d['vm']) or {}).get(
+                'phase', GONE_PHASES[0]) in GONE_PHASES}
+
+
 def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     """A farm as the planner keeps it: name, folder, state_dir, definition,
     roles, groups, bots, and ``problems`` (what breaks the one bot per VM
@@ -185,7 +196,9 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
         raise FileNotFoundError(f'no farm.json in {folder}')
     local = _read(folder / 'farm.local.json')
     accounts = local.get('accounts') or {}
-    local_bots = local.get('bots') or {}
+    gone = gone_vms(local)
+    local_bots = {vm: b for vm, b in (local.get('bots') or {}).items()
+                  if vm not in gone}
     local_groups = local.get('groups') or {}
     engine = Path(engine or get_root())
     problems: List[str] = []
@@ -209,8 +222,10 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
         if group and group not in groups:
             groups[group] = dict(GROUP_DEFAULTS, roles=[], source='farm')
         args = [str(a) for a in r.get('args') or []]
-        roles[name] = {'vm': r.get('vm'), 'script': r.get('script'),
-                       'args': args, 'account': accounts.get(name),
+        left = r.get('vm') in gone
+        roles[name] = {'vm': None if left else r.get('vm'),
+                       'script': r.get('script'), 'args': args,
+                       'account': None if left else accounts.get(name),
                        'group': group, 'rests': rests(args),
                        'definition': r, 'kind': name}
     catalog = {name: {'name': name, 'script': r['script'],
@@ -341,6 +356,8 @@ def import_farm(store: PlannerStore, folder: Union[str, Path],
         if r['vm']:
             store.save_vm(r['vm'])
             store.place(name, r['vm'], observed=False)
+        elif r['definition'].get('vm'):         # (its VM is decommissioned)
+            store.unplace(name, r['definition']['vm'])
     for vm in farm['bots']:
         if not store.vm(vm):
             store.save_vm(vm)
@@ -388,6 +405,12 @@ def _farm_row(store: PlannerStore, farm: Optional[str]) -> dict:
             if f['name'] == farm:
                 return f
         raise FarmEditRefused(f'no farm {farm}')
+    if len(farms) > 1:
+        # (No group isn't one to guess: .nogroup)
+        real = [f for f in farms
+                if not (f.get('definition') or {}).get('holding')]
+        if len(real) == 1:
+            return real[0]
     if len(farms) != 1:
         raise FarmEditRefused('say which farm: '
                               + ', '.join(f['name'] for f in farms))
@@ -470,8 +493,12 @@ def add_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
     for other in store.farms():
         if other['name'] != f['name'] and vm in {
                 b['vm'] for b in store.homes() if b['farm'] == other['name']}:
-            raise FarmEditRefused(f"{vm} is a bot's home in farm "
-                                  f"{other['name']}")
+            raise FarmEditRefused(f"{vm} is a bot's home in group "
+                                  f"{other['name']}"
+                                  + (': Move to group takes it over (its '
+                                     'account goes with it)'
+                                     if (other.get('definition') or {})
+                                     .get('holding') else ''))
     v = store.vm(vm)
     if v and v['template']:
         raise FarmEditRefused(f'{vm} is a template: never a bot\'s home')
@@ -481,6 +508,15 @@ def add_bot(store: PlannerStore, vm: str, farm: Optional[str] = None,
     account = fields.pop('account', None)
 
     def change(local):
+        if vm in gone_vms(local):
+            # a new bot in a decommissioned VM's name: farm.json roles that
+            # name it are its own now, not with the old bot's account
+            for name, r in (cur['definition'].get('roles') or {}).items():
+                if r.get('vm') == vm:
+                    (local.get('emails') or {}).pop(name, None)
+                    (local.get('accounts') or {}).pop(name, None)
+                    if account:
+                        local.setdefault('accounts', {})[name] = account
         local.setdefault('bots', {})[vm] = fields
         if account:
             local.setdefault('accounts', {})[vm] = account
@@ -596,6 +632,74 @@ def remove_bot(store: PlannerStore, vm: str,
     return _reload(store, f)
 
 
+CARRIED = ('phase', 'hand_until', 'notes', 'vm_type', 'host', 'schedule')
+"""What a bot takes to another group (its role and set are the old group's:
+they stay behind)."""
+
+
+def move_bot(store: PlannerStore, vm: str, to: str,
+             farm: Optional[str] = None, claims=None) -> dict:
+    """Move a page bot (one no farm.json role names) to another group of the
+    farm (user, 2026-12-04: a VM made and played by hand in "No group" joins
+    a group once one is picked): its entry, account and email go with it;
+    its role and set (the old group's) don't. Not while its script runs."""
+    h = store.home(vm)
+    src = _farm_row(store, farm or (h or {}).get('farm'))
+    dst = _farm_row(store, to)
+    if src['name'] == dst['name']:
+        raise FarmEditRefused(f'{vm} is in {dst["name"]} already')
+    b = load(src['folder'])['bots'].get(vm)
+    if not b:
+        raise FarmEditRefused(f'no bot lives in {vm} (group {src["name"]})')
+    if b['source'] == 'farm':
+        raise FarmEditRefused(f"{vm}'s bot has roles in {src['name']}'s "
+                              f"farm.json ({', '.join(b['roles'])}): it stays "
+                              'there')
+    if running(store, vm):
+        raise FarmEditRefused(f"{vm}'s bot is running: stop it first")
+    cur = load(dst['folder'])
+    if vm in cur['bots']:
+        raise FarmEditRefused(f"{vm} is a bot's home in {dst['name']} "
+                              'already')
+    if b.get('account'):
+        _check_bot_fields({'account': b['account']}, cur, vm)
+    entry = {k: v for k, v in (_read(Path(src['folder']) / 'farm.local.json')
+                               .get('bots') or {}).get(vm, {}).items()
+             if k in CARRIED}
+    entry.setdefault('phase', b['phase'])
+    email = (_read(Path(src['folder']) / 'farm.local.json').get('emails')
+             or {}).get(vm)
+
+    def add(local):
+        local.setdefault('bots', {})[vm] = entry
+        if b.get('account'):
+            local.setdefault('accounts', {})[vm] = b['account']
+        if email:
+            local.setdefault('emails', {})[vm] = email
+
+    def drop(local):
+        (local.get('bots') or {}).pop(vm, None)
+        (local.get('accounts') or {}).pop(vm, None)
+        (local.get('emails') or {}).pop(vm, None)
+    _edit_local(dst['folder'], add)
+    try:
+        _edit_local(src['folder'], drop)
+    except Exception:
+        _edit_local(dst['folder'], drop)
+        raise
+    old = _reload(store, src)
+    new = _reload(store, dst)
+    if claims is not None:
+        for f in (old, new):
+            if f['name'] in claims.farms:
+                was = claims.acting(f['name'])
+                claims.register(f['name'], f['definition'], list(f['bots']))
+                claims.farms[f['name']]['acting'] = was
+        claims.save()
+    store.event('bot', vm, f"moved from {src['name']} to {dst['name']}")
+    return new['bots'][vm]
+
+
 DECOMMISSION_REASONS = ('banned', 'retired')
 
 
@@ -603,8 +707,9 @@ def decommissioned(store: PlannerStore, vm: str, reason: str,
                    farm: Optional[str] = None) -> dict:
     """Its VM is gone for good (decommissioned): the bot and its account are
     written down in farm.local.json ``decommissioned`` (vm, account, email,
-    reason, date), then a page bot is forgotten; one farm.json gives roles
-    to stays, at phase ``reason`` (take its roles out of farm.json)."""
+    reason, date) and the bot is gone from the planner. Roles farm.json
+    gives it stay there with no VM (:func:`gone_vms`); its farm.local.json
+    entry is kept at phase ``reason`` for them."""
     import datetime
     f = _farm_row(store, farm)
     b = load(f['folder'])['bots'].get(vm)
@@ -629,7 +734,7 @@ def decommissioned(store: PlannerStore, vm: str, reason: str,
     store.event('bot', vm, f"decommissioned ({reason}"
                 + (f", account {b['account']}" if b.get('account') else '')
                 + ')' + ('' if b['source'] == 'local'
-                         else ": its roles stay in farm.json"))
+                         else ": its roles have no VM now"))
     return _reload(store, f)
 
 

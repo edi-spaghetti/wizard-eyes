@@ -8,7 +8,7 @@ planner's hand_start / hand_stop jobs; fine by hand too):
 
 start: the VM started if it's off (fast cores), its VPN brought up (and checked: never played outside it), its window
 shown on this PC at the VM's own screen size, with NO input lock (an input-lock cover left from a bot's start is
-closed), and the launcher (Jagex Launcher / Bolt) opened if no game client or launcher is open. A bot script
+closed; the overlay, vm\vm-lock.ps1, comes up unlocked), and the launcher (Jagex Launcher / Bolt) opened if no game client or launcher is open. A bot script
 running there is paused by the planner first (a pause command: it stays logged in, mid-task) and resumed after Done
 (user, 2026-12-04); the planner locks the account to the VM for the person until Done.
 stop: the window closed (the VM keeps running, headless); the game is left as the person left it.
@@ -109,14 +109,20 @@ try {
         if ((Remove-GuestLinuxDock $Vm) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
     }
 
-    # no input lock while a person plays: a cover left from a bot's start goes (its process, one per VM)
+    # no input lock while a person plays: a cover left from a bot's start goes (its process, one per VM; an
+    # unlocked overlay comes back below)
     $locks = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
         $_.CommandLine -match 'vm-lock\.ps1' -and $_.CommandLine -match ('-Name\s+"?' + [regex]::Escape($Vm) + '"?(\s|$)') })
     foreach ($l in $locks) { Stop-Process -Id $l.ProcessId -Force -ErrorAction SilentlyContinue }
-    if ($locks) { Say 'input lock taken off' }
+    if ($locks) { Say 'input lock taken off'; Start-Sleep 1 }    # (its mutex let go before the new one starts)
 
     Show-VmWindow $Vm
     Say "$Vm's window is open ($((Get-VmVideoMode $Vm) -join 'x'))"
+    # the overlay, unlocked (user, 2026-12-04: one strip for the lock button and what the bot is doing); its
+    # button locks the mouse out again if you want to watch without touching
+    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+        '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $Vm, '-Unlocked'
+    Say 'overlay on its window (unlocked)'
 
     if ($script:noVpn) {
         Say "OK $Vm's desktop is yours (no VPN, no launcher opened): press Done on the planner page when you've finished"

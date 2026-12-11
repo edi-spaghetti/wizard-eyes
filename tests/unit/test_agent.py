@@ -56,6 +56,26 @@ def herb_planner(root: Path, clock=None, code=None):
     return store, folder
 
 
+class TestVpnLook(unittest.TestCase):
+    def test_reported_with_its_age(self):
+        from unittest import mock
+        a = Agent(Planner('http://x', 't'), 'pc', ['vm*'], info=lambda: {})
+        self.assertEqual(a.vpn_report(), {})
+        done = subprocess.CompletedProcess([], 0, 'noise\n{"vm1":{"state":"none"}}\n', '')
+        with mock.patch.object(agent_mod.subprocess, 'run', return_value=done) as run:
+            a.look_at_vpns()
+        self.assertEqual(run.call_args[0][0][-2:], ['-Vms', 'vm*'])
+        r = a.vpn_report()['vpn']
+        self.assertEqual(r['vms'], {'vm1': {'state': 'none'}})
+        self.assertLess(r['age'], 5)
+        # a failed look keeps the last one, getting older
+        bad = subprocess.CompletedProcess([], 1, '', 'no VBoxManage')
+        with mock.patch.object(agent_mod.subprocess, 'run', return_value=bad):
+            with self.assertRaises(JobError):
+                a.look_at_vpns()
+        self.assertEqual(a.vpn_report()['vpn']['vms'], r['vms'])
+
+
 class TestStoreJobs(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()

@@ -41,6 +41,21 @@ BLOCK_EAST = 0x2
 BLOCK_SOUTH = 0x4
 BLOCK_WEST = 0x8
 
+REGION_SIZE = 64
+"""Tiles across a map region (the game's map square)."""
+
+
+def region_of(tile: Tile) -> Tile:
+    """The map region ``(rx, ry, plane)`` a tile is in."""
+    return tile[0] // REGION_SIZE, tile[1] // REGION_SIZE, tile[2]
+
+
+def region_bounds(region: Tile) -> Tuple[int, int, int, int]:
+    """A region's tiles: (x1, y1, x2, y2), inclusive."""
+    x1, y1 = region[0] * REGION_SIZE, region[1] * REGION_SIZE
+    return x1, y1, x1 + REGION_SIZE - 1, y1 + REGION_SIZE - 1
+
+
 # for a straight wall (type 0), the tile on the other side by orientation
 _ACROSS = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}
 
@@ -199,6 +214,35 @@ class ObjectMap:
                     ids.append(oid)
             self._match_cache[key] = numpy.array(sorted(ids), numpy.int32)
         return self._match_cache[key]
+
+    def _region_index(self) -> Tuple[numpy.ndarray, numpy.ndarray]:
+        """Placements sorted by map region (64 x 64 tiles, plane apart):
+        (sorted region keys, placement order). Built once, on first use."""
+        if getattr(self, '_regions', None) is None:
+            keys = self._region_key(self.x // REGION_SIZE, self.y // REGION_SIZE,
+                                    self.plane.astype(numpy.int64))
+            order = numpy.argsort(keys, kind='stable')
+            self._regions = keys[order], order
+        return self._regions
+
+    @staticmethod
+    def _region_key(rx, ry, plane):
+        return (numpy.asarray(plane, numpy.int64) << 32) \
+            | (numpy.asarray(rx, numpy.int64) << 16) | numpy.asarray(ry, numpy.int64)
+
+    def in_region(self, region: Tile, name: Match = None,
+                  action: Match = None) -> List[MapObject]:
+        """Objects placed in one map region, ``(rx, ry, plane)`` (see
+        :func:`region_of`), matching a name and / or option. Only that
+        region's placements are looked at (an object is in the region of
+        its south-west tile)."""
+        keys, order = self._region_index()
+        k = int(self._region_key(region[0], region[1], region[2]))
+        lo, hi = numpy.searchsorted(keys, [k, k + 1])
+        idx = order[lo:hi]
+        if name is not None or action is not None:
+            idx = idx[numpy.isin(self.ids[idx], self.matching_ids(name, action))]
+        return [self._object(int(i)) for i in numpy.sort(idx)]
 
     def _object(self, i: int) -> MapObject:
         oid = int(self.ids[i])

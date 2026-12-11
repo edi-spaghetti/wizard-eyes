@@ -15,13 +15,24 @@ class TestMembership(TestCase):
             with mock.patch.dict(os.environ, {'WIZARD_EYES_MEMBERS': v}):
                 self.assertFalse(login.members())
 
-    def test_free_world_is_stable_and_free(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+    def test_free_world_without_the_list_is_stable_and_free(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch('wizard_eyes.worlds.quiet_world', return_value=None):
             w = login.free_world('RawDogXtreme')
             self.assertIn(w, login.FREE_WORLDS)
             self.assertEqual(w, login.free_world('rawdogxtreme'))
         with mock.patch.dict(os.environ, {'WIZARD_EYES_WORLD': '335'}):
             self.assertEqual(login.free_world('anyone'), 335)
+        self.assertNotIn(301, login.FREE_WORLDS)
+
+    def test_free_world_is_a_quiet_one_from_the_list(self):
+        from wizard_eyes.worlds import World
+        quiet = World(456, 0, 'a', '-', 7, 100)
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch('wizard_eyes.worlds.quiet_world',
+                           return_value=quiet) as q:
+            self.assertEqual(login.free_world('x'), 456)
+        q.assert_called_once_with(members=False)
 
     def test_set_values(self):
         with tempfile.TemporaryDirectory() as d:

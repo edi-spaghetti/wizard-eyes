@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib import request as urlrequest
 
 try:
@@ -18,6 +19,7 @@ except ImportError:
 from wizard_eyes import game_status
 from wizard_eyes.coordination import (CoordinationError, Coordinator,
                                       CoordinatorRefused)
+from wizard_eyes.planner import app as app_mod
 from wizard_eyes.planner import farms
 from wizard_eyes.planner.app import create_app
 from wizard_eyes.planner.store import LockConflict, PlannerStore
@@ -604,6 +606,106 @@ class TestBots(unittest.TestCase):
         self.assertEqual(g['rules']['members'], ['vm1', 'vm2'])
         self.assertEqual(self.store.farms()[0]['problems'], [])
 
+    def test_vm_overlay(self):
+        """The VM window's strip (vm-lock.ps1): what the bot is doing, a
+        scheduled break said plainly (user, 2026-12-04)."""
+        import datetime as dt
+        from wizard_eyes.planner.app import vm_overlay
+        o = vm_overlay(self.store, 'vm9')
+        self.assertEqual((o['bot'], o['mood']), (False, 'idle'))
+        o = vm_overlay(self.store, 'vm2')
+        self.assertEqual(o['mood'], 'stopped')
+        self.assertIn('Goblin: not running', o['headline'])
+        self.store.beat('mixer', {'line': 'Time 0h 1m 2s 0.5 - opening bank'})
+        self.store.set_state('mixer', {'state': 'working'})
+        o = vm_overlay(self.store, 'vm2')
+        self.assertEqual((o['mood'], o['line']),
+                         ('working', 'Time 0h 1m 2s 0.5 - opening bank'))
+        self.store.set_state('mixer', {'state': 'resting', 'reason': 'break'})
+        self.assertEqual(vm_overlay(self.store, 'vm2')['mood'], 'resting')
+        # a stopped bot's last line isn't shown (only a running bot's)
+        self.store.set_state('mixer', {'state': 'stopping'})
+        self.assertIsNone(vm_overlay(self.store, 'vm2')['line'])
+        # its play hours are over: stopped for the break
+        self.store.set_state('mixer', {'state': 'stopping'})
+        # (a play block away from now that never crosses midnight)
+        later, end = (('13:00', '14:00') if dt.datetime.now().hour < 12
+                      else ('02:00', '03:00'))
+        farms.set_schedule(self.store, 'vm2', [
+            {'from': later, 'to': end, 'days': 'daily', 'jitter': 0}])
+        o = vm_overlay(self.store, 'vm2')
+        self.assertEqual(o['mood'], 'resting')
+        self.assertIn('SCHEDULED BREAK - back at', o['headline'])
+        self.assertTrue(o['back_at'])
+
+    def test_vm_overlay_vpn(self):
+        """The VM's VPN on its strip (user, 2026-12-10), never Active from an
+        old look or another host's."""
+        from wizard_eyes.planner.app import vm_overlay
+        ok = {'state': 'Connected', 'server': 'UK#2', 'lock': True,
+              'leak': False}
+
+        def said(s, age=5, host='pc'):
+            self.store.save_host(host, 'agent', {
+                'vpn': {'age': age, 'vms': {'vm2': s}}})
+            v = vm_overlay(self.store, 'vm2')['vpn']
+            return v['level'], v['text']
+        self.store.save_vm('vm2', host='pc', state='running')
+        self.assertEqual(vm_overlay(self.store, 'vm2')['vpn']['level'],
+                         'unknown')
+        self.assertEqual(said(ok, host='other')[0], 'unknown')
+        self.assertEqual(said(ok), ('ok', 'VPN: Active - UK#2'))
+        self.assertEqual(said({**ok, 'server': None}), ('ok', 'VPN: Active'))
+        self.assertEqual(said(ok, age=900)[0], 'unknown')
+        self.assertEqual(said({**ok, 'leak': True})[0], 'bad')
+        self.assertEqual(said({**ok, 'lock': False})[0], 'warn')
+        self.assertEqual(said({**ok, 'state': 'Connecting'}),
+                         ('warn', 'VPN: No connection - UK#2'))
+        self.assertEqual(said({**ok, 'state': 'Disconnected'}),
+                         ('bad', 'VPN: Off'))
+        self.assertEqual(said({'state': 'none'})[0], 'bad')
+        self.assertEqual(said({'state': 'unknown'})[0], 'unknown')
+
+    def test_vm_overlay_one_strip(self):
+        """ONE strip (user, 2026-12-07): the running bot's line, even a
+        diagnostic one's; its buttons (Pause / Resume + its plugin's); a bot
+        hand play paused gets none (Done resumes it)."""
+        from wizard_eyes.planner.app import vm_overlay
+        write_farm(self.folder, roles={
+            'cleaner': {'vm': 'vm1'}, 'mixer': {'vm': 'vm2'},
+            'recorder': {'vm': 'vm2', 'diagnostic': True}},
+            accounts={'cleaner': 'Afantii', 'mixer': 'Goblin'})
+        farms.import_farm(self.store, self.folder, engine=self.root)
+        extra = [{'command': 'sync_levels', 'label': 'Sync levels',
+                  'when': ['working']}]
+        of = lambda role: extra if role == 'recorder' else []
+        self.store.beat('recorder', {'line': 'REC 3m 3213,3221'})
+        self.store.set_state('recorder', {'state': 'working'})
+        o = vm_overlay(self.store, 'vm2', of)
+        self.assertEqual((o['role'], o['line'], o['mood']),
+                         ('recorder', 'REC 3m 3213,3221', 'working'))
+        self.assertEqual([c['command'] for c in o['controls']],
+                         ['pause', 'sync_levels'])
+        self.store.command('recorder', 'pause')
+        self.store.set_state('recorder', {'state': 'paused'})
+        o = vm_overlay(self.store, 'vm2', of)
+        self.assertEqual(o['controls'], [{'command': 'resume',
+                                          'label': 'Resume', 'busy': False}])
+        # a person playing: the recorder keeps its buttons
+        with mock.patch.object(app_mod.jobs_mod, 'hand_state',
+                               return_value='playing'):
+            o = vm_overlay(self.store, 'vm2', of)
+            self.assertIn('recorder paused', o['headline'])
+            self.assertEqual(o['mood'], 'hand')
+            self.assertEqual(len(o['controls']), 1)
+            # ... a bot it paused gets none
+            self.store.set_state('recorder', {'state': 'stopping'})
+            self.store.beat('mixer', {'line': 'x'})
+            self.store.set_state('mixer', {'state': 'paused'})
+            o = vm_overlay(self.store, 'vm2', of)
+            self.assertEqual((o['role'], o['controls']), ('mixer', []))
+            self.assertIn('(mixer paused)', o['headline'])
+
     def test_two_accounts_in_one_vm_is_a_problem(self):
         write_farm(self.folder, roles={
             'cleaner': {'vm': 'vm1'}, 'mixer': {'vm': 'vm1'},
@@ -855,6 +957,12 @@ class TestBots(unittest.TestCase):
         s = jobs.bot('watcher', 'stop')
         jobs.finished({**s, 'state': 'done', 'result': {}})
         self.assertEqual(self.store.locks()[0]['role'], HAND)
+        # one bot in a VM at a time, diagnostic or not (user, 2026-12-07)
+        with mock.patch.object(Jobs, 'heard_on', side_effect=lambda vm, diagnostic=True:
+                               ['cleaner'] if vm == 'vm1' else []):
+            with self.assertRaises(Refused) as e:
+                jobs.bot('watcher', 'start')
+            self.assertIn('cleaner is running in vm1', str(e.exception))
         # retired / banned: not even a diagnostic one
         farms.set_bot(self.store, 'vm1', phase='retired')
         with self.assertRaises(Refused):
@@ -913,8 +1021,8 @@ class TestBots(unittest.TestCase):
 
     def test_decommission(self):
         """A VM and its account done with for good: phase set at once, the
-        VM deleted by the job, then the bot written down (a page bot
-        forgotten; a farm.json bot stays at its phase)."""
+        VM deleted by the job, then the bot written down and gone from the
+        planner (a farm.json bot's roles stay, with no VM)."""
         from unittest import mock
         from wizard_eyes.agent import COMMANDS
         from wizard_eyes.planner.jobs import Jobs, Refused
@@ -953,17 +1061,26 @@ class TestBots(unittest.TestCase):
                          ('vm7', 'Gone', 'banned'))
         with self.assertRaises(Refused):           # (gone)
             jobs.decommission('vm7', 'banned')
-        # a farm.json bot, retired: logins kept, it stays at 'retired'
+        # a farm.json bot, retired: logins kept
         self.store.save_vm('vm1', host='pc', state='off')
         j = jobs.decommission('vm1', 'retired')
         self.assertFalse(j['args']['forget_account'])
         self.assertNotIn('-ForgetAccount', COMMANDS['vm_delete'](j['args']))
         jobs.finished({**j, 'state': 'done', 'result': {}})
-        self.assertEqual(self.homes()['vm1']['phase'], 'retired')
+        self.assertNotIn('vm1', self.homes())      # (user, 2026-12-10)
         self.assertEqual(self.local()['decommissioned'][1]['account'],
                          'Afantii')
+        r = self.store.role('cleaner')
+        self.assertEqual((r['vm'], r['account']), (None, None))
+        self.assertNotIn('vm1', [p['vm'] for p in self.store.placements()])
         with self.assertRaises(Refused):
             jobs.bot('cleaner', 'start')
+        # its name given to a new bot: the roles are that bot's, without the
+        # old account
+        farms.add_bot(self.store, 'vm1', phase='hand', account='Fresh')
+        h = self.homes()['vm1']
+        self.assertEqual((h['phase'], h['account']), ('hand', 'Fresh'))
+        self.assertEqual(self.store.role('cleaner')['account'], 'Fresh')
         # a VM with no bot; a template never
         self.store.save_vm('spare', host='pc', state='off')
         j = jobs.decommission('spare', 'retired')
@@ -1445,6 +1562,77 @@ class TestNewGroups(unittest.TestCase):
             with self.assertRaises(farms.FarmEditRefused) as e:
                 self.groups.plan(self.store, self.body(), self.catalog, 18766)
             self.assertIn('one repo', str(e.exception))
+
+    def _no_group(self):
+        from wizard_eyes.planner import nogroup
+        root = Path(self.tmp.name)
+        where = nogroup.ensure(18766, [root / 'herbs'], self.store,
+                               where=root / 'no-group')
+        d = json.loads((where / 'farm.json').read_text())
+        self.assertEqual((d['name'], d['holding'], d['roles'], d['template']),
+                         ('No group', True, {}, 'tpl1'))
+        farms.import_farm(self.store, where, engine=root)
+        farms.add_bot(self.store, 'vm7', 'No group', phase='hand',
+                      account='Handy', notes='trying it out', vm_type='linux')
+        farms._edit_local(where, lambda local: local.setdefault(
+            'emails', {}).update({'vm7': 'handy@example.com'}))
+        farms.import_farm(self.store, where, engine=root)
+        return where
+
+    def test_no_group_bot_moves_to_a_group(self):
+        """A VM made and played by hand before its group is picked (user,
+        2026-12-04)."""
+        where = self._no_group()
+        self.assertEqual(self.store.home('vm7')['farm'], 'No group')
+        # (another group can't just add it: it's moved)
+        with self.assertRaises(farms.FarmEditRefused) as e:
+            farms.add_bot(self.store, 'vm7', 'Herbs')
+        self.assertIn('Move to group', str(e.exception))
+        b = farms.move_bot(self.store, 'vm7', 'Herbs')
+        self.assertEqual((b['account'], b['phase'], b['notes'], b['vm_type']),
+                         ('Handy', 'hand', 'trying it out', 'linux'))
+        self.assertEqual(self.store.home('vm7')['farm'], 'Herbs')
+        herbs = Path(self.tmp.name) / 'herbs'
+        hl = json.loads((herbs / 'farm.local.json').read_text())
+        self.assertEqual(hl['emails']['vm7'], 'handy@example.com')
+        nl = json.loads((where / 'farm.local.json').read_text())
+        self.assertNotIn('vm7', nl.get('bots') or {})
+        self.assertNotIn('vm7', nl.get('accounts') or {})
+        # a farm.json bot stays where it is; no group twice
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.move_bot(self.store, 'vm2', 'No group')
+        with self.assertRaises(farms.FarmEditRefused):
+            farms.move_bot(self.store, 'vm7', 'Herbs')
+        # and back
+        farms.move_bot(self.store, 'vm7', 'No group')
+        self.assertEqual(self.store.home('vm7')['farm'], 'No group')
+        with self.assertRaises(farms.FarmEditRefused):     # it stays
+            self.groups.remove(self.store, 'No group', lambda s, vm: False)
+
+    def test_no_group_bot_picked_for_a_new_group(self):
+        where = self._no_group()
+        self.assertIn({'name': 'vm7', 'state': 'not built', 'no_group': True,
+                       'account': 'Handy', 'vm_type': 'linux'},
+                      self.groups.free_vms(self.store))
+        body = self.body(members=[{'plugin': 'potion-mixer', 'vm': 'vm7'}])
+        # (its account is its own; nobody else's)
+        other = self.body(members=[{'plugin': 'potion-mixer', 'vm': 'vm5',
+                                    'account': 'Handy'}])
+        with self.assertRaises(farms.FarmEditRefused) as e:
+            self.groups.plan(self.store, other, self.catalog, 18766)
+        self.assertIn('lives in vm7', str(e.exception))
+        p = self.groups.create(self.store, body, self.catalog, 18766)
+        local = json.loads((Path(p['folder']) / 'farm.local.json').read_text())
+        self.assertEqual(local['accounts'], {'alchemy-potion-mixer': 'Handy'})
+        self.assertEqual(local['emails'],
+                         {'alchemy-potion-mixer': 'handy@example.com'})
+        bot = local['bots']['vm7']
+        self.assertEqual((bot['phase'], bot['vm_type'], bot['notes']),
+                         ('hand', 'linux', 'trying it out'))
+        self.assertEqual(self.store.home('vm7')['farm'], 'Alchemy')
+        nl = json.loads((where / 'farm.local.json').read_text())
+        self.assertEqual((nl.get('bots'), nl.get('accounts'), nl.get('emails')),
+                         ({}, {}, {}))
 
     def test_settings_read_back_from_args(self):
         m = self.catalog['potion-mixer']

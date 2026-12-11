@@ -1,18 +1,23 @@
 <#
-Input lock for a bot VM's window on this PC: while a script runs in the VM, the host's mouse (and keyboard)
-must not reach it. VirtualBox's own "mouse integration" toggle can't be driven (its menu bar is hidden in the
-scaled window), so this puts a nearly invisible topmost cover over the VM window that swallows the mouse, and
-a small strip on top of it that says what is going on and has a button. Both belong to the VM window (owned
-windows, not topmost: user, 2026-12-02, a topmost cover blocked other windows over the VM's place, even with the
-VM window minimised): they sit just above it, go behind other windows with it and hide while it is minimised:
+The overlay on a VM's window on this PC (user, 2026-12-04: ONE overlay, not a lock strip here and a log strip there):
+a strip that says what the VM's bot is doing (from the farm planner: working / resting / a SCHEDULED BREAK and when
+it's back / paused / played by hand / failed), its VPN ("VPN: Active - UK#2": user, 2026-12-10), its latest line, its own buttons (Pause / Resume and its plugin's, e.g.
+the route recorder's Sync levels: user, 2026-12-07) and the button for the input lock. One row, always.
 
-    vm-lock.ps1 -Name wizard-eyes-vm7 [-Note "text for the strip"]   # runs until the VM stops (bot-control starts it hidden)
+Input lock: while a script runs in the VM, the host's mouse must not reach it. VirtualBox's own "mouse integration"
+toggle can't be driven (its menu bar is hidden in the scaled window), so a nearly invisible cover over the VM window
+swallows the mouse. Cover and strip belong to the VM window (owned windows, not topmost: user, 2026-12-02, a topmost
+cover blocked other windows over the VM's place, even with the VM window minimised): they sit just above it, go
+behind other windows with it and hide while it is minimised:
+
+    vm-lock.ps1 -Name wizard-eyes-vm7 [-Unlocked] [-Planner http://127.0.0.1:18766]
+    # bot-control starts it (locked) with a bot; hand-play.ps1 (unlocked) for a person playing
 
 Button "Unlock" = a manual step (e.g. a login): the cover goes away, the strip turns amber and the button says
 "Done, lock again". Closes by itself when the VM's window closes. One instance per VM (a second run exits).
-This is the seed of the overlay with a button per manual step (BACKLOG).
+The planner is asked every 2 s without ever holding the strip up; planner down = the strip says so.
 #>
-param([Parameter(Mandatory)][string]$Name, [string]$Note = 'Bot running: the mouse is blocked here')
+param([Parameter(Mandatory)][string]$Name, [switch]$Unlocked, [string]$Planner, [string]$Note)
 $ErrorActionPreference = 'Stop'
 $mutex = New-Object Threading.Mutex($false, "Global\wizard-eyes-vm-lock-$Name")
 if (-not $mutex.WaitOne(0)) { exit 0 }
@@ -26,33 +31,177 @@ public struct RECT { public int L, T, R, B; }
 '@
 [void][Lk.Win]::SetProcessDPIAware()
 
+if (-not $Planner) {
+    # the farm's planner (the machine file's port)
+    $port = 18766
+    try {
+        $m = Get-Content (Join-Path $env:LOCALAPPDATA 'wizard-eyes\botfarm.json') -Raw | ConvertFrom-Json
+        if ($m.port) { $port = [int]$m.port }
+    } catch { }
+    $Planner = "http://127.0.0.1:$port"
+}
+$Planner = $Planner.TrimEnd('/')
+$Short = $Name -replace '^wizard-eyes-', ''
+
 function Get-VmHandle {
     $p = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Name*" } | Select-Object -First 1
     if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero }
 }
 
+$Moods = @{   # strip colour while locked; unlocked is always amber
+    working = [Drawing.Color]::FromArgb(30, 80, 140); resting = [Drawing.Color]::FromArgb(95, 55, 140)
+    paused = [Drawing.Color]::FromArgb(120, 95, 20); problem = [Drawing.Color]::FromArgb(150, 35, 35)
+    stopped = [Drawing.Color]::FromArgb(70, 70, 70); idle = [Drawing.Color]::FromArgb(70, 70, 70)
+    hand = [Drawing.Color]::FromArgb(160, 100, 0); unknown = [Drawing.Color]::FromArgb(70, 70, 70)
+}
+$Amber = [Drawing.Color]::FromArgb(160, 100, 0)
+
 $cover = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; TopMost = $false; ShowInTaskbar = $false
     StartPosition = 'Manual'; BackColor = [Drawing.Color]::Black; Opacity = 0.02; Cursor = [Windows.Forms.Cursors]::No }
+# ONE row, always (user, 2026-12-07): state | the running bot's latest line | its own buttons | the mouse lock. It sits
+# just under VirtualBox's title bar, over the guest's top panel / RuneLite's title bar, never over the game. Bots
+# draw no strips of their own when the planner runs them (the route recorder's is gone), and one bot runs in a VM at
+# a time, so one log line is enough.
+$RowHeight = 28
 $strip = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; TopMost = $false; ShowInTaskbar = $false
-    StartPosition = 'Manual'; Height = 30; Width = 640; BackColor = [Drawing.Color]::FromArgb(30, 80, 140) }
+    StartPosition = 'Manual'; Height = $RowHeight; Width = 760; BackColor = $Moods.unknown; AutoScaleMode = 'None' }
 $label = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::White; AutoSize = $false; Left = 8; Top = 0
-    Width = 440; Height = 30; TextAlign = 'MiddleLeft'; Font = New-Object Drawing.Font('Segoe UI', 10); Text = "$Name - $Note" }
-$btn = New-Object Windows.Forms.Button -Property @{ Left = 452; Top = 2; Width = 180; Height = 26; Text = 'Unlock (manual step)'
-    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White }
-$strip.Controls.AddRange(@($label, $btn))
-$state = @{ locked = $true; owner = [IntPtr]::Zero }
+    Width = 300; Height = $RowHeight; TextAlign = 'MiddleLeft'; AutoEllipsis = $true
+    Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold); Text = "$Name - asking the planner..." }
+$logs = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::FromArgb(185, 240, 185); AutoSize = $false
+    Left = 316; Top = 4; Width = 200; Height = $RowHeight - 8; BackColor = [Drawing.Color]::FromArgb(20, 20, 20); TextAlign = 'MiddleLeft'
+    AutoEllipsis = $true; Font = New-Object Drawing.Font('Consolas', 9); Padding = New-Object Windows.Forms.Padding(4, 0, 4, 0); Text = '' }
+$btn = New-Object Windows.Forms.Button -Property @{ Top = 3; Width = 150; Height = $RowHeight - 6; Text = 'Unlock mouse'
+    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold) }
+# the VM's VPN, always there in full, locked or not
+$VpnColours = @{ ok = [Drawing.Color]::FromArgb(25, 105, 50); warn = [Drawing.Color]::FromArgb(150, 85, 0)
+    bad = [Drawing.Color]::FromArgb(190, 25, 25); unknown = [Drawing.Color]::FromArgb(60, 60, 60) }
+$vpn = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::White; AutoSize = $false; Top = 4
+    Height = $RowHeight - 8; TextAlign = 'MiddleCenter'; BackColor = $VpnColours.unknown
+    Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold); Text = 'VPN: Not known' }
+$strip.Controls.AddRange(@($label, $vpn, $logs, $btn))
+
+$state = @{ locked = -not $Unlocked; owner = [IntPtr]::Zero; mood = 'unknown'; headline = "$Name - asking the planner..."
+    line = ''; task = $null; client = $null; asked = [datetime]::MinValue; down = 0
+    controls = ''; buttons = New-Object Collections.Generic.List[object]; post = $null }
+
+# a bot's status line, tidied as the engine's log overlay does ("Time 0h 9m 59s 0.310 - world hop in: 1.3 hours - x")
+function Format-Line([string]$t) {
+    $t = ($t -replace '\s+', ' ').Trim()
+    if (-not $t) { return $null }
+    if ($t -match '^Time (\d+h \d+m \d+s) [\d.]+ ?-? ?(.*)$') {
+        $clock = $Matches[1]; $rest = $Matches[2]
+        $rest = $rest -replace '^world hop in: \S+ hours( - )?', '' -replace '(- )?AFK: [\d.]+', '' -replace ':? [\d.]+$', ''
+        $rest = $rest.Trim(' -')
+        if (-not $rest) { return $null }
+        return "$clock  $rest"
+    }
+    $t
+}
+function Show-State {
+    if ($state.locked) {
+        $strip.BackColor = $Moods[$state.mood]
+        if (-not $strip.BackColor) { $strip.BackColor = $Moods.unknown }
+        $btn.Text = 'Unlock mouse'
+        $label.Text = $state.headline
+    } else {
+        $strip.BackColor = $Amber
+        $btn.Text = 'Done, lock mouse'
+        $label.Text = "UNLOCKED  |  $($state.headline)"
+    }
+    $logs.Text = $state.line
+    $logs.Visible = [bool]$state.line
+}
+
+# the running bot's own buttons (the planner's "controls": Pause / Resume, and its plugin's, e.g. Sync levels): a
+# click sends the bot that command through the planner; "..." until the bot has picked it up and answered
+function Send-Control([string]$command) {
+    if ($state.post -and -not $state.post.IsCompleted) { return }
+    $c = New-Object Net.WebClient
+    $c.Encoding = [Text.Encoding]::UTF8
+    $c.Headers['Content-Type'] = 'application/json'
+    $state.post = $c.UploadStringTaskAsync("$Planner/api/vms/$([uri]::EscapeDataString($Name))/control",
+        (@{ command = $command; by = 'vm strip' } | ConvertTo-Json -Compress))
+    $state.asked = [datetime]::MinValue        # (ask again now: the button shows "...")
+}
+function Set-Controls($list) {
+    $key = ($list | ForEach-Object { "$($_.command):$($_.label):$($_.busy)" }) -join '|'
+    if ($key -eq $state.controls) { return }
+    $state.controls = $key
+    foreach ($b in $state.buttons) { $strip.Controls.Remove($b); $b.Dispose() }
+    $state.buttons.Clear()
+    foreach ($c in $list) {
+        $b = New-Object Windows.Forms.Button -Property @{ Top = 3; Height = $RowHeight - 6; FlatStyle = 'Flat'
+            ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8); AutoSize = $true
+            Text = if ($c.busy) { "$($c.label)..." } else { [string]$c.label }; Enabled = -not $c.busy; Tag = [string]$c.command }
+        $b.Add_Click({ param($s, $e) Send-Control ([string]$s.Tag) })
+        $strip.Controls.Add($b)
+        $state.buttons.Add($b)
+    }
+    Set-Layout
+}
+function Set-Vpn([string]$text, [string]$level) {
+    if (-not $text) { $text = 'VPN: Not known'; $level = 'unknown' }
+    $vpn.BackColor = if ($VpnColours.ContainsKey($level)) { $VpnColours[$level] } else { $VpnColours.unknown }
+    if ($vpn.Text -ne $text) { $vpn.Text = $text; Set-Layout }
+}
+# left to right: state, VPN, log line (the rest of the width), the bot's buttons, the lock
+function Set-Layout {
+    $w = $strip.Width
+    $x = $w - $btn.Width - 6
+    $btn.Left = $x
+    for ($i = $state.buttons.Count - 1; $i -ge 0; $i--) {
+        $b = $state.buttons[$i]
+        $x -= $b.PreferredSize.Width + 4
+        $b.Left = $x
+        $b.Width = $b.PreferredSize.Width
+    }
+    $vpn.Width = $vpn.PreferredWidth + 12
+    $label.Width = [Math]::Max(60, [Math]::Min(560, [int](($x - 22 - $vpn.Width) * 0.5)))
+    $vpn.Left = $label.Left + $label.Width + 6
+    $logs.Left = $vpn.Left + $vpn.Width + 6
+    $logs.Width = [Math]::Max(40, $x - 8 - $logs.Left)
+}
+
 $btn.Add_Click({
     $state.locked = -not $state.locked
-    if ($state.locked) {
-        $cover.Show(); $strip.BringToFront(); $strip.BackColor = [Drawing.Color]::FromArgb(30, 80, 140)
-        $btn.Text = 'Unlock (manual step)'; $label.Text = "$Name - $Note"
-    } else {
-        $cover.Hide(); $strip.BackColor = [Drawing.Color]::FromArgb(160, 100, 0)
-        $btn.Text = 'Done, lock again'; $label.Text = "$Name - UNLOCKED: do your step, then press the button"
-    }
+    if ($state.locked) { $cover.Show(); $strip.BringToFront() } else { $cover.Hide() }
+    Show-State
 })
+
+# the planner, asked without blocking the strip: a request started, its answer picked up by a later tick
+function Update-FromPlanner {
+    $t = $state.task
+    if ($t -and $t.IsCompleted) {
+        $state.task = $null
+        if ($t.Status -eq 'RanToCompletion') {
+            $state.down = 0
+            try {
+                $o = $t.Result | ConvertFrom-Json
+                $state.mood = if ($Moods.ContainsKey([string]$o.mood)) { [string]$o.mood } else { 'unknown' }
+                $state.headline = "$Short  |  $($o.headline)"
+                $state.line = if ($o.line) { Format-Line ([string]$o.line) } else { '' }
+                Set-Vpn ([string]$o.vpn.text) ([string]$o.vpn.level)
+                Set-Controls @($o.controls | Where-Object { $_ })
+            } catch { $state.headline = "$Name - (the planner's answer didn't read)" }
+        } else {
+            $state.down++
+            if ($state.down -ge 3) { Set-Vpn '' ''; $state.mood = 'unknown'; $state.headline = "$Name - the planner doesn't answer ($Planner)" }
+        }
+        Show-State
+    }
+    if (-not $state.task -and ((Get-Date) - $state.asked).TotalSeconds -ge 2) {
+        $state.asked = Get-Date
+        $c = New-Object Net.WebClient
+        $c.Encoding = [Text.Encoding]::UTF8
+        $state.client = $c
+        $state.task = $c.DownloadStringTaskAsync("$Planner/api/vms/$([uri]::EscapeDataString($Name))/overlay")
+    }
+}
+
 $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 500 }
 $timer.Add_Tick({
+    try { Update-FromPlanner } catch { }
     $h = Get-VmHandle
     if ($h -eq [IntPtr]::Zero) { $script:gone = ($script:gone + 1); if ($script:gone -gt 20) { $strip.Close() }; return }
     $script:gone = 0
@@ -65,12 +214,20 @@ $timer.Add_Tick({
     $r = New-Object Lk.Win+RECT
     if (-not [Lk.Win]::GetWindowRect($h, [ref]$r)) { return }
     $top = $r.T + 31                      # below the VirtualBox title bar
-    $cover.SetBounds($r.L, $top, $r.R - $r.L, $r.B - $top)
-    $strip.Left = $r.L + [int](($r.R - $r.L - $strip.Width) / 2); $strip.Top = $top
+    # (below the strip, never over it: a click on the cover brings it to the front, and over the strip it swallowed
+    # the clicks on "Unlock mouse" too: user, 2026-12-10)
+    $cover.SetBounds($r.L, $top + $RowHeight, $r.R - $r.L, [Math]::Max(1, $r.B - $top - $RowHeight))
+    $w = [Math]::Max(300, $r.R - $r.L - 16)
+    if ($strip.Width -ne $w) { $strip.Width = $w; Set-Layout }
+    $strip.Left = $r.L + 8; $strip.Top = $top
     if (-not $cover.Visible -and $state.locked) { $cover.Show() }
-    if (-not $strip.Visible) { $strip.Show() }
+    if ($cover.Visible -and -not $state.locked) { $cover.Hide() }
+    if (-not $strip.Visible) { $strip.Show(); Set-Layout }
+    # (a form is made at least Windows' minimum window size, 39 px here: the height only sticks once it's shown)
+    if ($strip.Height -ne $RowHeight) { $strip.Height = $RowHeight }
 })
 $script:gone = 0
+Show-State
 $strip.Add_FormClosed({ $timer.Stop(); $cover.Close(); [Windows.Forms.Application]::ExitThread() })
 $timer.Start()
 # (shown by the first tick, once they belong to the VM window)

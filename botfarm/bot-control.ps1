@@ -137,7 +137,17 @@ try {
         elseif ($Background -and -not $open) { Say 'in the background: no VM window, no input lock' }
         else {
             # moving the mouse over the VM's window mustn't move the bot's: vm-lock.ps1 puts a cover over the window
-            # (one per VM, runs until the window closes; its strip has the "Unlock (manual step)" button)
+            # (one per VM, runs until the window closes). Its strip is THE overlay (user, 2026-12-04): the
+            # "Unlock (manual step)" button + what the bot is doing (scheduled breaks too) + its latest lines,
+            # so the engine's own log strip inside the VM (--log-overlay) is left out: one overlay, not two
+            if ($Bot.Args -contains '--log-overlay') {
+                $Bot.Args = @($Bot.Args | Where-Object { $_ -ne '--log-overlay' })
+                Say 'log strip: in the VM window overlay (not the bot''s own)'
+            }
+            # an overlay left unlocked by hand play goes: this one starts locked
+            Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
+                $_.CommandLine -match 'vm-lock\.ps1' -and $_.CommandLine -match ('-Name\s+"?' + [regex]::Escape($n) + '"?(\s|$)') -and $_.CommandLine -match '-Unlocked' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
             Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
                 '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $n
             Say 'input lock: cover over the VM window'
@@ -169,10 +179,16 @@ try {
             Say "OK VPN connected, exit address $($vpn.exit_ip) ($($vpn.region))"
         }
 
-        # Linux: no auto-hidden dock strip over the game (before the bot: its window settles meanwhile)
-        if ((Remove-GuestLinuxDock $n) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
-        # the bot's RuneLite profile, not the hand-play one a person may have left active
-        foreach ($p in @(Set-GuestRuneLiteProfile $n 'naughty')) { Say "RuneLite: $p" }
+        if ($Bot.Diagnostic) {
+            # a person may be playing: their RuneLite profile and their desktop are left as they are (the dock's
+            # removal makes the top panel and a maximised window jump; the bot's profile isn't theirs)
+            Say 'diagnostic: RuneLite profile and desktop left as they are'
+        } else {
+            # Linux: no auto-hidden dock strip over the game (before the bot: its window settles meanwhile)
+            if ((Remove-GuestLinuxDock $n) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
+            # the bot's RuneLite profile, not the hand-play one a person may have left active
+            foreach ($p in @(Set-GuestRuneLiteProfile $n 'naughty')) { Say "RuneLite: $p" }
+        }
 
         # settings sent at every start; the task made if it's missing (Windows; Linux: a systemd user unit per start)
         if (-not $state -and -not (Test-LinuxVm $n)) { Say "creating the scheduled task $($Bot.Task)" }

@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 VBOXMANAGE = r'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe'
-FRESH_SECONDS = 0.8
+# (short: the page asks up to MAX_FPS a second, user 2026-12-04; a grab + JPEG
+# takes ~0.18 s on motherbear, so one VM's screen can't come faster than ~5/s)
+FRESH_SECONDS = 0.15
+MAX_FPS = 5
 WIDTH = 960
 QUALITY = 65
 FULL_WIDTH = 4096       # (not made smaller)

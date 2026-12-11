@@ -101,6 +101,10 @@ function Get-Farm([string]$Farm) {
         LogDir = Join-Path $script:Engine 'logs'
         Roles = [ordered]@{}
     }
+    # VMs decommissioned for good and not given to a new bot since: their roles have no VM (planner farms.gone_vms)
+    $gone = @($local.decommissioned | Where-Object { $_.vm } | ForEach-Object { $_.vm } | Where-Object {
+        $b = if ($local.bots) { $local.bots.$_ } else { $null }
+        -not $b -or -not $b.phase -or $b.phase -in 'retired', 'banned' })
     foreach ($p in $def.roles.PSObject.Properties) {
         $r = $p.Value
         # one bot per VM, the VM its home (user, 2026-12-02); its phase (new / hand / bot / retired / banned)
@@ -112,7 +116,7 @@ function Get-Farm([string]$Farm) {
             VmType = if ($botHome -and $botHome.vm_type) { $botHome.vm_type } else { 'windows' }
             BotHost = if ($botHome -and $botHome.host) { $botHome.host } else { $null }
             Name = $p.Name
-            Vm = $r.vm
+            Vm = if ($r.vm -in $gone) { $null } else { $r.vm }
             Task = if ($r.task) { $r.task } else { "WizardEyes-$($def.name)-$($p.Name)" }
             Script = $r.script
             # only watches and reports (no game input, no login): may run beside a person playing by hand
@@ -137,7 +141,7 @@ function Get-Farm([string]$Farm) {
         if (-not $vpn) { $vpn = @($f.Roles.Values | Where-Object Vpn | ForEach-Object Vpn | Select-Object -First 1)[0] }
         if (-not $vpn) { $vpn = [pscustomobject]@{ provider = 'proton' } }
         foreach ($p in $local.bots.PSObject.Properties) {
-            if ($p.Name -in $homes -or $f.Roles.Contains($p.Name)) { continue }
+            if ($p.Name -in $gone -or $p.Name -in $homes -or $f.Roles.Contains($p.Name)) { continue }
             $b = $p.Value
             # its role from the catalog (bots.<vm>.role, picked on the planner's page): run under the VM's name
             $cat = if ($b.role -and $def.roles.($b.role)) { $def.roles.($b.role) } else { $null }
@@ -897,6 +901,12 @@ $WgDoneFile = "$GuestDrop\vpn-config.sha256"
 # The Credential Manager target holding a VM's WireGuard config
 function Get-VpnConfigTarget([string]$Vm) { "wizard-eyes/vpn/$Vm" }
 
+# The Proton server a WireGuard config is for, by the comment Proton writes in it ("# UK#2", "# CH-UK#1",
+# "# US-FREE#12"); $null if it has none
+function Get-WireGuardServer([string]$Conf) {
+    if ($Conf -match '(?m)^\s*#\s*([A-Z]{2}(?:-[A-Z0-9]+)*#\d+)\b') { $Matches[1] } else { $null }
+}
+
 # The VPN as the VM sees it, for a WireGuard tunnel: {state, region, exit_ip, lock}. Inside Use-VmPassword.
 function Get-GuestWireGuardStatus([string]$Vm) {
     if (Test-LinuxVm $Vm) {
@@ -941,6 +951,14 @@ function Start-GuestWireGuard($Role, [scriptblock]$Say) {
     $done = if ($linux) { ((Invoke-Guest $vm "cat '$doneFile' 2>/dev/null" 60 -AllowFail) -join '').Trim() }
             else { ((Invoke-Guest $vm "Get-Content '$WgDoneFile' -EA 0" 60 -AllowFail) -join '').Trim() }
     $st = Get-GuestWireGuardStatus $vm
+    # a config other than the one in place (changed on the setup page, 2026-12-10) on a tunnel that is up:
+    # switching drops the connection, so the bot, the game client and the launcher are closed first, as for
+    # any deliberate VPN disconnect (user's rule, 2026-11-26)
+    if ($done -and $done -ne $hash -and $st -and $st.state -ne 'Disconnected') {
+        & $Say "the VPN config for $vm has changed: switching to it"
+        Stop-GuestVpn $null $Role $Say
+        $st = Get-GuestWireGuardStatus $vm
+    }
     # (put in again also when the tunnel service is stopped: Stop-GuestVpn, or it failed)
     if ($linux -and ($done -ne $hash -or -not $st -or -not $st.lock -or $st.state -eq 'Disconnected')) {
         & $Say "putting the WireGuard tunnel + nftables lock in $vm"

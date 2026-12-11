@@ -102,12 +102,16 @@
   /* the live screen of a VM */
   #screen { position: fixed; inset: 0; background: #000d; display: none; flex-direction: column;
     align-items: center; justify-content: center; z-index: 10; padding: .5rem; }
-  #screenwrap { max-width: 100%; max-height: calc(100% - 3rem); display: flex; justify-content: center; }
-  #screen img { max-width: 100%; max-height: 100%; object-fit: contain; background: #222; cursor: zoom-in; }
-  /* zoomed: the VM's own size, scrolled with a finger (a debug overlay's thin boxes, small text) */
-  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; display: block;
-    -webkit-overflow-scrolling: touch; }
-  #screen.zoom img { max-width: none; max-height: none; cursor: zoom-out; }
+  /* (its gestures are the page's own: pinch zooms, one finger moves about; see "zoom" below) */
+  #screenwrap { max-width: 100%; max-height: calc(100% - 3rem); display: flex; justify-content: center;
+    touch-action: none; }
+  #screen img { max-width: 100%; max-height: 100%; object-fit: contain; background: #222; cursor: zoom-in;
+    user-select: none; -webkit-user-select: none; }
+  /* zoomed: bigger than the screen, moved about with a finger (a debug overlay's thin boxes, small text) */
+  /* (flex-start: centred, a picture wider than the overlay spilled off its left too, where no scroll reaches;
+     the picture's auto margins centre it while it is smaller) */
+  #screen.zoom #screenwrap { width: 100%; height: calc(100% - 3rem); overflow: auto; justify-content: flex-start; }
+  #screen.zoom img { max-width: none; max-height: none; flex-shrink: 0; margin: auto; cursor: grab; }
   #screen.zoom { background: #000; }
   #screen .bar { color: #fff; display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin-top: .4rem; }
   /* debug mode: which sections to draw */
@@ -230,7 +234,7 @@
 </div>
 </details>
 <details class="sec" data-sec="bots" open><summary><h2>Bots: settings</h2></summary>
-<details class="help"><summary>About this</summary><div>One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.<br><br>Building runs this PC's setup steps for the new bot (its VM, its VPN, then the email and Jagex account you make by hand in it); its VPN config is entered on the setup page, on this PC. A Linux VM is a clone of the Linux template (Debian, Bolt instead of the Jagex Launcher; the first one builds the template, about 30 min) and runs bot scripts as Windows ones do (new: the engine's Linux port). Other machines: in the plan, not built yet.</div></details>
+<details class="help"><summary>About this</summary><div>One bot per VM: the VM is its home for good, from its first login through the hand-played start to the scripts. <b>new</b>: VM or account still being made; <b>hand</b>: played by hand, the planner starts no script; <b>bot</b>: its roles may run.<br><br>Not sure yet which group a new VM is for? Add it in group <b>No group</b>: it is built and played by hand like any other, nothing runs there; once you pick a group, move it there (the group select under its VM name) or pick its VM in New group. Its account, phase, notes and play hours go with it.<br><br>Building runs this PC's setup steps for the new bot (its VM, its VPN, then the email and Jagex account you make by hand in it); its VPN config is entered on the setup page, on this PC. A Linux VM is a clone of the Linux template (Debian, Bolt instead of the Jagex Launcher; the first one builds the template, about 30 min) and runs bot scripts as Windows ones do (new: the engine's Linux port). Other machines: in the plan, not built yet.</div></details>
 <table id="bots"><thead><tr><th>Home VM</th><th>Account</th><th>Phase</th><th>Hand play until</th><th>Set</th><th>Role</th><th>Notes</th><th></th></tr></thead><tbody></tbody></table>
 <form class="add" id="addbot"><b>Add a bot</b> <span class="farmpick"></span>
   <label>its VM <input name="vm" placeholder="wizard-eyes-vm9" required size="18"></label>
@@ -261,8 +265,12 @@
 <details class="sec" data-sec="events" open><summary><h2>Recent events</h2></summary>
 <table id="events"><thead><tr><th>When</th><th>What</th><th></th></tr></thead><tbody></tbody></table>
 </details>
-<div id="screen"><div id="screenwrap"><img id="screenimg" alt="the VM's screen" title="tap: zoom in / out"></div>
+<div id="screen"><div id="screenwrap"><img id="screenimg" alt="the VM's screen" draggable="false" title="tap: zoom in / out; pinch (or Ctrl + wheel) to zoom; drag to move about"></div>
   <div class="bar"><b id="screenvm"></b> <span id="screenstate" class="muted"></span>
+    <label title="pictures a second, kept for each kind of network (Wi-Fi / mobile data): ~60 KB each, ~290 KB zoomed in">
+      <select id="screenfps"><option value="0.5">½ fps</option><option value="1">1 fps</option>
+        <option value="2">2 fps</option><option value="3">3 fps</option><option value="5">5 fps</option></select>
+      <span id="screennet" class="muted"></span></label>
     <button id="screenzoom">Zoom in</button> <button id="screenturn" style="display:none">Turn</button>
     <button id="screenclose">Close</button></div></div>
 <div id="debugsheet"><div>
@@ -388,7 +396,11 @@ function drawBots(o) {
     const built = b.vm_state && b.vm_state !== 'missing';
     const hand = o.locks.find(l => l.vm === b.vm && l.role === 'by hand') || (o.vms.find(v => v.name === b.vm) || {}).hand === 'playing';
     const handJob = o.jobs.find(j => (j.kind === 'hand_start' || j.kind === 'hand_stop') && j.vm === b.vm && ['queued', 'running'].includes(j.state));
-    return [`<b>${esc(b.vm)}</b>${farms.length > 1 ? `<br><span class="muted">${esc(b.farm)}</span>` : ''}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
+    // a page bot moves between groups (its account, phase, notes, play hours go along; user, 2026-12-04)
+    const grp = farms.length < 2 ? '' : b.source === 'local'
+      ? `<br><select data-move-bot="${esc(b.vm)}" data-farm="${esc(b.farm)}" title="move it to another group (not while its script runs); its role and set stay behind">${farms.map(f => `<option value="${esc(f)}"${f === b.farm ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select>`
+      : `<br><span class="muted">${esc(b.farm)}</span>`;
+    return [`<b>${esc(b.vm)}</b>${grp}<br><span class="muted">${where}, ${esc(built ? b.vm_state : 'not built')}</span>`,
       ctl('account', `<input value="${esc(b.account || '')}" size="12" maxlength="12" placeholder="not made yet">`),
       ctl('phase', `<select class="ph-${esc(b.phase)}">${opts(o.phases, b.phase)}</select>`),
       ctl('hand_until', `<input type="date" class="date" value="${esc(b.hand_until || '')}">`),
@@ -415,12 +427,18 @@ function drawBots(o) {
   });
   for (const id of ['addbot', 'addgroup']) {
     const pick = document.querySelector(`#${id} .farmpick`);
-    if (farms.length > 1 && !pick.firstChild) pick.innerHTML = `<select name="farm">${opts(farms, farms[0])}</select>`;
+    // (No group has no sets)
+    const list = id === 'addgroup' ? farms.filter(n => !o.farm_groups.some(g => g.name === n && g.holding)) : farms;
+    const known = pick.firstChild ? [...pick.querySelectorAll('option')].map(x => x.value).join('|') : '';
+    if (farms.length > 1 && known !== list.join('|')) {
+      const was = pick.querySelector('select') ? pick.querySelector('select').value : list[0];
+      pick.innerHTML = `<label>in group <select name="farm">${list.map(n => `<option value="${esc(n)}"${n === was ? ' selected' : ''}>${esc(n)}${o.farm_groups.some(g => g.name === n && g.holding) ? ' (play by hand first)' : ''}</option>`).join('')}</select></label>`;
+    }
   }
   const f = document.querySelector('#addbot select[name=farm]');
   const form = document.getElementById('addbot');
   if (!form.contains(document.activeElement)) {
-    form.group.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no group');
+    form.group.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no set');
     const hosts = [o.this_host, ...o.hosts.map(h => h.name).filter(h => h !== o.this_host)];
     form.host.innerHTML = hosts.map(h => `<option value="${esc(h)}">${esc(h)}${h === o.this_host ? ' (this PC)' : ''}</option>`).join('') +
       '<option disabled>another machine: connect it first (to come)</option>';
@@ -432,6 +450,13 @@ function drawBots(o) {
   }
 }
 document.addEventListener('change', async e => {
+  const mv = e.target.dataset && e.target.dataset.moveBot;
+  if (mv) {
+    const to = e.target.value;
+    if (to !== e.target.dataset.farm && confirm(`Move ${mv} to ${to}? Its account, phase, notes and play hours go with it; its role and set stay behind.`))
+      await api('POST', `/api/bots/${encodeURIComponent(mv)}/move`, {farm: e.target.dataset.farm, to}).catch(() => {});
+    e.target.blur(); load(); return;
+  }
   const span = e.target.closest('[data-field]');
   if (!span) return;
   const v = e.target.value, field = span.dataset.field;
@@ -486,6 +511,12 @@ document.addEventListener('click', async e => {
     else return;
   } catch (_) {}
   load();
+});
+document.getElementById('addbot').addEventListener('change', e => {
+  if (e.target.name === 'farm' && window.lastO) {
+    const sets = window.lastO.groups.filter(g => g.farm === e.target.value).map(g => g.name);
+    e.target.form.group.innerHTML = opts(sets, '', 'no set');
+  }
 });
 for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']]) {
   document.getElementById(id).addEventListener('submit', async e => {
@@ -712,7 +743,9 @@ function drawFarm(o) {
       // start / stop by hand; while a person plays only a diagnostic bot (it only watches) may start
       const on = r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state);
       const busyJob = o.jobs.some(j => j.role === r.name && ['queued', 'running', 'cancelling'].includes(j.state));
-      const canStart = r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
+      // (one bot in a VM at a time, diagnostic or not: user, 2026-12-07)
+      const other = runs.find(x => x !== r && x.heard && !['stopping', 'failed', 'banned'].includes((x.state || {}).state));
+      const canStart = !other && r.script && v.state && !v.template && (r.diagnostic ? !['retired', 'banned'].includes(b.phase)
         : b.phase === 'bot' && !v.hand);
       // debug mode: (re)started with --show, its sections drawn over the client in an overlay the bot never sees
       const dbg = (on || canStart) && !(v.hand && !r.diagnostic)
@@ -724,6 +757,9 @@ function drawFarm(o) {
         (busyJob ? '' : ` <button data-role-act="${esc(r.name)}" data-action="restart" title="restart it as usual (no overlay)">End debug</button>`) : '';
       return `<b>${esc(r.label || r.name)}</b>${r.diagnostic ? ' <span class="muted">(diagnostic)</span>' : ''} ${st}${btn}${debugging}${step}${chores}`;
     }).join('<br>');
+    // a scheduled break said plainly (user, 2026-12-04)
+    const onBreak = b && b.play_now && !b.play_now.playing && !runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
+    const breakNote = onBreak ? `<br><span class="warn">scheduled break${b.play_now.until ? ', back at ' + new Date(b.play_now.until * 1000).toLocaleTimeString([], {weekday: new Date(b.play_now.until * 1000).toDateString() === new Date().toDateString() ? undefined : 'short', hour: '2-digit', minute: '2-digit'}) : ''}</span>` : '';
     const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
     const here = v.state && !v.template && (!v.host || v.host === o.this_host);
     const canSee = here && v.state === 'running';
@@ -751,12 +787,13 @@ function drawFarm(o) {
       vmState + powerBtn + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
       b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`
         : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,
-      b ? esc(b.farm) : '', doing || (b ? '<span class="muted">-</span>' : ''), heard];
+      b ? esc(b.farm) : '', doing ? doing + breakNote : breakNote ? breakNote.slice(4) : (b ? '<span class="muted">-</span>' : ''), heard];
   });
   if (!busy('farmgroups')) rows('farmgroups', o.farm_groups || [], g => [
     `<b>${esc(g.name)}</b>${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
     o.bots.filter(b => b.farm === g.name).map(b => `${esc(b.vm)} <span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>${b.account ? ' · ' + esc(b.account) : ''}`).join('<br>') || '<span class="muted">no bots</span>',
-    g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>`
+    g.holding ? '<span class="muted">bots wait here until they join a group (Move to group in Bots: settings, or pick their VM in New group)</span>'
+      : g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>`
       : `<button data-adopt-group="${esc(g.name)}" title="its folder is in a repo: copy it to the farm's own groups folder and run it from there (its bots carry on as they are)">Move to the planner</button>`]);
 }
 // ------------------------------------------------------------ new group
@@ -793,7 +830,7 @@ function addMember(name) {
   div.className = 'member';
   div.dataset.plugin = p.name;
   div.innerHTML = `<div class="row"><b>${esc(p.title)}</b> <span class="muted">${esc(p.description)}</span> <button type="button" data-drop-member>Remove</button></div>
-    <div class="row"><label>Its VM <select name="vm">${free.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.state)}, no bot)</option>`).join('')}<option value="" selected>a new VM:</option></select></label>
+    <div class="row"><label>Its VM <select name="vm">${free.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.state)}, ${v.no_group ? `from No group${v.account ? ': ' + esc(v.account) : ''}` : 'no bot'})</option>`).join('')}<option value="" selected>a new VM:</option></select></label>
       <input name="newvm" value="${esc(nextNewVm())}" size="18">
       <label>type <select name="vm_type">${opts(p.needs.vm_types.filter(t => NG.vm_types.includes(t)), 'windows')}</select></label></div>
     <div class="row"><label>Account <input name="account" maxlength="12" size="14" placeholder="not made yet"></label>
@@ -921,8 +958,31 @@ async function load(force) {
   rows('events', o.events.slice().reverse(), e => [time(e.at), `${esc(e.kind)} <b>${esc(e.subject)}</b>`,
     `<span class="${e.kind === 'alarm' ? 'bad' : ''}">${esc(e.text)}</span>`]);
 }
-// ------------------------------------------- a VM's screen, live (~1/s)
+// ------------------------------------------- a VM's screen, live
 let screenVm = null;
+// frame rate (user, 2026-12-04: configurable): chosen in the screen's bar, kept per kind of network, as the app
+// reaches motherbear through Tailscale at home and away alike. Wi-Fi 2/s, mobile data 1/s unless changed;
+// 5/s at most (a picture takes motherbear ~0.18 s). ~60 KB a picture, ~290 KB zoomed in (full size).
+const FPS_DEFAULT = {wifi: 2, mobile: 1};
+function netKind() {
+  const c = navigator.connection;
+  return c && c.type === 'cellular' ? 'mobile' : 'wifi';
+}
+function fpsKey() { return `screen:fps:${netKind()}`; }
+function screenFps() {
+  const f = parseFloat(localStorage.getItem(fpsKey()));
+  return f > 0 ? Math.min(5, f) : FPS_DEFAULT[netKind()];
+}
+function showFps() {
+  document.getElementById('screenfps').value = String(screenFps());
+  document.getElementById('screennet').textContent = netKind() === 'mobile' ? 'on mobile data' : '';
+}
+document.getElementById('screenfps').addEventListener('change', e => {
+  localStorage.setItem(fpsKey(), e.target.value);
+});
+if (navigator.connection && navigator.connection.addEventListener)
+  navigator.connection.addEventListener('change', showFps);
+let frameTimes = [];
 function nextFrame() {
   if (!screenVm) return;
   const img = document.getElementById('screenimg');
@@ -938,12 +998,16 @@ function nextFrame() {
     const url = URL.createObjectURL(await r.blob());
     img.onload = () => {
       URL.revokeObjectURL(url);
-      // (zoomed in: centred once the sharp picture is in)
-      if (centreAt && full) { centreNow(); centreAt = null; }
+      // (zoomed in before there was a picture to size: sized now)
+      if (zs > 1 && !img.style.width) setZoom(zs);
     };
     img.src = url;
-    document.getElementById('screenstate').textContent = new Date().toLocaleTimeString();
-    setTimeout(nextFrame, Math.max(200, 1000 - (Date.now() - t0)));
+    // (the rate it really gets, over the last few pictures: a slow network shows here)
+    frameTimes.push(Date.now()); frameTimes = frameTimes.slice(-6);
+    const got = frameTimes.length > 2
+      ? ` · ${((frameTimes.length - 1) * 1000 / (frameTimes[frameTimes.length - 1] - frameTimes[0])).toFixed(1)} fps` : '';
+    document.getElementById('screenstate').textContent = new Date().toLocaleTimeString() + got;
+    setTimeout(nextFrame, Math.max(0, 1000 / screenFps() - (Date.now() - t0)));
   }).catch(() => { document.getElementById('screenstate').textContent = 'planner unreachable'; setTimeout(nextFrame, 3000); });
 }
 function showScreen(vm, zoom) {
@@ -953,7 +1017,9 @@ function showScreen(vm, zoom) {
   document.getElementById('screenstate').textContent = 'loading...';
   document.getElementById('screenimg').removeAttribute('src');
   document.getElementById('screen').style.display = 'flex';
-  setZoom(!!zoom);
+  setZoom(zoom ? ZTAP : 1);
+  showFps();
+  if (!was) frameTimes = [];
   // (the turn button: the app turns the phone, for a wide screen)
   document.getElementById('screenturn').style.display = APP_BRIDGE && APP_BRIDGE.rotate ? '' : 'none';
   // (Android's back button closes it, in the app or the browser)
@@ -965,30 +1031,109 @@ function closeScreen() {
   if (!screenVm) return;
   if (history.state && history.state.screen) history.back(); else hideScreen();
 }
-function setZoom(on) {
-  document.getElementById('screen').classList.toggle('zoom', on);
+// zoom (user, 2026-12-04: pinch to zoom on the phone; one finger moves about while zoomed in):
+// zs = how many times the fitted size; 1 = the whole screen fitted. A tap or the button: in to ZTAP / out.
+let zs = 1;
+const ZMAX = 8, ZTAP = 3;
+function fitWidth() {
+  // the picture's width fitted in the overlay (as #screenwrap's max-width / max-height size it)
+  const scr = document.getElementById('screen'), img = document.getElementById('screenimg');
+  if (!img.naturalWidth || !img.naturalHeight) return 0;
+  const cs = getComputedStyle(scr), rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const w = scr.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const h = scr.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 3 * rem;
+  return Math.max(1, Math.min(w, h * img.naturalWidth / img.naturalHeight));
+}
+// at: the point on the page that stays put ([x, y], default the middle); frac: the spot of the
+// picture to put there ([0-1, 0-1], default what is under it now)
+function setZoom(s, at, frac) {
+  const scr = document.getElementById('screen'), wrap = document.getElementById('screenwrap');
+  const img = document.getElementById('screenimg');
+  s = Math.min(ZMAX, Math.max(1, s || 1));
+  const w0 = wrap.getBoundingClientRect(), r0 = img.getBoundingClientRect();
+  const ax = at ? at[0] : w0.left + w0.width / 2, ay = at ? at[1] : w0.top + w0.height / 2;
+  const clamp = v => Math.min(1, Math.max(0, v));
+  const fx = frac ? frac[0] : r0.width ? clamp((ax - r0.left) / r0.width) : .5;
+  const fy = frac ? frac[1] : r0.height ? clamp((ay - r0.top) / r0.height) : .5;
+  zs = s;
+  const on = s > 1;
+  scr.classList.toggle('zoom', on);
   document.getElementById('screenzoom').textContent = on ? 'Zoom out' : 'Zoom in';
+  const fw = fitWidth();
+  img.style.width = on && fw ? `${fw * s}px` : '';
+  if (!on || !fw) return;
+  const r1 = img.getBoundingClientRect();
+  wrap.scrollLeft += r1.left - (ax - fx * r1.width);
+  wrap.scrollTop += r1.top - (ay - fy * r1.height);
 }
 function toggleZoom(e) {
-  const scr = document.getElementById('screen'), img = document.getElementById('screenimg');
-  const on = !scr.classList.contains('zoom');
-  // (zooming in on a tap: centre on where it was tapped)
-  const fx = e && e.target === img && img.width ? e.offsetX / img.width : .5;
-  const fy = e && e.target === img && img.height ? e.offsetY / img.height : .5;
-  setZoom(on);
-  centreAt = on ? [fx, fy] : null;
-  if (on) requestAnimationFrame(centreNow);
+  // (zooming in on a tap: in on where it was tapped)
+  if (zs > 1) setZoom(1);
+  else setZoom(ZTAP, e ? [e.clientX, e.clientY] : null);
 }
-let centreAt = null;
-function centreNow() {
-  if (!centreAt) return;
+// the gestures: pointers (fingers, or a mouse) on the picture; the browser's own pinch and scroll are off
+// there (touch-action: none) so a pinch zooms the picture, not the page
+{
   const wrap = document.getElementById('screenwrap'), img = document.getElementById('screenimg');
-  wrap.scrollLeft = centreAt[0] * img.width - wrap.clientWidth / 2;
-  wrap.scrollTop = centreAt[1] * img.height - wrap.clientHeight / 2;
+  const ptrs = new Map();
+  let pinch = null, drag = null, moved = 0;
+  const two = () => {
+    const [a, b] = [...ptrs.values()];
+    return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1]))];
+  };
+  const startDrag = () => {
+    const [p] = [...ptrs.values()];
+    drag = p ? [p[0], p[1], wrap.scrollLeft, wrap.scrollTop] : null;
+  };
+  wrap.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    if (ptrs.size === 1) { moved = 0; pinch = null; startDrag(); }
+    else if (ptrs.size === 2) {
+      const [x, y, d] = two(), r = img.getBoundingClientRect();
+      pinch = {d, s: zs, f: r.width ? [(x - r.left) / r.width, (y - r.top) / r.height] : [.5, .5]};
+      drag = null; moved = Infinity;   // (a pinch is never a tap)
+    }
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && ptrs.size >= 2) {
+      // (the spot under the fingers stays under them: pinch and move about in one go)
+      const [x, y, d] = two();
+      setZoom(pinch.s * d / pinch.d, [x, y], pinch.f);
+    } else if (drag && ptrs.size === 1) {
+      const dx = e.clientX - drag[0], dy = e.clientY - drag[1];
+      moved = Math.max(moved, Math.hypot(dx, dy));
+      if (zs > 1) { wrap.scrollLeft = drag[2] - dx; wrap.scrollTop = drag[3] - dy; }
+    }
+  });
+  const up = e => {
+    if (!ptrs.delete(e.pointerId)) return;
+    if (pinch && ptrs.size < 2) {
+      pinch = null;
+      if (zs < 1.15) setZoom(1);   // (pinched back to about the whole screen: fitted)
+      startDrag();                 // (the finger left on carries on moving it about)
+    }
+    if (!ptrs.size) {
+      if (e.type === 'pointerup' && moved < 8 && e.target === img) toggleZoom(e);
+      drag = null;
+    }
+  };
+  wrap.addEventListener('pointerup', up);
+  wrap.addEventListener('pointercancel', up);
+  wrap.addEventListener('lostpointercapture', up);
+  // (a computer: Ctrl + wheel, as a touchpad's pinch comes, zooms; the wheel alone scrolls)
+  wrap.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setZoom(zs * Math.exp(-e.deltaY / 300), [e.clientX, e.clientY]);
+  }, {passive: false});
+  // (the phone turned: the same zoom, fitted to the new size)
+  window.addEventListener('resize', () => { if (screenVm && zs > 1) setZoom(zs); });
 }
 document.getElementById('screenclose').addEventListener('click', closeScreen);
 document.getElementById('screenzoom').addEventListener('click', () => toggleZoom());
-document.getElementById('screenimg').addEventListener('click', toggleZoom);
 document.getElementById('screenturn').addEventListener('click', () => APP_BRIDGE.rotate());
 document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') closeScreen(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeScreen(); closeDebug(); } });

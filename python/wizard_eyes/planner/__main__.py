@@ -47,6 +47,9 @@ def main(argv=None):
     s.add_argument('--setup-roles', default='',
                    help='the setup page sets up only these roles '
                         '(comma separated)')
+    s.add_argument('--no-ungrouped', action='store_true',
+                   help='no "No group" for bots in no group yet (the '
+                        "farm's own planner has it)")
     s.add_argument('--no-loop', action='store_true',
                    help='no group loop (it only watches until a farm is '
                         'switched to act on the page)')
@@ -98,6 +101,13 @@ def main(argv=None):
     store = PlannerStore(args.db)
     folders = [farm_folder(f) for f in
                (args.farm or farm['groups'] or [None])]
+    if not args.no_ungrouped and (not args.farm or
+                                  args.port == farm['port']):
+        # the farm's own planner: its bots in no group yet (.nogroup)
+        from . import nogroup
+        where = nogroup.ensure(args.port, folders, store)
+        if where not in [Path(f).resolve() for f in folders]:
+            folders.append(where)
     logger.info(f"Farm {farm['name']}: groups "
                 f"{', '.join(f.name for f in folders)}")
     claims = Claims(planner_id(args.db), args.port)
