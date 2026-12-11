@@ -31,6 +31,8 @@ function Remove-Secret([string]$Target) {
 try {
     if ($Vm -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { throw "bad VM name: $Vm" }
     if ($Account -and $Account -notmatch '^[\w -]{1,12}$') { throw "bad account name: $Account" }
+    # (remote VMs: not yet; delete it on its host by hand, then hosts.ps1 -RemoveVm)
+    if (Test-RemoteVm $Vm) { throw "$Vm is on $((Get-VmHost $Vm).Name): deleting remote VMs from here isn't built yet" }
     $info = Get-VmInfo $Vm
     if (-not $info.ContainsKey('VMState')) {
         Say "$Vm is not in VirtualBox (deleted already)"

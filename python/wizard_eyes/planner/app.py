@@ -139,6 +139,8 @@ def overview(store: PlannerStore) -> dict:
         })
     for v in vms.values():
         v['code_label'] = code_mod.label((v['info'] or {}).get('code'))
+        # a remote host's VM driven from a PC (its agent runs the VM's jobs)
+        v['driver'] = jobs_mod.driver_of(store, v['host'])
         # a person playing in it (Play by hand), bot or no bot
         v['hand'] = jobs_mod.hand_state(store, v['name'],
                                         v['state'] == 'running')
@@ -227,7 +229,8 @@ def vm_vpn(store: PlannerStore, vm: str) -> dict:
     for h in store.hosts():
         seen = (h['info'] or {}).get('vpn') or {}
         s = (seen.get('vms') or {}).get(vm)
-        if h['name'] != host or not s:
+        # (a VM on a remote host: the agent that drives it reports it)
+        if h['name'] not in (host, jobs_mod.driver_of(store, host)) or not s:
             continue
         if now - (h['seen'] or 0) + float(seen.get('age') or 0) > VPN_OLD:
             break

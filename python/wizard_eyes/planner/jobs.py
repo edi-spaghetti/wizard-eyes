@@ -100,6 +100,15 @@ AGENT_SEEN = 60.0
 """An agent not heard from for this long isn't offered new work."""
 
 
+
+def driver_of(store, host: Optional[str]) -> Optional[str]:
+    """The host whose agent drives ``host`` over SSH (a remote host of kind
+    'ssh'), else None."""
+    for h in store.hosts():
+        if h['name'] == host and h['kind'] == 'ssh':
+            return (h['info'] or {}).get('driver')
+    return None
+
 class Refused(CoordinationError):
     """A job the planner won't queue (answered 409)."""
 
@@ -131,9 +140,14 @@ class Jobs:
             return host
         v = self.store.vm(vm) if vm else None
         if v and v['host']:
-            if v['host'] not in names:
-                raise Refused(f"{vm} is on {v['host']}, which has no agent")
-            return v['host']
+            if v['host'] in names:
+                return v['host']
+            # a remote host driven over SSH: its driver's agent runs the job
+            # (user, 2026-12-11; watch.RemoteHosts)
+            driver = driver_of(self.store, v['host'])
+            if driver in names:
+                return driver
+            raise Refused(f"{vm} is on {v['host']}, which has no agent")
         live = sorted(self.agents(), key=lambda h: -float(
             (h['info'] or {}).get('memory_free_gb') or 0))
         if not live:

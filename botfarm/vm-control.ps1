@@ -23,7 +23,10 @@ try {
         Say "$Vm was stuck at 'stopping' in VirtualBox (its process long gone): registered again, now off"
         $info = Get-VmInfo $Vm
     }
-    if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox (or VirtualBox can't lock it: see its state there)" }
+    if (-not $info.ContainsKey('VMState')) {
+        if (Test-RemoteVm $Vm) { throw "no VM $Vm on $((Get-VmHost $Vm).Name) (or its host can't be reached)" }
+        throw "no VM $Vm in VirtualBox (or VirtualBox can't lock it: see its state there)"
+    }
     if (Test-VmTemplate $Vm) { throw "$Vm is a template: never start or stop it by hand" }
     $running = Test-VmRunning $Vm
 
@@ -50,9 +53,14 @@ try {
                 "pkill -9 -f -i 'java.*runelite|com.adamcake.Bolt'; sleep 1; " +
                 "echo LEFT`$(pgrep -f -i 'java.*runelite|com.adamcake.Bolt' | wc -l)") 90 -AllowFail) -join ' '
             if ($left -notmatch 'LEFT0\s*$') { throw "the game client or launcher is still running in $Vm ($left): not shutting down" }
-            Say 'shutting Linux down'
-            Invoke-Guest $Vm 'systemctl poweroff' 60 -AllowFail -Root | Out-Null
+            if (Test-RemoteVm $Vm) { Say "stopping it on $((Get-VmHost $Vm).Name)" }
+            else {
+                Say 'shutting Linux down'
+                Invoke-Guest $Vm 'systemctl poweroff' 60 -AllowFail -Root | Out-Null
+            }
         }
+        # (remote: Lima shuts it down cleanly and waits)
+        if (Test-RemoteVm $Vm) { Invoke-Lima (Get-VmHost $Vm) @('stop', $Vm) -TimeoutSec 300 | Out-Null }
     } elseif (Test-VmLoggedIn $Vm) {
         Say 'closing the bots, the game client and the Jagex Launcher'
         Use-VmPassword {
@@ -63,6 +71,9 @@ try {
             Say 'shutting Windows down'
             Invoke-Guest $Vm 'shutdown.exe /s /t 0 /f' 60 -AllowFail | Out-Null
         }
+    } elseif (Test-RemoteVm $Vm) {
+        Say "no desktop up: stopping it on $((Get-VmHost $Vm).Name)"
+        Invoke-Lima (Get-VmHost $Vm) @('stop', $Vm) -TimeoutSec 300 | Out-Null
     } else {
         Say 'not logged in: pressing the power button'
         Invoke-VBox @('controlvm', $Vm, 'acpipowerbutton') -AllowFail | Out-Null

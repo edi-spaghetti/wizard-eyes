@@ -761,8 +761,10 @@ function drawFarm(o) {
     const onBreak = b && b.play_now && !b.play_now.playing && !runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
     const breakNote = onBreak ? `<br><span class="warn">scheduled break${b.play_now.until ? ', back at ' + new Date(b.play_now.until * 1000).toLocaleTimeString([], {weekday: new Date(b.play_now.until * 1000).toDateString() === new Date().toDateString() ? undefined : 'short', hour: '2-digit', minute: '2-digit'}) : ''}</span>` : '';
     const heard = runs.length ? runs.map(r => `<span class="${r.heard ? 'ok' : 'muted'}">${ago(r.last_seen, now)}</span>`).join('<br>') : '';
-    const here = v.state && !v.template && (!v.host || v.host === o.this_host);
-    const canSee = here && v.state === 'running';
+    // (a VM on a remote host that this PC drives over SSH counts as here: its jobs run from this PC; user, 2026-12-11)
+    const remote = !!(v.driver && v.host !== o.this_host);
+    const here = v.state && !v.template && (!v.host || v.host === o.this_host || v.driver === o.this_host);
+    const canSee = here && !remote && v.state === 'running';
     const heardHere = runs.some(r => !r.diagnostic && r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
     // play by hand in any VM, a bot's or not: VM on, VPN, its window at its own size, the launcher
     const handBtn = !here ? ''
@@ -782,7 +784,7 @@ function drawFarm(o) {
     return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}` +
       (canSee || handBtn ? '<br>' : '') +
       (canSee ? `<button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : '') + handBtn +
-      (here && !heardHere && !v.hand && !o.jobs.some(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state))
+      (here && !remote && !heardHere && !v.hand && !o.jobs.some(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state))
         ? ` <button class="danger" data-decommission="${esc(n)}" data-account="${esc((b && b.account) || '')}" title="for good: shut it down, delete it with its disks and VPN config; its bot and account written down as banned / retired">Decommission</button>` : ''),
       vmState + powerBtn + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
       b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`

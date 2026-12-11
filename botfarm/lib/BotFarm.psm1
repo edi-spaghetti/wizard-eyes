@@ -475,6 +475,12 @@ function Invoke-VBox {
 
 function Get-VmInfo([string]$Vm) {
     $info = @{}
+    if (Test-RemoteVm $Vm) {
+        # (remote: only what the scripts ask of it, its state)
+        $st = Get-RemoteVmStatus $Vm
+        if ($st) { $info['VMState'] = if ($st -eq 'Running') { 'running' } else { 'poweroff' }; $info['LimaStatus'] = $st }
+        return $info
+    }
     foreach ($line in ((Invoke-VBox @('showvminfo', $Vm, '--machinereadable') -AllowFail) -split "`r?`n")) {
         if ($line -match '^"?([^"=]+)"?="?(.*?)"?$') { $info[$Matches[1]] = $Matches[2] }
     }
@@ -487,6 +493,7 @@ function Get-VmInfo([string]$Vm) {
 # disks untouched: a linked clone's disk is in its template's media registry), which puts it back at "powered off".
 # $true if it was repaired. Only when no VM process has it and its log hasn't moved for $Minutes.
 function Repair-StuckVm([string]$Vm, [int]$Minutes = 2) {
+    if (Test-RemoteVm $Vm) { return $false }
     $long = (Invoke-VBox @('list', 'vms', '--long') -TimeoutSec 180 -AllowFail) -join "`n"
     $block = ($long -split '(?m)^(?=Name:\s+\S)' | Where-Object { $_ -match "^Name:\s+$([regex]::Escape($Vm))\s*`n" }) | Select-Object -First 1
     if (-not $block -or $block -notmatch '(?m)^State:\s+(stopping|aborting)\b') { return $false }
@@ -520,10 +527,16 @@ function Repair-StuckVm([string]$Vm, [int]$Minutes = 2) {
 }
 
 function Test-VmRunning([string]$Vm) {
+    if (Test-RemoteVm $Vm) { return (Get-RemoteVmStatus $Vm) -eq 'Running' }
     (Invoke-VBox @('list', 'runningvms') -AllowFail) -match [regex]::Escape("`"$Vm`"")
 }
 
 function Test-VmLoggedIn([string]$Vm) {
+    if (Test-RemoteVm $Vm) {
+        # (remote: its desktop is the screen unit, up once the user's systemd is: linger, no login)
+        if ((Get-RemoteVmStatus $Vm) -ne 'Running') { return $false }
+        return ((Invoke-Guest $Vm 'systemctl --user is-active -q wizardeyes-screen && echo DESKTOP=up' 60 -AllowFail) -join ' ') -match 'DESKTOP=up'
+    }
     (Invoke-VBox @('guestproperty', 'get', $Vm, '/VirtualBox/GuestInfo/OS/LoggedInUsers') -AllowFail) -match 'Value: [1-9]'
 }
 
@@ -564,6 +577,13 @@ public static extern bool GetSystemCpuSetInformation(IntPtr info, uint length, o
 # Start a VM pinned to the fast cores (VirtualBox won't change it later).
 # -Window also opens its window (closing that window can offer to stop the VM: detach).
 function Start-FarmVm([string]$Vm, [switch]$Window) {
+    $h = Get-VmHost $Vm
+    if ($h) {
+        Invoke-Lima $h @('start', '--tty=false', $Vm) -TimeoutSec 600 | Out-Null
+        if ((Get-RemoteVmStatus $Vm) -ne 'Running') { throw "$Vm did not start on $($h.Name)" }
+        if ($Window) { Show-VmWindow $Vm }
+        return
+    }
     $dir = Split-Path (Get-VBoxManage)
     $mask = Get-FastCpuMask
     # the last run's "logged in" can outlive a power-off (VM3, 2026-11-27): it would pass the login wait at once
@@ -585,6 +605,11 @@ function Set-VmScreenSize([string]$Vm, [int]$Width, [int]$Height) {
     Invoke-VBox @('setextradata', $Vm, 'wizard-eyes/screen', "${Width}x$Height") -AllowFail | Out-Null
 }
 function Get-VmScreenSize([string]$Vm) {
+    $remote = Get-RemoteVmEntry $Vm
+    if ($remote) {
+        if ("$($remote.screen)" -match '^(\d{3,5})x(\d{3,5})$') { return @([int]$Matches[1], [int]$Matches[2]) }
+        return @(1920, 1200)
+    }
     foreach ($key in 'wizard-eyes/screen', 'GUI/LastGuestSizeHint') {
         $v = "$(@(Invoke-VBox @('getextradata', $Vm, $key) -AllowFail) -join ' ')"
         if ($v -match '(\d{3,5})\s*[x,]\s*(\d{3,5})' -and [int]$Matches[1] -gt 800) {
@@ -595,6 +620,7 @@ function Get-VmScreenSize([string]$Vm) {
     @(1920, 1200)   # (the build scripts' default, farm.json vm_defaults on every farm so far)
 }
 function Get-VmVideoMode([string]$Vm) {
+    if (Test-RemoteVm $Vm) { return Get-VmScreenSize $Vm }     # (Xvfb: always its own size)
     # (Invoke-VBox gives the whole output as one string: the old per-line match here never matched, so the size
     # was never put back)
     $v = (Get-VmInfo $Vm)['VideoMode']
@@ -604,6 +630,7 @@ function Get-VmVideoMode([string]$Vm) {
 # The guest's screen at its own size (Get-VmScreenSize), waited on (the guest's additions apply the hint: on Linux,
 # VBoxClient in the logged-in desktop). $true when it is (or there is no known size to set), $false if it didn't take.
 function Set-VmScreen([string]$Vm, [int]$Seconds = 30) {
+    if (Test-RemoteVm $Vm) { return $true }
     $want = Get-VmScreenSize $Vm
     if (-not $want) { return $true }
     $end = (Get-Date).AddSeconds($Seconds)
@@ -618,6 +645,14 @@ function Set-VmScreen([string]$Vm, [int]$Seconds = 30) {
 
 # The VM's window on this PC's screen, the guest at its own size first (before any step a person does in it).
 function Show-VmWindow([string]$Vm) {
+    if (Test-RemoteVm $Vm) {
+        # remote: its screen through VNC (remote-screen.ps1: SSH tunnel + viewer; it runs until the viewer closes)
+        if (-not (Get-RemoteScreenProcess $Vm)) {
+            Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                '-File', (Join-Path $PSScriptRoot '..\remote-screen.ps1'), '-Vm', $Vm
+        }
+        return
+    }
     $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm*" }
     # the guest keeps its own screen size and the window shows all of it, scaled: a window resized by hand used to
     # shrink the guest, and the maximised RuneLite then stuck out of the screen (user, 2026-11-27)
@@ -730,15 +765,209 @@ function Get-VmPasswordFile {
     $script:PwFile
 }
 
+# --- remote hosts (user, 2026-12-11) ------------------------------------------------------------------
+# VMs on another computer (first: the brother's Mac mini, Lima VMs), driven FROM this PC over SSH (inside
+# Tailscale): this PC's agent runs their jobs, so secrets (VPN configs, logins) never leave this PC but into
+# the VM that needs them, as for local VMs. The register is %LOCALAPPDATA%\wizard-eyes\hosts.json (botfarm\
+# hosts.ps1 edits it):
+#   {"mac-mini": {"ssh": "rsvm@100.96.189.9", "key": "motherbear_mac_ed25519", "hypervisor": "lima",
+#                 "limactl": "~/wizard-eyes-host/lima/bin/limactl", "guest_gateway": "192.168.5.2",
+#                 "vms": {"wizard-eyes-vm14": {"type": "linux", "screen": "1920x1200"}}}}
+# key: a file in ~\.ssh (or a full path); limactl / guest_gateway as shown when left out. A VM named there is
+# remote: every helper below (guest commands, files, start / stop / state, the VPN, its screen) goes through
+# SSH + limactl instead of VirtualBox. Lima VMs are Linux only, run headless: their desktop is Xvfb :0 +
+# xfwm4 + x11vnc on the VM's own localhost (vm\linux\guest-lima-desktop.sh), seen through remote-screen.ps1.
+$HostsFile = Join-Path $env:LOCALAPPDATA 'wizard-eyes\hosts.json'
+$DefaultLimactl = '~/wizard-eyes-host/lima/bin/limactl'
+$LimaGateway = '192.168.5.2'
+
+function Get-FarmHosts {
+    if (Test-Path $HostsFile) { Get-Content $HostsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+}
+function Save-FarmHosts($All) {
+    New-Item -ItemType Directory -Force (Split-Path $HostsFile) | Out-Null
+    Write-Utf8 $HostsFile ($All | ConvertTo-Json -Depth 6)
+}
+
+# A remote host's entry, with its Name; $null if there's none of that name
+function Get-FarmHost([string]$Name) {
+    $h = (Get-FarmHosts).PSObject.Properties[$Name]
+    if (-not $h) { return $null }
+    $o = $h.Value.PSObject.Copy()
+    $o | Add-Member -NotePropertyName Name -NotePropertyValue $h.Name -Force
+    $o
+}
+
+# The remote host a VM lives on, or $null for a VM of this PC (VirtualBox)
+function Get-VmHost([string]$Vm) {
+    foreach ($p in (Get-FarmHosts).PSObject.Properties) {
+        if ($p.Value.vms -and $p.Value.vms.PSObject.Properties[$Vm]) { return Get-FarmHost $p.Name }
+    }
+    $null
+}
+function Test-RemoteVm([string]$Vm) { [bool](Get-VmHost $Vm) }
+
+# The VM's own settings in the register ({type, screen}), $null for a local VM
+function Get-RemoteVmEntry([string]$Vm) {
+    $h = Get-VmHost $Vm
+    if ($h) { $h.vms.$Vm } else { $null }
+}
+
+function Get-HostKeyFile($HostInfo) {
+    $k = if ($HostInfo.key) { "$($HostInfo.key)" } else { throw "host $($HostInfo.Name) has no SSH key in $HostsFile" }
+    if (-not [IO.Path]::IsPathRooted($k)) { $k = Join-Path $env:USERPROFILE ".ssh\$k" }
+    if (-not (Test-Path $k)) { throw "no SSH key $k for host $($HostInfo.Name)" }
+    $k
+}
+
+# A command on the remote host over SSH; returns its output (stderr joins it). $InputText goes to its stdin (UTF-8,
+# LF): secrets and scripts travel there, never on a command line. The command is read by the host's login shell
+# (zsh on a Mac): no quotes, $ or backquotes in it (they would be the host's to expand, and lost on the way).
+function Invoke-HostCommand($HostInfo, [string]$Command, [string]$InputText, [int]$TimeoutSec = 120, [switch]$AllowFail) {
+    if ($Command -match '[''"$`\\\r\n]') { throw "not a plain host command: $Command" }
+    $psi = New-Object Diagnostics.ProcessStartInfo 'ssh.exe'
+    $psi.Arguments = "-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o StrictHostKeyChecking=accept-new " +
+        "-i `"$(Get-HostKeyFile $HostInfo)`" $($HostInfo.ssh) $Command"
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($psi)
+    $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
+    try {
+        if ($InputText) {
+            $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes(($InputText -replace "`r`n", "`n"))
+            $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        }
+        $p.StandardInput.Close()
+    } catch { }     # (ssh gone already: its output says why)
+    $bytes = $null; $InputText = $null
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        try { $p.Kill() } catch { }
+        throw "ssh to $($HostInfo.Name) timed out after ${TimeoutSec}s ($($Command -replace '\s.*'))"
+    }
+    $p.WaitForExit()
+    $text = $outTask.Result + $errTask.Result
+    $script:HostExit = $p.ExitCode
+    if ($p.ExitCode -ne 0 -and -not $AllowFail) {
+        throw "on $($HostInfo.Name) ($($Command -replace '^(\S+\s+\S+).*', '$1')) failed ($($p.ExitCode)): $($text.Trim())"
+    }
+    $text
+}
+
+# limactl on the VM's host, with plain-word arguments
+function Invoke-Lima($HostInfo, [string[]]$LimaArgs, [string]$InputText, [int]$TimeoutSec = 120, [switch]$AllowFail) {
+    foreach ($a in $LimaArgs) { if ($a -notmatch '^[\w./:=@,+-]+$') { throw "not a plain limactl argument: $a" } }
+    $lima = if ($HostInfo.limactl) { "$($HostInfo.limactl)" } else { $DefaultLimactl }
+    Invoke-HostCommand $HostInfo (@($lima) + $LimaArgs -join ' ') $InputText $TimeoutSec -AllowFail:$AllowFail
+}
+
+# Lima's view of a VM: Running / Stopped / Broken..., '' if its host doesn't have it
+function Get-RemoteVmStatus([string]$Vm) {
+    $h = Get-VmHost $Vm
+    $out = Invoke-Lima $h @('list', '--json', $Vm) -TimeoutSec 60 -AllowFail
+    $line = @($out -split "`r?`n" | Where-Object { $_ -like '{*' })[0]
+    if (-not $line) { return '' }
+    "$(($line | ConvertFrom-Json).status)"
+}
+
+# Every VM of every remote host and its Lima status: @{vm = status}
+function Get-RemoteVms {
+    $all = @{}
+    foreach ($p in (Get-FarmHosts).PSObject.Properties) {
+        $h = Get-FarmHost $p.Name
+        $out = try { Invoke-Lima $h @('list', '--json') -TimeoutSec 60 -AllowFail } catch { '' }
+        $seen = @{}
+        foreach ($line in @($out -split "`r?`n" | Where-Object { $_ -like '{*' })) {
+            $o = $line | ConvertFrom-Json
+            $seen["$($o.name)"] = "$($o.status)"
+        }
+        foreach ($vm in @($h.vms.PSObject.Properties.Name)) {
+            $all[$vm] = if ($seen.ContainsKey($vm)) { $seen[$vm] } elseif ($out) { 'Missing' } else { 'Unknown' }
+        }
+    }
+    $all
+}
+
+# The host's own public address (a VPN that shows it is leaking)
+function Get-HostPublicIp($HostInfo) {
+    "$(Invoke-HostCommand $HostInfo 'curl -s -m 8 https://api.ipify.org' -TimeoutSec 30 -AllowFail)".Trim()
+}
+
+# The address the VM reaches its host at (the VPN lock lets it through): VirtualBox's NAT or Lima's gateway
+function Get-GuestGateway([string]$Vm) {
+    $h = Get-VmHost $Vm
+    if (-not $h) { return '10.0.2.2' }
+    if ($h.guest_gateway) { "$($h.guest_gateway)" } else { $LimaGateway }
+}
+
+# The VNC password of a remote VM's screen (Credential Manager wizard-eyes/vnc/<vm>): made the first time
+function Get-VncPasswordTarget([string]$Vm) { "wizard-eyes/vnc/$Vm" }
+function Get-VncPassword([string]$Vm) {
+    $pw = Get-StoredSecret (Get-VncPasswordTarget $Vm)
+    if (-not $pw) {
+        $chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'.ToCharArray()
+        $b = New-Object byte[] 8
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+        $pw = -join ($b | ForEach-Object { $chars[$_ % $chars.Length] })    # (VNC passwords are 8 characters)
+        Set-StoredSecret (Get-VncPasswordTarget $Vm) $pw 'vnc'
+    }
+    $pw
+}
+
+# A VNC password as a viewer's password file holds it (the classic fixed-key DES obfuscation, as vncpasswd makes)
+function ConvertTo-VncPasswordBytes([string]$Password) {
+    $key = [byte[]](23, 82, 107, 6, 35, 78, 88, 7) | ForEach-Object {
+        $r = 0; for ($i = 0; $i -lt 8; $i++) { if ($_ -band (1 -shl $i)) { $r = $r -bor (1 -shl (7 - $i)) } }; [byte]$r }
+    $plain = New-Object byte[] 8
+    $src = [Text.Encoding]::ASCII.GetBytes($Password)
+    [Array]::Copy($src, $plain, [Math]::Min(8, $src.Length))
+    $des = New-Object Security.Cryptography.DESCryptoServiceProvider
+    $des.Mode = 'ECB'; $des.Padding = 'None'
+    $enc = $des.CreateEncryptor([byte[]]$key, (New-Object byte[] 8))
+    $enc.TransformFinalBlock($plain, 0, 8)
+}
+
+# A remote VM's screen on this PC (remote-screen.ps1): the TigerVNC viewer kept in %LOCALAPPDATA%\wizard-eyes\
+# tools (vncviewer64.exe, the signed standalone build), this PC's end of the tunnel on 127.0.0.1:59<NN> (vm<NN>)
+$VncViewer = Join-Path $env:LOCALAPPDATA 'wizard-eyes\tools\vncviewer64.exe'
+function Get-VncViewerPath { $VncViewer }
+function Get-HostsFile { $HostsFile }
+function Get-RemoteScreenPort([string]$Vm) {
+    if ($Vm -match 'vm(\d{1,2})$') { 5900 + [int]$Matches[1] } else { 5999 }
+}
+# The remote-screen.ps1 process showing this VM, if one runs
+function Get-RemoteScreenProcess([string]$Vm) {
+    @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
+        $_.CommandLine -match 'remote-screen\.ps1' -and $_.CommandLine -match ('-Vm\s+"?' + [regex]::Escape($Vm) + '"?(\s|$)') })
+}
+# Closes a remote VM's screen on this PC (the viewer; the script then closes its tunnel). $true if one was open.
+function Close-RemoteScreen([string]$Vm) {
+    $p = Get-RemoteScreenProcess $Vm
+    if (-not $p) { return $false }
+    foreach ($s in $p) {
+        Get-CimInstance Win32_Process -Filter "ParentProcessId=$($s.ProcessId)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+    Start-Sleep 2
+    foreach ($s in $p) { Stop-Process -Id $s.ProcessId -Force -ErrorAction SilentlyContinue }
+    $true
+}
+
 # --- Linux VMs (user, 2026-12-02: the VM type is chosen per bot) -------------------------------------
 # A VM's type is kept on the VM itself (extradata wizard-eyes/vm-type = linux; none = windows), so every
 # guest call below can tell. Linux VMs: Debian 13 + Xfce (X11), the person's user with sudo without a
 # password, guest control through bash; vm\new-linux-vm.ps1 builds them, vm\linux\*.sh run inside.
+# (A remote VM's type is in the hosts register; Lima VMs are all Linux.)
 $VmTypeKey = 'wizard-eyes/vm-type'
 $script:LinuxVms = @{}
 
 function Get-VmType([string]$Vm) {
     if ($script:LinuxVms[$Vm]) { return 'linux' }
+    $remote = Get-RemoteVmEntry $Vm
+    if ($remote) {
+        $t = if ($remote.type) { "$($remote.type)" } else { 'linux' }
+        if ($t -eq 'linux') { $script:LinuxVms[$Vm] = $true }
+        return $t
+    }
     if ((Invoke-VBox @('getextradata', $Vm, $VmTypeKey) -AllowFail) -match 'Value: linux') { $script:LinuxVms[$Vm] = $true; return 'linux' }
     'windows'
 }
@@ -768,6 +997,16 @@ function Copy-LinuxScript([string]$Vm, [string]$Name) {
 # Run code in the VM as its user; returns its output lines. Windows: PowerShell; Linux: bash (stderr joins
 # stdout), and -Root runs it with sudo (no password: guest-linux-setup.sh). Call inside Use-VmPassword.
 function Invoke-Guest([string]$Vm, [string]$Code, [int]$TimeoutSec = 90, [switch]$AllowFail, [switch]$Root) {
+    $h = Get-VmHost $Vm
+    if ($h) {
+        # remote (Lima): the code goes to bash on stdin, never on a command line; as one { } group, which bash reads
+        # whole before it runs any of it, so nothing in it can eat the rest of the script as its input
+        $user = Get-GuestUser $Vm
+        $sh = if ($Root) { @('sudo', '-n', 'bash', '-s') } else { @('bash', '-s') }
+        $text = "{`nexec 2>&1`n" + ($Code -replace "`r`n", "`n") + "`n} < /dev/null`n"
+        $out = Invoke-Lima $h (@('shell', '--workdir', "/home/$user", $Vm) + $sh) $text ($TimeoutSec + 30) -AllowFail:$AllowFail
+        return ($out -split "`r?`n")
+    }
     if (Test-LinuxVm $Vm) {
         $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("exec 2>&1`n" + ($Code -replace "`r`n", "`n")))
         # (Linux guests: the words after -- are argv[1..]; the exe is argv[0])
@@ -790,11 +1029,30 @@ function Invoke-Guest([string]$Vm, [string]$Code, [int]$TimeoutSec = 90, [switch
 
 # $Target: the full path of the file in the VM
 function Copy-ToGuest([string]$Vm, [string]$Source, [string]$Target) {
+    if (Test-RemoteVm $Vm) {
+        # (remote: base64 in the script on stdin; a target ending in / is a folder, as for VirtualBox)
+        if ($Target.EndsWith('/')) { $Target += Split-Path $Source -Leaf }
+        $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $Source).Path), 'InsertLineBreaks')
+        $q = "'" + ($Target -replace "'", "'\''") + "'"
+        $out = (Invoke-Guest $Vm ("base64 -d > $q <<'WIZARD_EYES_FILE'`n" + $b64 + "`nWIZARD_EYES_FILE`necho COPIED") 600) -join ' '
+        $b64 = $null
+        if ($out -notmatch 'COPIED') { throw "copy of $(Split-Path $Source -Leaf) to $Vm failed: $out" }
+        return
+    }
     Invoke-VBox @('guestcontrol', $Vm, 'copyto', '--username', (Get-GuestUser $Vm), '--passwordfile', (Get-VmPasswordFile),
         '--target-directory', $Target, $Source) -TimeoutSec 600 | Out-Null
 }
 
 function Copy-FromGuest([string]$Vm, [string]$Source, [string]$TargetDir) {
+    if (Test-RemoteVm $Vm) {
+        $q = "'" + ($Source -replace "'", "'\''") + "'"
+        $lines = @(Invoke-Guest $Vm "base64 -w0 $q && echo && echo COPIED" 600)
+        if (($lines -join ' ') -notmatch 'COPIED') { throw "copy of $Source from $Vm failed: $($lines -join ' ')" }
+        $b64 = ($lines | Where-Object { $_ -and $_ -ne 'COPIED' }) -join ''
+        New-Item -ItemType Directory -Force $TargetDir | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $TargetDir (Split-Path $Source -Leaf)), [Convert]::FromBase64String($b64))
+        return
+    }
     Invoke-VBox @('guestcontrol', $Vm, 'copyfrom', '--username', (Get-GuestUser $Vm), '--passwordfile', (Get-VmPasswordFile),
         # (a folder that exists needs its trailing \, else VBoxManage refuses it)
         '--target-directory', ($TargetDir.TrimEnd('\') + '\'), $Source) -TimeoutSec 600 | Out-Null
@@ -966,7 +1224,7 @@ function Start-GuestWireGuard($Role, [scriptblock]$Say) {
         $in = "$(Get-GuestDrop $vm)/wg-in.conf"
         Set-GuestText $vm $in ($conf -replace "`r`n", "`n")
         $conf = $null
-        $out = (Invoke-Guest $vm "bash '$script' '$in' $WgTunnel; rm -f '$in'" 180 -Root) -join ' '
+        $out = (Invoke-Guest $vm "bash '$script' '$in' $WgTunnel $(Get-GuestGateway $vm); rm -f '$in'" 180 -Root) -join ' '
         if ($out -notmatch 'WG-OK') { throw "the WireGuard tunnel did not come up in ${vm}: $(($out -replace '.*WG-FAILED: ', '').Trim())" }
         Set-GuestText $vm $doneFile $hash
     }
@@ -982,11 +1240,15 @@ function Start-GuestWireGuard($Role, [scriptblock]$Say) {
         Set-GuestText $vm $WgDoneFile $hash
     }
     $isp = try { (Invoke-RestMethod https://api.ipify.org -TimeoutSec 10).ToString().Trim() } catch { '' }
+    # (a remote VM: its own host's address is the one that must not show)
+    $h = Get-VmHost $vm
+    $hostIp = if ($h) { Get-HostPublicIp $h } else { '' }
     $end = (Get-Date).AddSeconds(60)
     while ($true) {
         $st = Get-GuestWireGuardStatus $vm
         if ($st -and $st.state -eq 'Connected') {
             if ($isp -and $st.exit_ip -eq $isp) { throw "the VPN in $vm is up but the exit address is motherbear's ($isp)" }
+            if ($hostIp -and $st.exit_ip -eq $hostIp) { throw "the VPN in $vm is up but the exit address is $($h.Name)'s ($hostIp)" }
             if (-not $st.lock) { throw "the VPN in $vm is up but the firewall lock is off" }
             return $st
         }
@@ -1163,6 +1425,7 @@ $TemplateKey = 'wizard-eyes/template'
 $InstallerDir = Join-Path $env:LOCALAPPDATA 'wizard-eyes\installers'
 
 function Test-VmTemplate([string]$Vm) {
+    if (Test-RemoteVm $Vm) { return $false }
     (Invoke-VBox @('getextradata', $Vm, $TemplateKey) -AllowFail) -match 'Value: sysprep'
 }
 

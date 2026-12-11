@@ -31,6 +31,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 function Say($text) { [Console]::Out.WriteLine(('{0} {1}' -f (Get-Date -Format 'HH:mm:ss'), $text)) }
 
 function Get-VmWindowProcess { Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm *" } }
+$remote = Get-VmHost $Vm     # (a VM on another computer: its screen comes through VNC, remote-screen.ps1)
 
 try {
     $fm = $null; $role = $null
@@ -44,9 +45,16 @@ try {
         Say "$Vm was stuck at 'stopping' in VirtualBox (its process long gone): registered again, now off"
         $info = Get-VmInfo $Vm
     }
-    if (-not $info.ContainsKey('VMState')) { throw "no VM $Vm in VirtualBox (or VirtualBox can't lock it: see its state there)" }
+    if (-not $info.ContainsKey('VMState')) {
+        if ($remote) { throw "no VM $Vm on $($remote.Name) (or its host can't be reached)" }
+        throw "no VM $Vm in VirtualBox (or VirtualBox can't lock it: see its state there)"
+    }
     if (Test-VmTemplate $Vm) { throw "$Vm is a template: never start it" }
 
+    if ($Action -eq 'stop' -and $remote) {
+        if (Close-RemoteScreen $Vm) { Say "OK $Vm's screen is closed; the VM runs on" } else { Say "OK $Vm's screen is already closed" }
+        exit
+    }
     if ($Action -eq 'stop') {
         $p = Get-VmWindowProcess
         if (-not $p) { Say "OK $Vm's window is already closed"; exit }
@@ -117,12 +125,17 @@ try {
     if ($locks) { Say 'input lock taken off'; Start-Sleep 1 }    # (its mutex let go before the new one starts)
 
     Show-VmWindow $Vm
-    Say "$Vm's window is open ($((Get-VmVideoMode $Vm) -join 'x'))"
-    # the overlay, unlocked (user, 2026-12-04: one strip for the lock button and what the bot is doing); its
-    # button locks the mouse out again if you want to watch without touching
-    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-        '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $Vm, '-Unlocked'
-    Say 'overlay on its window (unlocked)'
+    if ($remote) {
+        # (no overlay strip on a VNC window yet)
+        Say "$Vm's screen is open on this PC (VNC through $($remote.Name), $((Get-VmVideoMode $Vm) -join 'x'))"
+    } else {
+        Say "$Vm's window is open ($((Get-VmVideoMode $Vm) -join 'x'))"
+        # the overlay, unlocked (user, 2026-12-04: one strip for the lock button and what the bot is doing); its
+        # button locks the mouse out again if you want to watch without touching
+        Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+            '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $Vm, '-Unlocked'
+        Say 'overlay on its window (unlocked)'
+    }
 
     if ($script:noVpn) {
         Say "OK $Vm's desktop is yours (no VPN, no launcher opened): press Done on the planner page when you've finished"

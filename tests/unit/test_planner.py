@@ -5,6 +5,7 @@ import socket
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1297,6 +1298,67 @@ class TestWatcher(unittest.TestCase):
         self.assertEqual(vms['vm2']['state'], 'missing')
         self.assertIn('running -> off',
                       [e['text'] for e in self.store.events(subject='vm1')])
+
+    MAC_OUT = ('{"name":"vm14","status":"Running","arch":"aarch64"}\n'
+               '{"name":"other","status":"Stopped"}\n'
+               'WIZARD-EYES-HOST\n17179869184\n10\n'
+               'System-wide memory free percentage: 84%\n'
+               '/dev/disk3s5 239362496 180000000 37748736 83% 1 1 0% '
+               '/System/Volumes/Data\n26.1\n')
+
+    def test_remote_host_output_read(self):
+        from wizard_eyes.planner.watch import RemoteHosts
+        info, vms = RemoteHosts.parse(self.MAC_OUT)
+        self.assertEqual(vms, {'vm14': 'Running', 'other': 'Stopped'})
+        self.assertEqual(info['memory_gb'], 16.0)
+        self.assertEqual(info['cpus'], 10)
+        self.assertEqual(info['memory_free_gb'], 13.4)
+        self.assertEqual(info['disk_free_gb'], 36.0)
+        self.assertEqual(info['os'], 'macOS 26.1')
+
+    def test_remote_hosts_vms_and_their_jobs_driver(self):
+        root = Path(self.tmp.name)
+        (root / 'hosts.json').write_text(json.dumps({'mac': {
+            'ssh': 'u@100.1.2.3', 'key': 'k', 'vms': {'vm14': {}}}}))
+        (root / 'machine-names.json').write_text(json.dumps(
+            {'vm14': 'pilgrimtoad'}))
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return types.SimpleNamespace(stdout=self.MAC_OUT, stderr='',
+                                         returncode=0)
+        self.w.remote.run = run
+        self.vbox.on = ['vm1']
+        self.w.poll_vms()
+        self.w.poll_remote()
+        self.w.poll_vms()       # (another host's VM is never 'missing' here)
+        vms = {v['name']: v for v in self.store.vms()}
+        self.assertEqual((vms['vm14']['host'], vms['vm14']['state'],
+                          vms['vm14']['computer_name']),
+                         ('mac', 'running', 'pilgrimtoad'))
+        self.assertNotIn('other', vms)      # (not in the register)
+        self.assertEqual(calls[0][-2], 'u@100.1.2.3')
+        host = {h['name']: h for h in self.store.hosts()}['mac']
+        self.assertEqual((host['kind'], host['info']['driver']),
+                         ('ssh', 'mb'))
+        # its jobs go to the agent that drives it
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        jobs = Jobs(self.store)
+        with self.assertRaises(Refused):
+            jobs.pick_host(vm='vm14')       # (no agent on mb yet)
+        self.store.save_host('mb', 'agent', {})
+        self.assertEqual(jobs.pick_host(vm='vm14'), 'mb')
+
+        # unreachable: 'unknown', not 'missing'
+        def down(cmd, **kw):
+            return types.SimpleNamespace(stdout='', stderr='timed out',
+                                         returncode=255)
+        self.w.remote.run = down
+        self.w.poll_remote()
+        self.assertEqual(self.store.vm('vm14')['state'], 'unknown')
+        host = {h['name']: h for h in self.store.hosts()}['mac']
+        self.assertIn('timed out', host['info']['error'])
 
     def test_bots_place_and_lock(self):
         self.vbox.on = ['vm1', 'vm2']

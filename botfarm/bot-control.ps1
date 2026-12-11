@@ -75,7 +75,7 @@ try {
     if ($Action -eq 'status') {
         $look = @{ vm = [bool]$running; running = $false; log_age = 0; lines = @() }
         if ($running) {
-            if ($Shot) { Invoke-VBox @('controlvm', $n, 'screenshotpng', $Shot) -AllowFail | Out-Null }
+            if ($Shot -and -not (Test-RemoteVm $n)) { Invoke-VBox @('controlvm', $n, 'screenshotpng', $Shot) -AllowFail | Out-Null }
             Use-VmPassword {
                 if (Test-LinuxVm $n) {
                     $p = "$(Get-GuestDrop $n)/$($Bot.Log)"

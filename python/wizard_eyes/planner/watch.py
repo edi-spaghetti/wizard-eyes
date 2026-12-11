@@ -4,6 +4,8 @@ bot):
 * VirtualBox on this PC: each farm VM's state, whether it's a template,
   its computer name and Windows user (the files setup keeps in
   ``%LOCALAPPDATA%\\wizard-eyes``)
+* the remote hosts this PC drives over SSH (``hosts.json``, botfarm\\
+  hosts.ps1): their VMs' states (Lima) and the host's memory / disk
 * the bots: heard from or silent, which VM a role's heartbeat comes from
   (its placement) and so which VM holds its account (the account lock)
 * Jagex's game status page: OFFLINE opens a blackout, ONLINE ends it
@@ -91,6 +93,81 @@ class VirtualBox:
         return self._run('--version').strip()
 
 
+class RemoteHosts:
+    """The remote hosts this PC drives over SSH (user, 2026-12-11; the
+    register ``hosts.json`` is botfarm\\hosts.ps1's, the PowerShell side
+    is lib\\BotFarm.psm1 "remote hosts"). One SSH call per host and look:
+    its Lima VMs and its room. ``run`` is for tests."""
+
+    MARK = 'WIZARD-EYES-HOST'
+
+    def __init__(self, settings: Path, timeout: float = 25,
+                 run: Callable = subprocess.run):
+        self.settings = settings
+        self.timeout = timeout
+        self.run = run
+
+    def hosts(self) -> dict:
+        h = _read_json(self.settings / 'hosts.json')
+        return h if isinstance(h, dict) else {}
+
+    def command(self, h: dict) -> List[str]:
+        key = str(h.get('key') or '')
+        if key and not os.path.isabs(key):
+            key = str(Path.home() / '.ssh' / key)
+        lima = h.get('limactl') or '~/wizard-eyes-host/lima/bin/limactl'
+        # (read by the host's own shell, zsh on a Mac: plain words only)
+        remote = (f'{lima} list --json; echo {self.MARK}; '
+                  'sysctl -n hw.memsize hw.ncpu; memory_pressure | tail -1; '
+                  'df -k /System/Volumes/Data | tail -1; sw_vers -productVersion')
+        return ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+                '-i', key, str(h['ssh']), remote]
+
+    @classmethod
+    def parse(cls, out: str) -> tuple:
+        """(the host's info, {vm: Lima status}) from the command's output."""
+        vms_part, _, rest = out.partition(cls.MARK)
+        vms = {}
+        for line in vms_part.splitlines():
+            line = line.strip()
+            if line.startswith('{'):
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                vms[str(o.get('name'))] = str(o.get('status') or '')
+        info = {'hypervisor': 'lima'}
+        lines = [x.strip() for x in rest.splitlines() if x.strip()]
+        nums = [x for x in lines if x.isdigit()]
+        if len(nums) >= 2:
+            info['memory_gb'] = round(int(nums[0]) / 2 ** 30, 1)
+            info['cpus'] = int(nums[1])
+        for x in lines:
+            if 'free percentage' in x and info.get('memory_gb'):
+                pct = x.rsplit(':', 1)[-1].strip().rstrip('%')
+                if pct.isdigit():
+                    info['memory_free_gb'] = round(
+                        info['memory_gb'] * int(pct) / 100, 1)
+            elif x.startswith('/dev/'):
+                f = x.split()
+                if len(f) > 3 and f[3].isdigit():
+                    info['disk_free_gb'] = round(int(f[3]) / 2 ** 20, 1)
+            elif x[:1].isdigit() and '.' in x and not x.isdigit():
+                info['os'] = f'macOS {x}'
+        return info, vms
+
+    def look(self, h: dict) -> tuple:
+        r = self.run(self.command(h), capture_output=True, text=True,
+                     errors='replace', stdin=subprocess.DEVNULL,
+                     timeout=self.timeout,
+                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW',
+                                           0))
+        if self.MARK not in (r.stdout or ''):
+            raise RuntimeError((r.stderr or r.stdout or '').strip()[:300]
+                               or f'ssh exit {r.returncode}')
+        return self.parse(r.stdout)
+
+
 def host_info(virtualbox: Optional[str] = None) -> dict:
     """This PC: OS, CPUs, memory and disk free, VirtualBox version."""
     info = {'os': platform.platform(), 'cpus': os.cpu_count()}
@@ -137,7 +214,8 @@ class Watcher:
                  fetch_status: Optional[Callable[[], Optional[str]]] =
                  game_status.fetch,
                  settings: Optional[Path] = None,
-                 host: Optional[str] = None):
+                 host: Optional[str] = None,
+                 remote: Optional[RemoteHosts] = None):
         self.store = store
         self.vbox = vbox
         self.interval = interval
@@ -154,6 +232,7 @@ class Watcher:
         self.last_status = 0.0
         self.errors: Dict[str, str] = {}
         self.vbox_version: Optional[str] = None
+        self.remote = remote or RemoteHosts(self.settings)
 
     # ------------------------------------------------------- the host
     def poll_host(self):
@@ -203,9 +282,42 @@ class Watcher:
             if old is not None:
                 self.store.event('vm', vm, f'{old} -> {state}')
         for v in self.store.vms():
+            if v['host'] and v['host'] != self.host:
+                continue        # (another host's: poll_remote)
             if v['name'] not in all_vms and v['state'] != 'missing':
                 self.store.save_vm(v['name'], state='missing')
                 self.store.event('vm', v['name'], 'not in VirtualBox')
+
+    def poll_remote(self):
+        """The remote hosts this PC drives: each saved as a host of kind
+        'ssh' (``driver``: this PC, whose agent runs their VMs' jobs), and
+        the VMs the register gives it. An unreachable host's VMs are
+        'unknown', never 'missing'."""
+        names = _read_json(self.settings / 'machine-names.json')
+        users = _read_json(self.settings / 'vm-users.json')
+        for name, h in self.remote.hosts().items():
+            mine = list((h.get('vms') or {}))
+            try:
+                info, lima = self.remote.look(h)
+                info.pop('error', None)
+            except Exception as e:      # (unreachable: say so, keep going)
+                info, lima = {'error': str(e)[:300]}, None
+            info['driver'] = self.host
+            info['ssh'] = h.get('ssh')
+            self.store.save_host(name, 'ssh', info)
+            for vm in mine:
+                st = 'unknown' if lima is None else \
+                    'running' if lima.get(vm) == 'Running' else \
+                    'off' if vm in lima else 'missing'
+                user = users.get(vm)
+                old = self.store.save_vm(
+                    vm, host=name, state=st,
+                    computer_name=names.get(vm),
+                    windows_user=(user.get('user') if isinstance(user, dict)
+                                  else user) or None,
+                    template=False)
+                if old is not None:
+                    self.store.event('vm', vm, f'{old} -> {st}')
 
     # -------------------------------------------------------- the bots
     def vm_of(self, computer_name: Optional[str]) -> Optional[str]:
@@ -316,6 +428,7 @@ class Watcher:
         now = time.time() if now is None else now
         self._safe('host', self.poll_host)
         self._safe('vms', self.poll_vms, refresh)
+        self._safe('remote hosts', self.poll_remote)
         self._safe('bots', self.poll_bots)
         if now - self.last_status >= self.status_interval:
             self.last_status = now
