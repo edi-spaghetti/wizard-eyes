@@ -764,7 +764,8 @@ function drawFarm(o) {
     // (a VM on a remote host that this PC drives over SSH counts as here: its jobs run from this PC; user, 2026-12-11)
     const remote = !!(v.driver && v.host !== o.this_host);
     const here = v.state && !v.template && (!v.host || v.host === o.this_host || v.driver === o.this_host);
-    const canSee = here && !remote && v.state === 'running';
+    // (remote VMs too, read in the VM over SSH: user, 2026-12-12)
+    const canSee = here && v.state === 'running';
     const heardHere = runs.some(r => !r.diagnostic && r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
     // play by hand in any VM, a bot's or not: VM on, VPN, its window at its own size, the launcher
     const handBtn = !here ? ''

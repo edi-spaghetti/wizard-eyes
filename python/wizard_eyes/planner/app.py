@@ -40,7 +40,7 @@ from . import schedule as schedule_mod
 from . import jobs as jobs_mod
 from .jobs import Jobs
 from .store import PlannerStore
-from .screen import NoPicture, Screens
+from .screen import NoPicture, RemoteScreens, Screens
 from .timetable import Timetable
 from .watch import SILENT_AFTER
 
@@ -780,20 +780,36 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
 
     screens = Screens()
 
+    def remote_host_of(vm: str) -> Optional[dict]:
+        """A remote VM's host entry in the register (hosts.json), if this
+        PC drives that host."""
+        from .watch import RemoteHosts, settings_dir
+        v = store.vm(vm) or {}
+        if jobs_mod.driver_of(store, v.get('host')) != this_host:
+            return None
+        h = RemoteHosts(settings_dir()).hosts().get(v.get('host')) or {}
+        return h if vm in (h.get('vms') or {}) else None
+
+    remote_screens = RemoteScreens(remote_host_of)
+
     @app.get('/api/vms/{vm}/screen.jpg')
     async def api_vm_screen(vm: str, full: bool = False):
         """The VM's screen now (a JPEG, at most ``screen.FRESH_SECONDS``
         old; the page asks at the frame rate chosen there): read without touching
-        the VM (.screen). This PC's VMs, not templates. ``?full=1``: at the
-        VM's own size (zoomed in: a debug overlay's details)."""
+        the VM (.screen). This PC's VMs and the remote hosts' it drives (read in
+        the VM over SSH), not templates. ``?full=1``: at the VM's own size
+        (zoomed in: a debug overlay's details)."""
         def go():
             v = store.vm(vm)
             if not v or v.get('template'):
                 raise KeyError(f'no VM {vm}')
             if v.get('host') and v['host'].lower() != this_host:
-                raise farms_mod.FarmEditRefused(
-                    f"{vm} is on {v['host']}: other machines' screens are "
-                    'still to come')
+                if jobs_mod.driver_of(store, v['host']) != this_host:
+                    raise farms_mod.FarmEditRefused(
+                        f"{vm} is on {v['host']}, which this PC doesn't drive")
+                if v.get('state') != 'running':
+                    raise NoPicture('the VM is off')
+                return remote_screens.picture(vm, full=full)
             return screens.picture(vm, full=full)
         try:
             jpeg = await call(go)
