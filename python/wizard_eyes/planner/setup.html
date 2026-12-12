@@ -463,6 +463,7 @@ function renderPeople() {
   if (peopleLink) html += `<div class="item"><div class="row"><span class="chip ok">link</span><span class="name">${esc(peopleLink.name)}'s link</span></div>
       <div class="detail">Shown this once: send it to them yourself (it is their key; a new link stops the old one). Their device needs Tailscale access to this PC.</div>
       <div class="row"><input readonly style="width:100%" value="${esc(peopleLink.link)}" onclick="this.select()"></div>
+      <div class="detail">For their phone: the QR code (it walks the phone through Tailscale and the share first).</div>
       <div style="width:200px">${peopleLink.qr}</div></div>`;
   $('people').innerHTML = html;
 }

@@ -721,7 +721,7 @@ class Wizard:
             raise ValueError(f'tailscale serve did not take: {out[-300:]}')
         return {'ok': True, 'note': f"the planner is at {state['url']} (your devices only)"}
 
-    def phone_link(self, key: str) -> str:
+    def phone_link(self, key: str, guest: bool = False) -> str:
         """What the QR code opens: the join page (it loads without
         Tailscale, gets the phone onto it, then goes on to the planner),
         with the planner's address, key, Tailscale account and the farm's
@@ -730,9 +730,12 @@ class Wizard:
         from ..botfarm.farm import farm_config
         if not self.phone.get('url'):
             raise ValueError('not served to the phone yet')
+        # (guest: someone else's phone, on their own Tailscale account with
+        # this PC shared to it: no account named, the join page says so)
         frag = urlencode({'u': self.phone['url'], 'k': key,
-                          'a': self.phone.get('login') or '',
-                          'n': farm_config()['name']})
+                          'a': '' if guest else self.phone.get('login') or '',
+                          'n': farm_config()['name'],
+                          **({'g': '1'} if guest else {})})
         return f"{join_page()}#{frag}"
 
 
@@ -1155,7 +1158,10 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         if not base:
             raise ValueError('the planner is not served on Tailscale yet '
                              '(step "Your phone": Serve the planner)')
-        return {'link': f'{base}/?k={k}', 'qr': qr_svg(f'{base}/?k={k}')}
+        # the link: for a browser already on Tailscale (his Mac); the QR code:
+        # the join page, which walks a phone through Tailscale first
+        return {'link': f'{base}/?k={k}',
+                'qr': qr_svg(wizard.phone_link(k, guest=True))}
 
     def people_state() -> Dict:
         st = getattr(app.state, 'store', None)

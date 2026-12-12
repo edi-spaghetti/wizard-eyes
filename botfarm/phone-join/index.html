@@ -16,7 +16,9 @@
   Everything it needs is in the link's #fragment, which the browser never
   sends to any server (GitHub included): u = the planner's address (tailnet
   only), k = its page key, a = the Tailscale account to sign in with,
-  n = the farm's name. The key leaves this page only to the planner.
+  n = the farm's name, g = 1 for a guest (someone else's phone: their own
+  Tailscale account, with the farm PC shared to it). The key leaves this page
+  only to the planner.
 -->
 <style>
   :root { color-scheme: light dark; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828; --muted: #888; }
@@ -102,15 +104,16 @@ async function look() {
   const store = ios ? `<a class="btn" href="${APPSTORE}">Get Tailscale (App Store)</a>`
     : `<a class="btn" href="${PLAY}">Get Tailscale (Play Store)</a>`;
   const open = android ? `<a class="btn" href="${OPEN_TS}">Open Tailscale</a>` : '';
-  const acct = P.a ? `Sign in with <b>${esc(P.a)}</b> (the account the farm PC uses), then switch Tailscale on.`
+  const acct = P.g ? 'Sign in with <b>your own</b> Tailscale account, open the share invite you were sent and accept it, then switch Tailscale on.'
+    : P.a ? `Sign in with <b>${esc(P.a)}</b> (the account the farm PC uses), then switch Tailscale on.`
     : 'Sign in with the same account as the farm PC, then switch Tailscale on.';
   $('steps').innerHTML =
     step('now', 1, 'Tailscale on this phone', (android
       ? 'If it isn\'t installed, this button takes you to the Play Store; if it is, it opens it.<br>' + open
       : 'Install it, or open it if you have it.<br>' + store) +
       (android ? `<div class="muted" style="margin-top:.4rem">Or: <a href="${PLAY}">Play Store page</a></div>` : '')) +
-    step('todo', 2, 'Signed in to the right account', acct +
-      ' <span class="muted">Signed in with another account? Switch accounts in Tailscale\'s menu.</span>') +
+    step('todo', 2, P.g ? 'Signed in, the share accepted' : 'Signed in to the right account', acct +
+      (P.g ? '' : ' <span class="muted">Signed in with another account? Switch accounts in Tailscale\'s menu.</span>')) +
     step('todo', 3, 'Then come back here', `This page checks again by itself every few seconds` +
       ` <span class="muted">(${tries} ${tries === 1 ? 'try' : 'tries'} so far)</span>.<br>` +
       '<button class="btn plain" id="again">Check now</button>');
