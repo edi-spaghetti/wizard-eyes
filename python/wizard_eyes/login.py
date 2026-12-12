@@ -89,6 +89,11 @@ TEMPLATES = {
     # any login-screen dialog with an Ok button (e.g. "You were
     # disconnected from the server."); clicking Ok returns to Play Now
     'login_ok': 'login/ok.npy',
+    # "Failed to login. Please try again." with a Try again button (seen on
+    # vm10 2026-12-12: a world hop that failed left the mixer there for 7 h,
+    # classified as loading); clicking it returns to Play Now. Shipped with
+    # the code, in login_templates/
+    'login_try_again': 'login/try_again.npy',
     # first login of an account: "accept the terms of use, privacy policy and
     # EULA" (Accept button); shipped with the code, in login_templates/
     'login_eula_accept': 'login/eula_accept.npy',
@@ -832,6 +837,7 @@ def classify(img: numpy.ndarray) -> Tuple[str, Optional[Match]]:
                         ('eula', 'login_eula_accept'),
                         ('login', 'login_play_now'),
                         ('dialog', 'login_ok'),
+                        ('dialog', 'login_try_again'),
                         ('client_updated', 'login_client_updated'),
                         ('connecting', 'login_connecting')):
         m = find(img, name)
@@ -1004,7 +1010,8 @@ def log_in(window: ClientWindow, timeout: float = 300,
             cooled = time.time() - last_click > 5
             if ready and cooled:
                 label = {'login': 'Play Now', 'lobby': 'Click here to play',
-                         'dialog': 'Ok',
+                         'dialog': ('Try again' if find(
+                             img, 'login_try_again') else 'Ok'),
                          'eula': 'Accept (terms of use / EULA)'}[state]
                 if same_clicks >= MAX_SAME_CLICKS:
                     raise (NetworkTrouble if disconnected else ClientStuck)(
