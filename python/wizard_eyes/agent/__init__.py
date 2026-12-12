@@ -76,6 +76,13 @@ def _show(a: dict) -> List[str]:
     return ['-Show', ' '.join(show)] if show else []
 
 
+def _screen_on(a: dict) -> List[str]:
+    """-ScreenOn: where a hand-play screen goes (a remote VM's own host, or
+    'browser': no window anywhere, the page shows it on the person's phone)."""
+    on = str(a.get('screen_on') or '')
+    return ['-ScreenOn', on] if re.match(r'^[\w.-]{1,64}$', on) else []
+
+
 def _refs(a: dict) -> List[str]:
     """-EngineRef / -FarmRef: the commits the planner chose."""
     out = []
@@ -139,10 +146,10 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
             ['-Farm', a['farm']] if a.get('farm') else []) + (
             # (a bot paused for it: a quick look or fix, its RuneLite
             # profile left as it is; user, 2026-12-04)
-            ['-BotPaused'] if a.get('paused') else []),
+            ['-BotPaused'] if a.get('paused') else []) + _screen_on(a),
     'hand_stop': lambda a: _ps('hand-play.ps1') + [
         '-Vm', a['vm'], '-Action', 'stop'] + (
-            ['-Farm', a['farm']] if a.get('farm') else []),
+            ['-Farm', a['farm']] if a.get('farm') else []) + _screen_on(a),
 }
 
 

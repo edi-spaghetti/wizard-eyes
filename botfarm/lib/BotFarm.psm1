@@ -1,4 +1,4 @@
-<#
+﻿<#
 Shared helpers for the botfarm scripts (Windows PowerShell 5.1).
 
 A farm is a folder (usually in the bots' own repo) holding:
@@ -940,6 +940,28 @@ function Get-RemoteScreenProcess([string]$Vm) {
     @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
         $_.CommandLine -match 'remote-screen\.ps1' -and $_.CommandLine -match ('-Vm\s+"?' + [regex]::Escape($Vm) + '"?(\s|$)') })
 }
+# A remote VM's screen on its OWN host's display, for the person at that host (user, 2026-12-12: each planner user
+# has a home workstation; Play by hand opens the screen there). macOS: Screen Sharing on the VM's VNC (Lima forwards
+# it to the host's 127.0.0.1:5901 only). The password goes to osascript on stdin, never on a command line.
+$HostVncPort = 5901
+function Show-ScreenOnHost([string]$Vm) {
+    $h = Get-VmHost $Vm
+    if (-not $h) { throw "$Vm is not a remote VM" }
+    $pw = Get-VncPassword $Vm
+    if ($pw -notmatch '^[A-Za-z0-9]+$') { throw "$Vm's VNC password has characters a vnc:// link can't carry" }
+    Invoke-HostCommand $h 'osascript -' -InputText "open location `"vnc://:$pw@127.0.0.1:$HostVncPort`"" -TimeoutSec 30 | Out-Null
+    $pw = $null
+}
+# Its screen on its host closed (Screen Sharing quit). $true if it was open.
+function Close-ScreenOnHost([string]$Vm) {
+    $h = Get-VmHost $Vm
+    if (-not $h) { throw "$Vm is not a remote VM" }
+    $open = "$(Invoke-HostCommand $h 'pgrep -f Screen.Sharing.app/Contents/MacOS' -TimeoutSec 30 -AllowFail)".Trim()
+    if (-not $open) { return $false }
+    Invoke-HostCommand $h 'osascript -' -InputText 'tell application "Screen Sharing" to quit' -TimeoutSec 30 -AllowFail | Out-Null
+    $true
+}
+
 # Closes a remote VM's screen on this PC (the viewer; the script then closes its tunnel). $true if one was open.
 function Close-RemoteScreen([string]$Vm) {
     $p = Get-RemoteScreenProcess $Vm

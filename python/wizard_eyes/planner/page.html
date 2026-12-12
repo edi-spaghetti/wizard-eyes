@@ -492,7 +492,8 @@ document.addEventListener('click', async e => {
       load(); return;
     }
     if (t.dataset.vmhand) {
-      await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, {}).catch(() => {});
+      if (t.dataset.on === 'phone') sessionStorage.setItem('playHere', t.dataset.vmhand);
+      await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, t.dataset.on ? {on: t.dataset.on} : {}).catch(() => { sessionStorage.removeItem('playHere'); });
       load(); return;
     }
     if (t.dataset.vmpower) {
@@ -771,8 +772,12 @@ function drawFarm(o) {
     const handBtn = !here ? ''
       : v.hand === 'starting' ? ' <span class="warn">getting it ready...</span>'
       : v.hand === 'stopping' ? ' <span class="warn">putting it away...</span>'
-      : v.hand === 'playing' ? ` <span class="warn">playing by hand</span> <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button>`
-      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window here at its own screen size with no input lock, the launcher open${heardHere ? '; its bot is paused first (Done resumes it)' : ''}">${heardHere ? 'Pause bot, play by hand' : 'Play by hand'}</button>`;
+      : v.hand === 'playing' ? ` <span class="warn">playing by hand${v.hand_on === 'browser' ? ' in the page' : v.hand_on ? ' on ' + esc(v.hand_on) : ''}</span>`
+        + (v.hand_on === 'browser' ? ` <a class="btn" href="/play/${encodeURIComponent(n)}">Open the screen</a>` : '')
+        + ` <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button>`
+      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window on your workstation at its own screen size with no input lock, the launcher open${heardHere ? '; its bot is paused first (Done resumes it)' : ''}">${heardHere ? 'Pause bot, play by hand' : 'Play by hand'}</button>`
+        // (user, 2026-12-12: or in the page, on the device asking; VMs with a VNC desktop: remote ones today)
+        + (remote ? ` <button data-vmhand="${esc(n)}" data-action="start" data-on="phone" title="the same, but played here in the page (this phone or browser) instead of a window on your workstation">${heardHere ? 'Pause bot, play on this phone' : 'Play on this phone'}</button>` : '');
     // shut a VM down cleanly / start it (user, 2026-12-04): no bot running in it (not even a diagnostic), nobody playing
     const vmJob = o.jobs.find(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state));
     const anyHeard = runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
@@ -928,6 +933,13 @@ async function load(force) {
   try { o = await (await fetch('/api/overview')).json(); }
   catch (e) { document.getElementById('updated').textContent = 'planner unreachable'; return; }
   const now = o.now;
+  // (Play on this phone pressed here: once the VM is ready, its screen opens)
+  const wantPlay = sessionStorage.getItem('playHere');
+  if (wantPlay) {
+    const pv = o.vms.find(v => v.name === wantPlay);
+    if (pv && pv.hand === 'playing' && pv.hand_on === 'browser') { sessionStorage.removeItem('playHere'); location.href = `/play/${encodeURIComponent(wantPlay)}`; return; }
+    if (!pv || (!pv.hand && !o.jobs.some(j => j.vm === wantPlay && ['queued', 'running'].includes(j.state)))) sessionStorage.removeItem('playHere');
+  }
   document.getElementById('setuplink').style.display = o.setup ? '' : 'none';
   document.getElementById('updated').textContent = 'Updated ' + new Date(now * 1000).toLocaleTimeString();
   document.getElementById('blackout').innerHTML = o.in_blackout.map(b =>

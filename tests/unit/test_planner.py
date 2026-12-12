@@ -1360,6 +1360,38 @@ class TestWatcher(unittest.TestCase):
         host = {h['name']: h for h in self.store.hosts()}['mac']
         self.assertIn('timed out', host['info']['error'])
 
+    def test_hand_play_screen_goes_to_a_workstation_or_the_page(self):
+        """user, 2026-12-12: Play by hand opens the screen on the person's
+        home workstation (a remote VM's own host shows it on its own display),
+        or in the page (Play on this phone); Done closes it where it went."""
+        from wizard_eyes.planner.jobs import BROWSER, Jobs, Refused, hand_on
+        self.store.save_host('mb', 'agent', {})
+        self.store.save_host('mac', 'ssh', {'driver': 'mb'})
+        self.store.save_vm('vm14', host='mac', state='running')
+        self.store.save_vm('vm1', state='running')
+        jobs = Jobs(self.store)
+        j = jobs.hand('vm14', 'start', 'Rob', 'mac')
+        self.assertEqual((j['host'], j['args']['screen_on']), ('mb', 'mac'))
+        self.assertEqual(hand_on(self.store, 'vm14'), 'mac')
+        self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
+        stop = jobs.hand('vm14', 'stop', 'Rob')
+        self.assertEqual(stop['args']['screen_on'], 'mac')
+        self.store._x("update jobs set state = 'done' where id = ?", (stop['id'],))
+        # this PC's own name: no screen_on (a window here, as before)
+        j = jobs.hand('vm14', 'start', 'me', 'mb')
+        self.assertNotIn('screen_on', j['args'])
+        self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
+        j = jobs.hand('vm14', 'start', 'me', BROWSER)
+        self.assertEqual(j['args']['screen_on'], BROWSER)
+        self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
+        # never another host's display, never this PC's VMs in the page (yet)
+        with self.assertRaises(Refused):
+            jobs.hand('vm14', 'start', 'me', 'robobutler')
+        with self.assertRaises(Refused):
+            jobs.hand('vm1', 'start', 'me', 'mac')
+        with self.assertRaises(Refused):
+            jobs.hand('vm1', 'start', 'me', BROWSER)
+
     def test_bots_place_and_lock(self):
         self.vbox.on = ['vm1', 'vm2']
         self.w.poll_vms()

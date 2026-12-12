@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -51,6 +51,8 @@ AGENT_POLL = 5.0
 """Seconds between an agent's polls (it's told in every answer)."""
 PAGE = Path(__file__).with_name('page.html')
 GUEST_PAGE = Path(__file__).with_name('guest.html')
+PLAY_PAGE = Path(__file__).with_name('play.html')
+NOVNC = Path(__file__).with_name('novnc')
 APP_DIR = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
     'wizard-eyes' / 'app'
 """Where the planner app's APK (planner.apk) and its version
@@ -147,6 +149,7 @@ def overview(store: PlannerStore) -> dict:
         # a remote host's VM driven from a PC (its agent runs the VM's jobs)
         v['driver'] = jobs_mod.driver_of(store, v['host'])
         # a person playing in it (Play by hand), bot or no bot
+        v['hand_on'] = jobs_mod.hand_on(store, v['name'])
         v['hand'] = jobs_mod.hand_state(store, v['name'],
                                         v['state'] == 'running')
     by_name = {r['name']: r for r in roles}
@@ -855,13 +858,26 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                                  expires_in=120)
         return await call(go)
 
+    def people():
+        return getattr(app.state, 'people', None)
+
+    def owner_screen(b: dict) -> Optional[str]:
+        """Where the owner's hand play shows (user, 2026-12-12): ``{"on":
+        "phone"}`` in the page on the device that asked; else their home
+        workstation (none set: this PC)."""
+        if b.get('on') == 'phone':
+            return jobs_mod.BROWSER
+        p = people()
+        return p.owner_workstation() if p else None
+
     @app.post('/api/vms/{vm}/hand/{action}')
     async def api_vm_hand(vm: str, action: str, request: Request):
         """Play by hand in any VM, a bot's home or not: start (VM on, its
         VPN, its window at its own screen size, the launcher) / stop
         ("Done": the window away, the VM runs on)"""
         b = await _body(request) or {}
-        return await call(jobs.hand, vm, action, by(request, b))
+        return await call(jobs.hand, vm, action, by(request, b),
+                          owner_screen(b))
 
     @app.post('/api/vms/{vm}/{action}')
     async def api_vm_action(vm: str, action: str, request: Request):
@@ -889,7 +905,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         """Play by hand in a bot's VM: start (VM, VPN, window, launcher;
         no input lock) / stop ("Done": window away, account lock let go)"""
         b = await _body(request) or {}
-        return await call(jobs.hand, vm, action, by(request, b))
+        return await call(jobs.hand, vm, action, by(request, b),
+                          owner_screen(b))
 
     @app.post('/api/roles/{role}/vpn/{action}')
     async def api_vpn(role: str, action: str, request: Request):
@@ -1056,6 +1073,9 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         roles = [r for r in (h or {}).get('roles') or []
                  if not farms_mod.is_diagnostic(store.role(r) or {})]
         return {'vm': vm, 'found': bool(v), 'vm_state': v.get('state'),
+                'host': v.get('host'), 'hand': o['hand'],
+                'hand_on': jobs_mod.hand_on(store, vm),
+                'remote': bool(jobs_mod.driver_of(store, v.get('host'))),
                 'account': o['account'], 'phase': o['phase'],
                 'headline': o['headline'], 'mood': o['mood'],
                 'line': o['line'], 'state': o['state'],
@@ -1068,13 +1088,39 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def guest_refused(request, e):
         return JSONResponse({'error': str(e)}, 403)
 
+    def guest_may_play(g: dict, vm: str) -> Optional[str]:
+        """Why the person may not play ``vm`` by hand, or None: only VMs on
+        their own home workstation (user, 2026-12-12)."""
+        ws = (g.get('workstation') or '').lower()
+        if not ws:
+            return 'no home workstation set for you (ask the farm owner)'
+        if ((store.vm(vm) or {}).get('host') or this_host).lower() != ws:
+            return f'{vm} is not on your workstation ({ws})'
+        return None
+
+    @app.post('/api/guest/vms/{vm}/hand/{action}')
+    async def api_guest_hand(vm: str, action: str, request: Request):
+        """Play by hand (start / stop) in one of the person's VMs on their
+        workstation: ``{"on": "phone"}`` in the page on the device that
+        asked, else on the workstation's own display."""
+        g = guest_vm(request, vm)
+        b = await _body(request) or {}
+        why = guest_may_play(g, vm)
+        if why:
+            raise GuestRefused(why)
+        on = jobs_mod.BROWSER if b.get('on') == 'phone' else g['workstation']
+        return await call(jobs.hand, vm, action, f"{g['name']} (guest)", on)
+
     @app.get('/api/guest/me')
     async def api_guest_me(request: Request):
         g = guest_of(request)
-        return {'name': g['name'], 'now': store.clock(),
+        bots = [await call(guest_bot, vm) for vm in g['vms']]
+        for b in bots:
+            b['can_play'] = guest_may_play(g, b['vm']) is None
+        return {'name': g['name'], 'workstation': g.get('workstation'),
+                'now': store.clock(),
                 'page_build': page_build(GUEST_PAGE),
-                'app_version': app_version(),
-                'bots': [await call(guest_bot, vm) for vm in g['vms']]}
+                'app_version': app_version(), 'bots': bots}
 
     @app.post('/api/guest/vms/{vm}/bot/{action}')
     async def api_guest_bot(vm: str, action: str, request: Request):
@@ -1113,6 +1159,97 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             return store.command(o['role'], name, None,
                                  by=f"{g['name']} (guest)", expires_in=120)
         return await call(go)
+
+    # --------------------- play by hand in the page (user, 2026-12-12)
+    # ("Play by hand on this phone": noVNC in the page, .vnc relays it; the
+    # same rules as Play by hand: a person's own key, a guest only their VMs
+    # on their workstation; and only while that hand play is on, in the page)
+    from starlette.staticfiles import StaticFiles
+    app.mount('/novnc', StaticFiles(directory=str(NOVNC)), name='novnc')
+
+    def ws_person(ws: WebSocket):
+        """'owner', a guest's entry, or None, from the websocket's key (the
+        page's cookie); the http gate doesn't see websockets."""
+        import secrets as _s
+        from .setup import COOKIE, from_this_pc, host_name, LOCAL_NAMES
+        given = ws.cookies.get(COOKIE) or ''
+        key = getattr(app.state, 'page_key', None)
+        if given and key and _s.compare_digest(given.encode(), key.encode()):
+            return 'owner'
+        p = people()
+        g = p.who(given) if (p and given) else None
+        if g:
+            return g
+        if not key and from_this_pc(ws.headers) and host_name(
+                ws.headers.get('host', '')) in LOCAL_NAMES:
+            return 'owner'          # (no setup page: this PC's own browser)
+        return None
+
+    def may_play_here(who, vm: str) -> Optional[str]:
+        v = store.vm(vm) or {}
+        if not who:
+            return 'no key'
+        if who != 'owner':
+            if vm not in who['vms']:
+                return f'{vm} is not one of yours'
+            why = guest_may_play(who, vm)
+            if why:
+                return why
+        if jobs_mod.driver_of(store, v.get('host')) != this_host:
+            return f'{vm} can only be played in its window'
+        if jobs_mod.hand_state(store, vm, v.get('state') == 'running') \
+                != 'playing' or jobs_mod.hand_on(store, vm) != jobs_mod.BROWSER:
+            return f'{vm} is not being played in the page now'
+        return None
+
+    @app.websocket('/api/vms/{vm}/vnc')
+    async def vm_vnc(ws: WebSocket, vm: str):
+        from .setup import host_name
+        from . import vnc as vnc_mod
+        from .. import wincred
+        origin = ws.headers.get('origin', '')
+        if origin and host_name(origin.split('://', 1)[-1]) != host_name(
+                ws.headers.get('host', '')):
+            await ws.close(code=4403)       # (another site's page)
+            return
+        why = await call(may_play_here, ws_person(ws), vm)
+        if why:
+            await ws.close(code=4403, reason=why[:120])
+            return
+        await ws.accept()
+
+        def connect():
+            link = vnc_mod.ServerLink(remote_host_of(vm) or {})
+            pw = wincred.read(f'wizard-eyes/vnc/{vm}')
+            if not pw:
+                raise vnc_mod.VncError(f'no VNC password stored for {vm}')
+            try:
+                link.login(pw)
+            except Exception:
+                link.close()
+                raise
+            return link
+        try:
+            link = await call(connect)
+        except Exception as e:
+            await ws.close(code=4500, reason=str(e)[:120])
+            return
+        store.event('hand', vm, 'played in the page: screen opened')
+        try:
+            await vnc_mod.bridge(ws, link)
+        except Exception:
+            pass
+        finally:
+            link.close()
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    @app.get('/play/{vm}', response_class=HTMLResponse)
+    async def play_page(vm: str):
+        return HTMLResponse(PLAY_PAGE.read_text('utf-8'),
+                            headers={'Cache-Control': 'no-cache'})
 
     @app.get('/', response_class=HTMLResponse)
     async def page(request: Request):

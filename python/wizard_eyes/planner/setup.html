@@ -438,16 +438,25 @@ function vmBoxes(name, chosen) {
   return people.vms.map(v => `<label class="detail"><input type="checkbox" data-pvm="${esc(name)}" value="${esc(v.name)}"${chosen.includes(v.name) ? ' checked' : ''}>
     ${esc(v.name)}${v.account ? ' (' + esc(v.account) + ')' : ''}${v.host ? ' on ' + esc(v.host) : ''}</label>`).join(' ');
 }
+function stationSel(attr, chosen) {
+  return `<label class="detail">home workstation <select ${attr}>` + ['', ...people.workstations].map(w =>
+    `<option value="${esc(w)}"${(chosen || '') === w ? ' selected' : ''}>${w ? esc(w) : '(none: no hand play)'}</option>`).join('') + '</select></label>';
+}
 function renderPeople() {
   const here = state && state.credentials_here;
-  let html = people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
+  let html = `<div class="item"><div class="row"><span class="name">You (the owner)</span>
+      ${stationSel('data-owner-ws', people.owner_workstation).replace('<option value="">(none: no hand play)</option>', '')}</div>
+      <div class="detail">Play by hand opens a VM's screen here (any VM: a remote one through VNC); "on this phone" plays it in the page.</div></div>`;
+  html += people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
       <span class="detail">${p.seen ? 'last here ' + esc(new Date(p.seen.at * 1000).toLocaleString()) : 'not here yet'}</span></div>
+      <div class="row">${stationSel(`data-pws="${esc(p.name)}"`, p.workstation)}
+      <span class="detail">they play by hand only their VMs on it</span></div>
       <div class="row">${vmBoxes(p.name, p.vms)}</div>
       <div class="row"><button data-psave="${esc(p.name)}">Save VMs</button>
       ${here ? `<button data-pkey="${esc(p.name)}">New link</button>` : ''}
       <button data-premove="${esc(p.name)}">Remove</button></div></div>`).join('');
   if (here) html += `<div class="item"><div class="row"><span class="name">Add a person</span>
-      <input id="pname" placeholder="name" maxlength="32"></div>
+      <input id="pname" placeholder="name" maxlength="32"> ${stationSel('id="pws"', '')}</div>
       <div class="row">${vmBoxes('', [])}</div>
       <div class="row"><button class="main" id="padd">Add + make their link</button></div></div>`;
   else html += '<div class="detail">Add a person or make a new link on the farm PC.</div>';
@@ -462,7 +471,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b || !$('people').contains(b)) return;
   try {
     if (b.id === 'padd') {
-      peopleLink = await api('/api/setup/person-add', {name: $('pname').value.trim(), vms: chosenVms('')});
+      peopleLink = await api('/api/setup/person-add', {name: $('pname').value.trim(), vms: chosenVms(''), workstation: $('pws').value});
     } else if (b.dataset.psave !== undefined) {
       await api('/api/setup/person-vms', {name: b.dataset.psave, vms: chosenVms(b.dataset.psave)});
     } else if (b.dataset.pkey) {
@@ -473,6 +482,15 @@ document.addEventListener('click', async (e) => {
       await api('/api/setup/person-remove', {name: b.dataset.premove});
       if (peopleLink && peopleLink.name === b.dataset.premove) peopleLink = null;
     } else return;
+  } catch (err) { alert(err.message); }
+  loadPeople();
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target; if (!$('people').contains(t)) return;
+  try {
+    if (t.dataset.pws !== undefined) await api('/api/setup/person-workstation', {name: t.dataset.pws, workstation: t.value});
+    else if (t.hasAttribute('data-owner-ws')) await api('/api/setup/owner-workstation', {workstation: t.value});
+    else return;
   } catch (err) { alert(err.message); }
   loadPeople();
 });

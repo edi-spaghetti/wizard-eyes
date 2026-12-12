@@ -77,6 +77,18 @@ KINDS = {
 HAND_KINDS = ('hand_start', 'hand_stop')
 
 
+BROWSER = 'browser'
+"""A hand play's screen in the planner page itself (the phone's Play by hand
+on this phone, user 2026-12-12), not a window on a workstation."""
+
+
+def hand_on(store: PlannerStore, vm: str) -> Optional[str]:
+    """Where the newest hand play's screen went: a host, 'browser', or None
+    (the agent's own PC)."""
+    j = store.last_job(vm, ('hand_start',))
+    return ((j or {}).get('args') or {}).get('screen_on')
+
+
 def hand_state(store: PlannerStore, vm: str,
                running: Optional[bool] = None) -> Optional[str]:
     """Whether a person plays in ``vm`` (its newest hand-play job):
@@ -462,7 +474,8 @@ class Jobs:
         return next((lk for lk in self.store.locks()
                      if lk['vm'] == vm and lk['role'] == HAND), None)
 
-    def hand(self, vm: str, action: str, by: str = '') -> dict:
+    def hand(self, vm: str, action: str, by: str = '',
+             screen_on: Optional[str] = None) -> dict:
         """Play by hand in a VM (``start``): the VM started, its VPN up, its
         window shown on the PC at the VM's own screen size with no input
         lock, the launcher open; a bot's account locked to the VM for the
@@ -482,6 +495,27 @@ class Jobs:
         if v['template']:
             raise Refused(f'{vm} is a template')
         h = self.store.home(vm)
+        # where its screen goes (user, 2026-12-12: the person's home
+        # workstation): the agent's own PC (none given), or a remote VM's own
+        # host, its display; Done closes it where Play by hand opened it
+        driver = self.pick_host(vm=vm)
+        if action == 'stop':
+            last = self.store.last_job(vm, ('hand_start',))
+            screen_on = ((last or {}).get('args') or {}).get('screen_on')
+        elif screen_on and screen_on.lower() == driver.lower():
+            screen_on = None
+        elif screen_on == BROWSER:
+            # (played in the page, on the person's phone: VNC through the
+            # planner, so for VMs with a VNC desktop: remote Lima VMs today)
+            if not driver_of(self.store, v.get('host')):
+                raise Refused(f'{vm} can only be played in its window for '
+                              'now (in the page: VMs on a remote host)')
+        elif screen_on and (screen_on.lower() != (v.get('host') or '').lower()
+                            or not driver_of(self.store, v.get('host'))):
+            raise Refused(f"{vm}'s screen can't be shown on {screen_on}: only "
+                          f"on {driver}" + (f" or on {v['host']}"
+                                            if v.get('host') else ''))
+        where = {'screen_on': screen_on} if screen_on else {}
         if action == 'start':
             if h and (h.get('phase') or 'bot') in ('retired', 'banned'):
                 raise Refused(f"{vm}'s bot is {h['phase']}")
@@ -490,18 +524,17 @@ class Jobs:
                 raise Refused(f'{vm}: hand play is {now} (a job is open)')
             self._busy(vm)
         if not h:
-            args = {'vm': vm}
+            args = {'vm': vm, **where}
             if action == 'start':
                 args.update(self._pause_for_hand(vm, by))
                 self.store.event('hand', vm, f'hand play asked, no bot '
                                  f'({by or "?"})')
-            return self._queue(f'hand_{action}', args,
-                               self.pick_host(vm=vm), by)
+            return self._queue(f'hand_{action}', args, driver, by)
         f = next((f for f in self.store.farms() if f['name'] == h['farm']),
                  None)
         if not f:
             raise Refused(f"no farm {h['farm']}")
-        args = {'vm': vm, 'farm': f['folder']}
+        args = {'vm': vm, 'farm': f['folder'], **where}
         if action == 'start':
             if h.get('account'):
                 lock = next((lk for lk in self.store.locks()
@@ -515,8 +548,10 @@ class Jobs:
                 except LockConflict as e:
                     raise Refused(str(e))
             args.update(self._pause_for_hand(vm, by))
-            self.store.event('hand', vm, f'hand play asked ({by or "?"})')
-        return self._queue(f'hand_{action}', args, self.pick_host(vm=vm), by)
+            self.store.event('hand', vm, f'hand play asked ({by or "?"})'
+                             + (f', its screen on {screen_on}'
+                                if screen_on else ''))
+        return self._queue(f'hand_{action}', args, driver, by)
 
     def _pause_for_hand(self, vm: str, by: str) -> dict:
         """Hand play over a running bot pauses it (user, 2026-12-04): a

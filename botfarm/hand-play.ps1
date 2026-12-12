@@ -1,4 +1,4 @@
-<#
+﻿<#
 Play by hand in a bot's VM (the planner page's "Play by hand" / "Done" buttons; the host agent runs it for the
 planner's hand_start / hand_stop jobs; fine by hand too):
 
@@ -24,7 +24,10 @@ param([Parameter(Mandatory)][string]$Vm,
       [string]$Farm,
       # the planner paused a bot here for this: a quick look or fix (user, 2026-12-04), so the bot's RuneLite
       # profile stays; without one the hand-play profile "good" is made RuneLite's next
-      [switch]$BotPaused)
+      [switch]$BotPaused,
+      # whose screen: the host the person plays at (their home workstation, user 2026-12-12); a remote VM's own
+      # host shows it on its own display (Screen Sharing), this PC (default) in a window here
+      [string]$ScreenOn)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\BotFarm.psm1') -Force
 
@@ -32,6 +35,16 @@ function Say($text) { [Console]::Out.WriteLine(('{0} {1}' -f (Get-Date -Format '
 
 function Get-VmWindowProcess { Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Vm *" } }
 $remote = Get-VmHost $Vm     # (a VM on another computer: its screen comes through VNC, remote-screen.ps1)
+$onHost = $false             # (its screen on its own host's display, for the person there)
+$inPage = $ScreenOn -eq 'browser'   # (played in the planner page on the person's phone: no window anywhere)
+if ($inPage -and -not $remote) { Say "FAILED $Vm can only be played in its window for now (in the page: VMs on a remote host)"; exit 1 }
+if ($ScreenOn -and -not $inPage -and $ScreenOn -ne $env:COMPUTERNAME) {
+    if (-not $remote -or $remote.Name -ne $ScreenOn) {
+        Say "FAILED ${Vm}'s screen can only be shown on this PC$(if ($remote) { " or on $($remote.Name)" }), not on $ScreenOn"
+        exit 1
+    }
+    $onHost = $true
+}
 
 try {
     $fm = $null; $role = $null
@@ -51,6 +64,11 @@ try {
     }
     if (Test-VmTemplate $Vm) { throw "$Vm is a template: never start it" }
 
+    if ($Action -eq 'stop' -and $inPage) { Say "OK $Vm is no longer played in the page; the VM runs on"; exit }
+    if ($Action -eq 'stop' -and $onHost) {
+        if (Close-ScreenOnHost $Vm) { Say "OK $Vm's screen is closed on $($remote.Name); the VM runs on" } else { Say "OK $Vm's screen is already closed on $($remote.Name)" }
+        exit
+    }
     if ($Action -eq 'stop' -and $remote) {
         if (Close-RemoteScreen $Vm) { Say "OK $Vm's screen is closed; the VM runs on" } else { Say "OK $Vm's screen is already closed" }
         exit
@@ -124,6 +142,12 @@ try {
     foreach ($l in $locks) { Stop-Process -Id $l.ProcessId -Force -ErrorAction SilentlyContinue }
     if ($locks) { Say 'input lock taken off'; Start-Sleep 1 }    # (its mutex let go before the new one starts)
 
+    if ($inPage) {
+        Say "$Vm's screen is played in the planner page ($((Get-VmVideoMode $Vm) -join 'x'))"
+    } elseif ($onHost) {
+        Show-ScreenOnHost $Vm
+        Say "$Vm's screen is open on $($remote.Name)'s own display (Screen Sharing, $((Get-VmVideoMode $Vm) -join 'x'))"
+    } else {
     Show-VmWindow $Vm
     if ($remote) { Say "$Vm's screen is open on this PC (VNC through $($remote.Name), $((Get-VmVideoMode $Vm) -join 'x'))" }
     else { Say "$Vm's window is open ($((Get-VmVideoMode $Vm) -join 'x'))" }
@@ -133,6 +157,7 @@ try {
     Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
         '-File', (Join-Path $PSScriptRoot 'vm\vm-lock.ps1'), '-Name', $Vm, '-Unlocked'
     Say 'overlay on its window (unlocked)'
+    }
 
     if ($script:noVpn) {
         Say "OK $Vm's desktop is yours (no VPN, no launcher opened): press Done on the planner page when you've finished"

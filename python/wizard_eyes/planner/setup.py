@@ -933,7 +933,9 @@ calls (``POST /api/guest/vms/<vm>/...``, checked again there)."""
 
 def guest_may(method: str, path: str) -> bool:
     return ((method, path) in GUEST_PAGES
-            or (method == 'POST' and path.startswith('/api/guest/vms/')))
+            or (method == 'POST' and path.startswith('/api/guest/vms/'))
+            # (playing in the page: its viewer; the websocket checks itself)
+            or (method == 'GET' and path.startswith(('/novnc/', '/play/'))))
 
 
 def add_setup_routes(app, wizard: Wizard, key: str,
@@ -953,6 +955,7 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     from .people import People
     people = people if people is not None else People(PEOPLE_FILE)
     app.state.people = people
+    app.state.page_key = key
 
     def public() -> set:
         return extra | wizard.public_hosts
@@ -1162,10 +1165,17 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             vms = [{'name': v['name'], 'host': v.get('host'),
                     'account': (homes.get(v['name']) or {}).get('account')}
                    for v in st.vms() if not v.get('template')]
-        return {'ok': True, 'people': people.list(), 'vms': vms}
+        import socket
+        here = socket.gethostname().lower()
+        stations = [here] + ([h['name'] for h in st.hosts()
+                              if h['kind'] == 'ssh'] if st is not None else [])
+        return {'ok': True, 'people': people.list(), 'vms': vms,
+                'workstations': stations, 'this_pc': here,
+                'owner_workstation': people.owner_workstation() or here}
 
     def person_add(b: Dict) -> Dict:
-        k = people.add(b.get('name'), b.get('vms') or [])
+        k = people.add(b.get('name'), b.get('vms') or [],
+                       b.get('workstation'))
         try:
             return {'ok': True, 'name': b['name'], **guest_link(k)}
         except ValueError as e:
@@ -1213,6 +1223,12 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             b['name'], b.get('vms') or [])}),
         'person-remove': (False, lambda b: (people.remove(b['name']),
                                             {'ok': True})[1]),
+        'person-workstation': (False, lambda b: {
+            'ok': True, 'person': people.set_workstation(
+                b['name'], b.get('workstation'))}),
+        'owner-workstation': (False, lambda b: (
+            people.set_owner_workstation(b.get('workstation')),
+            {'ok': True})[1]),
     }
     app.state.wizard = wizard
 

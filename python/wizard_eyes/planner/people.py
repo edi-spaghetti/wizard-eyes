@@ -36,26 +36,59 @@ class People:
         self._noted: Dict[str, float] = {}
 
     # ------------------------------------------------------------ the file
-    def _read(self) -> List[dict]:
+    def _file(self) -> dict:
         try:
             d = json.loads(self.path.read_text('utf-8'))
         except (OSError, ValueError):
-            return []
-        people = d.get('people') if isinstance(d, dict) else None
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def _read(self) -> List[dict]:
+        people = self._file().get('people')
         return [p for p in people or [] if isinstance(p, dict)
                 and p.get('name') and p.get('key_sha256')]
 
-    def _write(self, people: List[dict]):
+    def _write(self, people: List[dict], owner: Optional[dict] = None):
+        d = self._file()
+        d['people'] = people
+        if owner is not None:
+            d['owner'] = owner
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix('.tmp')
-        tmp.write_text(json.dumps({'people': people}, indent=2), 'utf-8')
+        tmp.write_text(json.dumps(d, indent=2), 'utf-8')
         tmp.replace(self.path)
 
     @staticmethod
     def _view(p: dict) -> dict:
         """A person as the setup page shows them (never the key's hash)."""
         return {'name': p['name'], 'vms': list(p.get('vms') or []),
+                'workstation': p.get('workstation'),
                 'made': p.get('made'), 'seen': p.get('seen')}
+
+    # ------------------------------------------------- home workstations
+    # (user, 2026-12-12: each person sets the computer they sit at; Play by
+    # hand opens the VM's screen there. A guest plays only VMs on their own
+    # workstation; the owner plays anywhere, from theirs.)
+    def owner_workstation(self) -> Optional[str]:
+        return (self._file().get('owner') or {}).get('workstation')
+
+    def set_owner_workstation(self, host: Optional[str]):
+        host = self._check_host(host)
+        with self._lock:
+            self._write(self._read(), {'workstation': host})
+
+    @staticmethod
+    def _check_host(host) -> Optional[str]:
+        if host in (None, ''):
+            return None
+        if not isinstance(host, str) or not re.match(r'^[\w.-]{1,64}$', host):
+            raise ValueError('bad workstation name')
+        return host.lower()
+
+    def set_workstation(self, name: str, host: Optional[str]) -> dict:
+        host = self._check_host(host)
+        return self._edit(name, lambda p: (p.__setitem__('workstation', host),
+                                           self._view(p))[1])
 
     # ------------------------------------------------------------- reading
     def list(self) -> List[dict]:
@@ -82,15 +115,18 @@ class People:
             raise ValueError('bad VM name')
         return sorted(set(vms))
 
-    def add(self, name: str, vms: Iterable[str]) -> str:
+    def add(self, name: str, vms: Iterable[str],
+            workstation: Optional[str] = None) -> str:
         """A new person; returns their key (shown once)."""
         vms = self._check(name, vms)
+        workstation = self._check_host(workstation)
         key = secrets.token_urlsafe(24)
         with self._lock:
             people = self._read()
             if any(p['name'].lower() == name.lower() for p in people):
                 raise ValueError(f'{name} is already a person here')
             people.append({'name': name, 'vms': vms,
+                           'workstation': workstation,
                            'key_sha256': _hash(key), 'made': time.time(),
                            'seen': None})
             self._write(people)

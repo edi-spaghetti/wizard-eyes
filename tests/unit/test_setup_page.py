@@ -230,6 +230,7 @@ class TestRoutes(WizardCase):
         from wizard_eyes.planner.store import PlannerStore
         store = PlannerStore(os.path.join(self.dir, 'p.sqlite'))
         self.addCleanup(store.close)
+        self.store = store
         app = create_app(store, token='bot-token')
         from wizard_eyes.planner.people import People
         self.people = People(Path(self.dir, 'people.json'))
@@ -491,6 +492,54 @@ class TestRoutes(WizardCase):
         self.assertEqual(self.call('GET', '/', host=ts, cookie=cookie)[0], 403)
         self.assertEqual(self.call('GET', '/?k=' + guest, host=ts)[0], 403)
 
+    def test_a_guest_plays_only_on_their_workstation(self):
+        self.store.save_host('mac', 'ssh', {'driver': 'nobody'})
+        self.store.save_vm('vm14', host='mac', state='running')
+        self.store.save_vm('vm15', host='robobutler', state='running')
+        guest = self.people.add('Rob', ['vm14', 'vm15'])
+        c = 'we_page_key=' + guest
+        status, r, _ = self.call('POST', '/api/guest/vms/vm14/hand/start', {}, cookie=c)
+        self.assertEqual((status, r['error']), (403, 'no home workstation set for you (ask the farm owner)'))
+        self.people.set_workstation('Rob', 'mac')
+        status, r, _ = self.call('POST', '/api/guest/vms/vm15/hand/start', {}, cookie=c)
+        self.assertEqual((status, r['error']), (403, 'vm15 is not on your workstation (mac)'))
+        _, me, _ = self.call('GET', '/api/guest/me', cookie=c)
+        self.assertEqual({b['vm']: b['can_play'] for b in me['bots']},
+                         {'vm14': True, 'vm15': False})
+        # on his workstation: the job is asked for (no agent here to take it)
+        status, r, _ = self.call('POST', '/api/guest/vms/vm14/hand/start',
+                                 {'on': 'phone'}, cookie=c)
+        self.assertEqual(status, 409)
+        self.assertIn('agent', r['error'])
+
+    def test_the_page_vnc_needs_a_key_and_a_hand_play_in_the_page(self):
+        try:
+            from websockets.sync.client import connect
+            from websockets.exceptions import ConnectionClosed, InvalidStatus
+        except ImportError:
+            self.skipTest('no websockets here')
+        self.store.save_vm('vm14', host='mac', state='running')
+        url = f'ws://127.0.0.1:{self.port}/api/vms/vm14/vnc'
+
+        def closed_with(**kw):
+            try:
+                with connect(url, **kw) as ws:
+                    ws.recv(timeout=5)
+            except ConnectionClosed as e:
+                return e.rcvd.code if e.rcvd else None
+            except InvalidStatus as e:
+                return e.response.status_code
+            return 'open'
+        self.assertIn(closed_with(), (4403, 403))
+        guest = self.people.add('Rob', ['vm14'], 'mac')
+        self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=' + guest}), (4403, 403))
+        self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=sekrit'}), (4403, 403))
+        self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=sekrit',
+                                                      'Origin': 'https://evil.example'}), (4403, 403))
+        # the viewer's files reach a guest; the setup page doesn't
+        self.assertEqual(self.call('GET', '/novnc/core/rfb.js', cookie='we_page_key=' + guest)[0], 200)
+        self.assertEqual(self.call('GET', '/play/vm14', cookie='we_page_key=' + guest)[0], 200)
+
     def test_people_made_on_this_pc_only(self):
         self.w.phone = {'url': 'https://planner.example.ts.net:8443'}
         ts = {'host': 'planner.example.ts.net', 'key': 'sekrit'}
@@ -538,6 +587,7 @@ class TestPeople(TestCase):
         k = self.p.add('Rob', ['vm14', 'vm14'])
         self.assertNotIn(k, self.path.read_text())
         self.assertEqual(self.p.who(k), {'name': 'Rob', 'vms': ['vm14'],
+                                         'workstation': None,
                                          'made': mock.ANY, 'seen': None})
         self.assertIsNone(self.p.who(k + 'x'))
         self.assertIsNone(self.p.who(''))
@@ -553,6 +603,18 @@ class TestPeople(TestCase):
             self.p.add('rob', [])
         with self.assertRaises(KeyError):
             self.p.remove('Al')
+
+    def test_workstations(self):
+        self.assertIsNone(self.p.owner_workstation())
+        self.p.set_owner_workstation('MotherBear')
+        k = self.p.add('Rob', ['vm14'], 'mac-mini')
+        self.assertEqual(self.p.who(k)['workstation'], 'mac-mini')
+        self.assertEqual(self.p.owner_workstation(), 'motherbear')
+        self.p.set_workstation('Rob', '')
+        self.assertIsNone(self.p.who(k)['workstation'])
+        self.assertEqual(self.p.owner_workstation(), 'motherbear')
+        with self.assertRaises(ValueError):
+            self.p.set_workstation('Rob', 'a b')
 
     def test_new_key_and_seen(self):
         old = self.p.add('Rob', ['vm14'])
