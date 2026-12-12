@@ -201,10 +201,38 @@ def overview(store: PlannerStore) -> dict:
             'vms': list(vms.values()),
             'hosts': [{**h, 'capacity': capacity_mod.room(h['info'])}
                       for h in store.hosts()],
+            'kept_vpns': kept_vpns(),
             'locks': store.locks(), 'blackouts': store.blackouts(now - 86400),
             'in_blackout': store.in_blackout(now),
             'jobs': store.jobs(20),
             'events': store.events(limit=50)}
+
+
+KEPT_VPN_FILE = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / \
+    'wizard-eyes' / 'vpn-kept.json'
+
+
+def kept_vpns() -> list:
+    """VPN configs kept from deleted VMs (vm-delete.ps1 -KeepVpn), for a
+    new VM to take over: ``[{vm, server, kept}]``."""
+    try:
+        d = json.loads(KEPT_VPN_FILE.read_text('utf-8-sig'))
+    except (OSError, ValueError):
+        return []
+    kept = d.get('kept') if isinstance(d, dict) else None
+    if isinstance(kept, dict):
+        kept = [kept]
+    return [{'vm': str(k.get('vm')), 'server': k.get('server'),
+             'kept': k.get('kept')} for k in kept or []
+            if isinstance(k, dict) and k.get('vm')]
+
+
+def has_vpn_config(vm: str) -> bool:
+    try:
+        from .. import wincred
+        return bool(wincred.read_entry(f'wizard-eyes/vpn/{vm}'))
+    except OSError:
+        return False
 
 
 def _clock(at: Optional[float]) -> Optional[str]:
@@ -607,14 +635,34 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_bots():
         return (await call(overview, store))['bots']
 
-    def build_bot(vm: str) -> dict:
+    def build_bot(vm: str, vpn_from: Optional[str] = None,
+                  by: str = '') -> dict:
         """Set its VM up: the setup page (this PC's setup.ps1 steps: the
         VM, its VPN, the email + Jagex account made by hand, the character
-        name), focused on this bot. Windows or Linux VMs; remote hosts: not
-        yet."""
+        name), focused on this bot. Windows or Linux VMs. A bot on a remote
+        host (a Mac): a lima_create job instead, its VPN config stored first
+        or ``vpn_from`` a deleted VM's kept one (user, 2026-12-12)."""
         h = store.home(vm)
         if not h:
             raise farms_mod.FarmEditRefused(f'no bot lives in {vm}')
+        if h.get('host') and jobs_mod.driver_of(store, h['host']):
+            if (h.get('vm_type') or 'windows') != 'linux':
+                raise farms_mod.FarmEditRefused(
+                    f"{h['host']} runs Linux VMs only: set {vm}'s type to "
+                    'linux')
+            if not vpn_from and not has_vpn_config(vm):
+                raise farms_mod.FarmEditRefused(
+                    f'{vm} has no VPN config: pick a kept one, or enter it '
+                    'on the setup page first')
+            if vpn_from and vpn_from not in {k['vm'] for k in kept_vpns()}:
+                raise farms_mod.FarmEditRefused(
+                    f'no kept VPN config of {vpn_from}')
+            farm = next((f['name'] for f in store.farms()
+                         if f['name'] == h['farm']), None)
+            job = jobs.create_remote_vm(vm, h['host'], farm, by,
+                                        vpn_from=vpn_from)
+            store.event('bot', vm, f"VM being built on {h['host']}")
+            return {'bot': h, 'job': job}
         if (h.get('vm_type') or 'windows') not in farms_mod.BUILT_VM_TYPES:
             raise farms_mod.FarmEditRefused(
                 f"{h['vm_type']} VMs can't be built yet (a {h['vm_type']} "
@@ -646,7 +694,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 store, b.get('vm'), b.get('farm'),
                 **{k: b[k] for k in BOT_FIELDS if k in b})
             if b.get('build'):
-                return {**bot, **build_bot(bot['vm'])}
+                return {**bot, **build_bot(bot['vm'], b.get('vpn_from') or
+                                           None, by(request, b))}
             return bot
         return await call(go)
 
@@ -659,8 +708,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             store, vm, b.get('to'), b.get('farm'), app.state.claims))
 
     @app.post('/api/bots/{vm}/build')
-    async def api_build_bot(vm: str):
-        return await call(build_bot, vm)
+    async def api_build_bot(vm: str, request: Request):
+        b = await _body(request) or {}
+        return await call(build_bot, vm, b.get('vpn_from') or None,
+                          by(request, b))
 
     @app.patch('/api/bots/{vm}')
     async def api_set_bot(vm: str, request: Request):
@@ -891,7 +942,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 raise CoordinationError(f'type {vm} to confirm: it is '
                                         'deleted for good')
             return await call(jobs.decommission, vm, str(b.get('reason')),
-                              by(request, b))
+                              by(request, b), bool(b.get('keep_vpn')))
         if action == 'provision':
             return await call(jobs.provision_vm, vm, b.get('farm'),
                               by(request, b), _code(b))

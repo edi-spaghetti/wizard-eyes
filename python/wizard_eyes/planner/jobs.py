@@ -12,10 +12,11 @@ kind            args                     runs (engine ``botfarm\\``)
 build_template  vm, farm                 vm\\new-bot-vm.ps1 -Template (~60 min)
 clone_vm        vm, template, farm       vm\\new-bot-vm.ps1 -CloneFrom (~9 min)
 provision_vm    vm, farm                 vm\\new-bot-vm.ps1 (repos, venv again)
+lima_create     vm, host, farm           vm\\new-lima-vm.ps1 (a Linux VM on a remote host)
 deploy_vm       vm, farm                 vm\\deploy-vm.ps1 (committed HEAD in)
 vm_start        vm                       vm-control.ps1 -Action start
 vm_stop         vm                       vm-control.ps1 -Action stop
-vm_delete       vm[, account]            vm-delete.ps1 (decommission: for good)
+vm_delete       vm[, account, keep_vpn]  vm-delete.ps1 (decommission: for good)
 vpn_up          role, vm, farm           vpn.ps1 -Action up
 vpn_down        role, vm, farm           vpn.ps1 -Action down
 bot_start       role, vm, farm           bot-control.ps1 -Action start -Vm
@@ -62,10 +63,11 @@ KINDS = {
     'build_template': ('vm', 'farm'),
     'clone_vm': ('vm', 'template', 'farm'),
     'provision_vm': ('vm', 'farm'),
+    'lima_create': ('vm', 'host', 'farm'),    # (+ vpn_from)
     'deploy_vm': ('vm', 'farm'),
     'vm_start': ('vm',),
     'vm_stop': ('vm',),
-    'vm_delete': ('vm',),     # (+ account, forget_account, farm_name)
+    'vm_delete': ('vm',),     # (+ account, forget_account, farm_name, keep_vpn)
     'vpn_up': ('role', 'vm', 'farm'),
     'vpn_down': ('role', 'vm', 'farm'),
     'bot_start': ('role', 'vm', 'farm'),
@@ -194,7 +196,8 @@ class Jobs:
 
     def _busy(self, vm: str):
         for j in self.store.jobs(open_only=True, vm=vm):
-            if j['kind'] in ('build_template', 'clone_vm', 'provision_vm'):
+            if j['kind'] in ('build_template', 'clone_vm', 'provision_vm',
+                             'lima_create'):
                 raise Refused(f"{vm} is being built (job {j['id']})")
 
     # -------------------------------------------------------------- VMs
@@ -230,6 +233,35 @@ class Jobs:
                                         'farm': f['folder'],
                                         **self._code(f, code)},
                            self.pick_host(host, template), by)
+
+    def create_remote_vm(self, name: str, host: str,
+                         farm: Optional[str] = None, by: str = '',
+                         code: Optional[dict] = None,
+                         vpn_from: Optional[str] = None) -> dict:
+        """A new Linux VM on a remote host driven over SSH (a Mac with Lima:
+        vm\\new-lima-vm.ps1, run by the host's driver's agent). Its VPN
+        config must be stored first, or ``vpn_from`` names a deleted VM's
+        kept one."""
+        name = check_name('VM', name)
+        v = self._vm(name, must_exist=False)
+        if v and v['state'] != 'missing':
+            raise Refused(f'{name} already exists')
+        driver = driver_of(self.store, host)
+        if not driver:
+            raise Refused(f'{host} is not a remote host this planner drives')
+        if vpn_from:
+            vpn_from = check_name('VM', vpn_from)
+            old = self._vm(vpn_from, must_exist=False)
+            if old and old['state'] not in ('missing', None):
+                raise Refused(f'{vpn_from} still exists: its VPN config is '
+                              'its own')
+        for j in self.store.jobs(open_only=True, vm=name):
+            raise Refused(f"{name} has a job open ({j['kind']} {j['id']})")
+        f = self.farm(farm)
+        return self._queue('lima_create', {
+            'vm': name, 'host': host, 'farm': f['folder'],
+            **({'vpn_from': vpn_from} if vpn_from else {}),
+            **self._code(f, code)}, self.pick_host(driver), by)
 
     def build_template(self, name: str, farm: Optional[str] = None,
                        host: Optional[str] = None, by: str = '',
@@ -290,7 +322,8 @@ class Jobs:
         return self._queue(f'vm_{action}', {'vm': name},
                            self.pick_host(vm=name), by)
 
-    def decommission(self, name: str, reason: str, by: str = '') -> dict:
+    def decommission(self, name: str, reason: str, by: str = '',
+                     keep_vpn: bool = False) -> dict:
         """A VM and its bot's account done with for good (user, 2026-12-03):
         ``reason`` ``banned`` or ``retired``. The bot's phase is set to it
         now (no script starts meanwhile); the job shuts the VM down, deletes
@@ -313,7 +346,7 @@ class Jobs:
         for j in self.store.jobs(open_only=True, vm=name):
             raise Refused(f"{name} has a job open ({j['kind']} {j['id']})")
         host = self.pick_host(vm=name)
-        args = {'vm': name}
+        args = {'vm': name, **({'keep_vpn': True} if keep_vpn else {})}
         h = self.store.home(name)
         if h:
             if h.get('account'):
@@ -628,8 +661,12 @@ class Jobs:
                                template=kind == 'build_template')
             self.store.event('vm', vm, 'built' if kind == 'build_template'
                              else f"cloned from {args.get('template')}")
+        if kind == 'lima_create' and ok:
+            self.store.save_vm(vm, host=args.get('host'))
+            self.store.event('vm', vm, f"built on {args.get('host')}")
         code = (job['result'] or {}).get('code') if ok else None
-        if code and kind in ('clone_vm', 'provision_vm', 'deploy_vm'):
+        if code and kind in ('clone_vm', 'provision_vm', 'deploy_vm',
+                             'lima_create'):
             self.store.set_vm_code(vm, code)
             self.store.event('code', vm, code_mod.label(code))
         elif kind == 'bot_stop' and ok:

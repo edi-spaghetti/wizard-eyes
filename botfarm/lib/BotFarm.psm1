@@ -1016,6 +1016,42 @@ function Copy-LinuxScript([string]$Vm, [string]$Name) {
     "$drop/$Name"
 }
 
+# The engine and the farm's repo into a Linux VM at the chosen commits (git bundles from this PC: the VM needs no
+# GitHub login), the read-only R2 config, then the engine's Linux setup (vm\linux\guest-linux-provision.sh).
+# Local (VirtualBox) or remote (Lima) VMs alike. Returns the code put in ({engine, farm}). Inside Use-VmPassword.
+function Invoke-LinuxProvision([string]$Vm, $Fm, [string]$EngineRef, [string]$FarmRef, [scriptblock]$Say = { param($t) Write-Host $t }) {
+    $drop = Get-GuestDrop $Vm
+    $stage = Join-Path $env:TEMP "botfarm-vm-$PID"
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    $remotes = [ordered]@{}
+    $code = Get-FarmCode $Fm $EngineRef $FarmRef
+    foreach ($r in @(@{ Dir = $Fm.Engine; Code = $code.engine }, @{ Dir = $Fm.Repo; Code = $code.farm })) {
+        $leaf = Split-Path $r.Dir -Leaf
+        $tmp = "botfarm-provision-$PID"
+        git -C $r.Dir branch -f -q $tmp $r.Code.commit
+        $refs = @($tmp, 'HEAD')
+        git -C $r.Dir show-ref -q --verify refs/heads/main
+        if ($LASTEXITCODE -eq 0) { $refs += 'main' }
+        try {
+            git -C $r.Dir bundle create -q (Join-Path $stage "$leaf.bundle") @refs
+            if ($LASTEXITCODE -ne 0) { throw "git bundle of $leaf failed" }
+        } finally { git -C $r.Dir branch -D -q $tmp }
+        $remotes[$leaf] = [ordered]@{ url = (git -C $r.Dir remote get-url origin); code = $r.Code }
+    }
+    Write-Utf8 (Join-Path $stage 'remotes.json') ($remotes | ConvertTo-Json -Depth 5)
+    # (read-only R2 access only: the engine's file, else the stored credential)
+    $ro = Get-R2ReadConfig $Fm.Engine
+    if ($ro) { Write-Utf8 (Join-Path $stage 'assets.local.json') ($ro | ConvertTo-Json -Depth 5) }
+    else { & $Say "no R2 config (none in $($Fm.Engine)\config, none stored as wizard-eyes/r2): none goes in" }
+    $script = Copy-LinuxScript $Vm 'guest-linux-provision.sh'
+    foreach ($f in Get-ChildItem $stage) { Copy-ToGuest $Vm $f.FullName "$drop/$($f.Name)" }
+    Remove-Item $stage -Recurse -Force
+    $out = (Invoke-Guest $Vm "bash '$script' '$drop'" 2400) -join "`n"
+    $out.Trim() -split "`n" | Where-Object { $_ -notmatch 'PROVISION-OK' } | ForEach-Object { & $Say $_ }
+    if ($out -notmatch 'PROVISION-OK') { throw "provisioning failed in $Vm" }
+    $code
+}
+
 # Run code in the VM as its user; returns its output lines. Windows: PowerShell; Linux: bash (stderr joins
 # stdout), and -Root runs it with sudo (no password: guest-linux-setup.sh). Call inside Use-VmPassword.
 function Invoke-Guest([string]$Vm, [string]$Code, [int]$TimeoutSec = 90, [switch]$AllowFail, [switch]$Root) {
@@ -1180,6 +1216,23 @@ $WgDoneFile = "$GuestDrop\vpn-config.sha256"
 
 # The Credential Manager target holding a VM's WireGuard config
 function Get-VpnConfigTarget([string]$Vm) { "wizard-eyes/vpn/$Vm" }
+
+# VPN configs kept after their VM was deleted (vm-delete.ps1 -KeepVpn; user, 2026-12-12: "sometimes we want to
+# reuse, sometimes not"), for a new VM to take over (new-lima-vm.ps1 -VpnFrom). The configs themselves stay in
+# Credential Manager under the deleted VM's name; this file only lists which: %LOCALAPPDATA%\wizard-eyes\vpn-kept.json
+$KeptVpnFile = Join-Path $env:LOCALAPPDATA 'wizard-eyes\vpn-kept.json'
+function Get-KeptVpns {
+    if (-not (Test-Path $KeptVpnFile)) { return @() }
+    @((Get-Content $KeptVpnFile -Raw | ConvertFrom-Json).kept | Where-Object { $_ })
+}
+function Add-KeptVpn([string]$Vm, [string]$Server) {
+    $all = @(Get-KeptVpns | Where-Object { $_.vm -ne $Vm }) + [pscustomobject]@{ vm = $Vm; server = $Server; kept = (Get-Date -Format s) }
+    Write-Utf8 $KeptVpnFile (@{ kept = $all } | ConvertTo-Json -Depth 4)
+}
+function Remove-KeptVpn([string]$Vm) {
+    if (-not (Test-Path $KeptVpnFile)) { return }
+    Write-Utf8 $KeptVpnFile (@{ kept = @(Get-KeptVpns | Where-Object { $_.vm -ne $Vm }) } | ConvertTo-Json -Depth 4)
+}
 
 # The Proton server a WireGuard config is for, by the comment Proton writes in it ("# UK#2", "# CH-UK#1",
 # "# US-FREE#12"); $null if it has none
