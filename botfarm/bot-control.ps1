@@ -125,7 +125,8 @@ try {
         Say "waiting for $(if (Test-LinuxVm $n) { 'the desktop' } else { 'Windows' }) to be logged in"
         Wait-VmLoggedIn $n 6
         if (-not $running) { Start-Sleep 25 }       # the desktop settles
-        $open = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$n*" }
+        $open = if (Test-RemoteVm $n) { Get-RemoteScreenProcess $n }     # (its VNC window: remote-screen.ps1)
+                else { Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$n*" } }
         if ($Bot.Diagnostic) {
             # never an input lock: a person may be playing in its window (user, 2026-12-03)
             if (-not $open) { [void](Set-VmScreen $n) }

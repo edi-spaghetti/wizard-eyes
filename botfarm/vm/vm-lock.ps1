@@ -14,7 +14,8 @@ behind other windows with it and hide while it is minimised:
     # bot-control starts it (locked) with a bot; hand-play.ps1 (unlocked) for a person playing
 
 Button "Unlock" = a manual step (e.g. a login): the cover goes away, the strip turns amber and the button says
-"Done, lock again". Closes by itself when the VM's window closes. One instance per VM (a second run exits).
+"Done, lock again". Closes by itself when the VM's window closes. A VM on another computer (Lima on the Mac) has its
+TigerVNC viewer window (remote-screen.ps1) instead of VirtualBox's: the same strip and cover go on that. One instance per VM (a second run exits).
 The planner is asked every 2 s without ever holding the strip up; planner down = the strip says so.
 #>
 param([Parameter(Mandatory)][string]$Name, [switch]$Unlocked, [string]$Planner, [string]$Note)
@@ -43,9 +44,29 @@ if (-not $Planner) {
 $Planner = $Planner.TrimEnd('/')
 $Short = $Name -replace '^wizard-eyes-', ''
 
+# The VM's window: VirtualBox's, or for a VM on another computer (user, 2026-12-12) the TigerVNC viewer that
+# remote-screen.ps1 runs for it (its child process; looked up at most every 3 s, then followed by its id)
+$script:viewer = @{ id = 0; looked = [datetime]::MinValue }
 function Get-VmHandle {
     $p = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Name*" } | Select-Object -First 1
-    if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero }
+    if ($p) { return $p.MainWindowHandle }
+    if ($script:viewer.id) {
+        $v = Get-Process -Id $script:viewer.id -ErrorAction SilentlyContinue
+        if ($v) { return $v.MainWindowHandle }
+        $script:viewer.id = 0
+    }
+    if (((Get-Date) - $script:viewer.looked).TotalSeconds -ge 3) {
+        $script:viewer.looked = Get-Date
+        $screen = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
+            $_.CommandLine -match 'remote-screen\.ps1' -and $_.CommandLine -match ('-Vm\s+"?' + [regex]::Escape($Name) + '"?(\s|$)') } |
+            Select-Object -First 1
+        if ($screen) {
+            $v = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($screen.ProcessId)" |
+                Where-Object { $_.Name -like 'vncviewer*' } | Select-Object -First 1
+            if ($v) { $script:viewer.id = [int]$v.ProcessId; return (Get-VmHandle) }
+        }
+    }
+    [IntPtr]::Zero
 }
 
 $Moods = @{   # strip colour while locked; unlocked is always amber
@@ -203,8 +224,13 @@ $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 500 }
 $timer.Add_Tick({
     try { Update-FromPlanner } catch { }
     $h = Get-VmHandle
-    if ($h -eq [IntPtr]::Zero) { $script:gone = ($script:gone + 1); if ($script:gone -gt 20) { $strip.Close() }; return }
-    $script:gone = 0
+    # (closes 10 s after its window went; a window not seen yet gets 90 s: a VNC viewer comes up after its tunnel)
+    if ($h -eq [IntPtr]::Zero) {
+        $script:gone = ($script:gone + 1)
+        if ($script:gone -gt $(if ($script:seen) { 20 } else { 180 })) { $strip.Close() }
+        return
+    }
+    $script:gone = 0; $script:seen = $true
     if ($h -ne $state.owner) {
         # (GWLP_HWNDPARENT: owned by the VM window, so always just above it and never above anything else)
         [void][Lk.Win]::SetOwner($cover.Handle, -8, $h); [void][Lk.Win]::SetOwner($strip.Handle, -8, $h)
@@ -226,7 +252,7 @@ $timer.Add_Tick({
     # (a form is made at least Windows' minimum window size, 39 px here: the height only sticks once it's shown)
     if ($strip.Height -ne $RowHeight) { $strip.Height = $RowHeight }
 })
-$script:gone = 0
+$script:gone = 0; $script:seen = $false
 Show-State
 $strip.Add_FormClosed({ $timer.Stop(); $cover.Close(); [Windows.Forms.Application]::ExitThread() })
 $timer.Start()
