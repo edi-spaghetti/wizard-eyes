@@ -82,6 +82,10 @@
     },
     { "key": "groundMarker.markerColor", "expected": "-256" },
     {
+      "key": "runelite.worldhopperplugin", "expected": "true", "default": "true",
+      "reason": "world hops by the ::hop chat command (wizard_eyes.world_hop)"
+    },
+    {
       "key": "runelite.mousehighlightplugin", "expected": "false",
       "reason": "hover tooltips can cover things the engine reads"
     }

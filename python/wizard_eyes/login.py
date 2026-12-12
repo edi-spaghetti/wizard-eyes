@@ -89,6 +89,11 @@ TEMPLATES = {
     # any login-screen dialog with an Ok button (e.g. "You were
     # disconnected from the server."); clicking Ok returns to Play Now
     'login_ok': 'login/ok.npy',
+    # "Failed to login. Please try again." with a Try again button (seen on
+    # vm10 2026-12-12: a world hop that failed left the mixer there for 7 h,
+    # classified as loading); clicking it returns to Play Now. Shipped with
+    # the code, in login_templates/
+    'login_try_again': 'login/try_again.npy',
     # first login of an account: "accept the terms of use, privacy policy and
     # EULA" (Accept button); shipped with the code, in login_templates/
     'login_eula_accept': 'login/eula_accept.npy',
@@ -674,6 +679,24 @@ def use_free_world(username: str) -> Optional[int]:
     return world
 
 
+def set_hopper_filters():
+    """RuneLite closed: its World Hopper's filters as the bots hop
+    (:func:`wizard_eyes.world_hop.set_sidebar_filters`)."""
+    from .runelite_profile import active_profile
+    from .world_hop import set_sidebar_filters
+    profile = active_profile()
+    if not profile or not os.path.isfile(profile.path):
+        return
+    try:
+        changed = set_sidebar_filters(profile.path, members())
+    except OSError as e:
+        logger.warning(f'World Hopper filters not set: {e}')
+        return
+    if changed:
+        logger.info(f'World Hopper filters set (profile {profile.name}): '
+                    f'{", ".join(changed)}')
+
+
 BOLT_TITLE = 'Bolt Launcher'
 BOLT_APP = 'com.adamcake.Bolt'
 
@@ -738,6 +761,7 @@ def launch_from_bolt(username: str, timeout: float = 120) -> ClientWindow:
 def launch_from_launcher(username: str, timeout: float = 120) -> ClientWindow:
     if not members():
         use_free_world(username)
+    set_hopper_filters()
     if desktop.LINUX:
         return launch_from_bolt(username, timeout)
     ensure_runelite_selected()
@@ -813,6 +837,7 @@ def classify(img: numpy.ndarray) -> Tuple[str, Optional[Match]]:
                         ('eula', 'login_eula_accept'),
                         ('login', 'login_play_now'),
                         ('dialog', 'login_ok'),
+                        ('dialog', 'login_try_again'),
                         ('client_updated', 'login_client_updated'),
                         ('connecting', 'login_connecting')):
         m = find(img, name)
@@ -985,7 +1010,8 @@ def log_in(window: ClientWindow, timeout: float = 300,
             cooled = time.time() - last_click > 5
             if ready and cooled:
                 label = {'login': 'Play Now', 'lobby': 'Click here to play',
-                         'dialog': 'Ok',
+                         'dialog': ('Try again' if find(
+                             img, 'login_try_again') else 'Ok'),
                          'eula': 'Accept (terms of use / EULA)'}[state]
                 if same_clicks >= MAX_SAME_CLICKS:
                     raise (NetworkTrouble if disconnected else ClientStuck)(
