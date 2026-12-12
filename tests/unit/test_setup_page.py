@@ -126,6 +126,11 @@ class WizardCase(TestCase):
         p = mock.patch.object(wz.Wizard, 'refresh')
         p.start()
         self.addCleanup(p.stop)
+        # (never the real file: a test's fake phone once replaced the
+        # "Your phone" step's real one)
+        p = mock.patch.object(wz.Wizard, 'PHONE_SEEN', Path(self.dir, 'phone-seen.json'))
+        p.start()
+        self.addCleanup(p.stop)
 
 
 class TestWizard(WizardCase):
@@ -226,7 +231,10 @@ class TestRoutes(WizardCase):
         store = PlannerStore(os.path.join(self.dir, 'p.sqlite'))
         self.addCleanup(store.close)
         app = create_app(store, token='bot-token')
-        wz.add_setup_routes(app, self.w, 'sekrit', hosts=['planner.example.ts.net'])
+        from wizard_eyes.planner.people import People
+        self.people = People(Path(self.dir, 'people.json'))
+        wz.add_setup_routes(app, self.w, 'sekrit', hosts=['planner.example.ts.net'],
+                            people=self.people)
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             self.port = s.getsockname()[1]
@@ -432,6 +440,127 @@ class TestRoutes(WizardCase):
         self.assertEqual(status, 200, r)
         self.assertEqual(self.call('POST', '/api/setup/nope', {}, key='sekrit')[0], 404)
 
+
+
+    # ------------------------------------------------ people (guests)
+    def test_a_guest_key_opens_only_their_page(self):
+        guest = self.people.add('Rob', ['vm14'])
+        ts = 'planner.example.ts.net'
+        status, _, r = self.call('GET', '/?k=' + guest, host=ts)
+        self.assertEqual(status, 303)
+        self.assertEqual(r.getheader('Location'), '/')
+        cookie = r.getheader('Set-Cookie').split(';')[0]
+        self.assertEqual(cookie, 'we_page_key=' + guest)
+        status, page, _ = self.call('GET', '/', host=ts, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn(b'/api/guest/me', page)
+        status, me, _ = self.call('GET', '/api/guest/me', host=ts, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(me['name'], 'Rob')
+        self.assertEqual([b['vm'] for b in me['bots']], ['vm14'])
+        self.assertFalse(me['bots'][0]['found'])
+        # everything else is shut, on this PC too
+        for host in (ts, None):
+            for method, path, body in (
+                    ('GET', '/api/overview', None), ('GET', '/api/setup/state', None),
+                    ('GET', '/api/setup/people', None), ('GET', '/state', None),
+                    ('POST', '/api/roles/mixer/start', {}),
+                    ('POST', '/api/vms/vm14/hand/start', {}),
+                    ('POST', '/api/vms/vm14/start', {}),
+                    ('POST', '/api/setup/person-add', {'name': 'Me', 'vms': ['vm8']}),
+                    ('PUT', '/heartbeat/mixer', {})):
+                self.assertEqual(self.call(method, path, body, host=host,
+                                           cookie=cookie)[0], 403, (host, path))
+            status, _, r = self.call('GET', '/setup', host=host, cookie=cookie)
+            self.assertEqual((status, r.getheader('Location')), (303, '/'))
+        # not their VM; their VM with no bot in it
+        status, r, _ = self.call('POST', '/api/guest/vms/vm8/bot/start', {},
+                                 host=ts, cookie=cookie)
+        self.assertEqual((status, r['error']), (403, 'vm8 is not one of yours'))
+        status, r, _ = self.call('POST', '/api/guest/vms/vm14/bot/start', {},
+                                 host=ts, cookie=cookie)
+        self.assertEqual((status, r['error']), (403, 'no bot lives in vm14'))
+        status, r, _ = self.call('POST', '/api/guest/vms/vm14/control',
+                                 {'command': 'pause'}, host=ts, cookie=cookie)
+        self.assertEqual(status, 409)
+        # the owner's key isn't a guest's
+        self.assertEqual(self.call('GET', '/api/guest/me', host=ts, key='sekrit')[0], 403)
+        # removed: the link stops working at once
+        self.people.remove('Rob')
+        self.assertEqual(self.call('GET', '/api/guest/me', host=ts, cookie=cookie)[0], 403)
+        self.assertEqual(self.call('GET', '/', host=ts, cookie=cookie)[0], 403)
+        self.assertEqual(self.call('GET', '/?k=' + guest, host=ts)[0], 403)
+
+    def test_people_made_on_this_pc_only(self):
+        self.w.phone = {'url': 'https://planner.example.ts.net:8443'}
+        ts = {'host': 'planner.example.ts.net', 'key': 'sekrit'}
+        status, r, _ = self.call('POST', '/api/setup/person-add',
+                                 {'name': 'Rob', 'vms': ['vm14']}, **ts)
+        self.assertEqual(status, 403)
+        status, r, _ = self.call('POST', '/api/setup/person-add',
+                                 {'name': 'Rob', 'vms': ['vm14']}, key='sekrit')
+        self.assertEqual(status, 200, r)
+        self.assertTrue(r['link'].startswith('https://planner.example.ts.net:8443/?k='))
+        self.assertIn('<svg', r['qr'])
+        key = r['link'].split('k=')[1]
+        self.assertEqual(self.people.who(key)['vms'], ['vm14'])
+        status, s, _ = self.call('GET', '/api/setup/people', **ts)
+        self.assertEqual([p['name'] for p in s['people']], ['Rob'])
+        self.assertNotIn(key, json.dumps(s))
+        self.assertNotIn('key_sha256', json.dumps(s))
+        # VMs changed and removed from the phone (no key shown there)
+        self.assertEqual(self.call('POST', '/api/setup/person-vms',
+                                   {'name': 'Rob', 'vms': ['vm14', 'vm15']}, **ts)[0], 200)
+        self.assertEqual(self.people.who(key)['vms'], ['vm14', 'vm15'])
+        self.assertEqual(self.call('POST', '/api/setup/person-key', {'name': 'Rob'}, **ts)[0], 403)
+        status, r, _ = self.call('POST', '/api/setup/person-key', {'name': 'Rob'}, key='sekrit')
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.people.who(key))
+        self.assertEqual(self.call('POST', '/api/setup/person-remove', {'name': 'Rob'}, **ts)[0], 200)
+        self.assertEqual(self.people.list(), [])
+        # not served on Tailscale yet: no link, nobody added
+        self.w.phone = {}
+        status, r, _ = self.call('POST', '/api/setup/person-add', {'name': 'Al'}, key='sekrit')
+        self.assertEqual(status, 400)
+        self.assertEqual(self.people.list(), [])
+
+
+class TestPeople(TestCase):
+
+    def setUp(self):
+        from wizard_eyes.planner.people import People
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = Path(self.dir, 'people.json')
+        self.p = People(self.path)
+
+    def test_keys_kept_as_hashes_only(self):
+        k = self.p.add('Rob', ['vm14', 'vm14'])
+        self.assertNotIn(k, self.path.read_text())
+        self.assertEqual(self.p.who(k), {'name': 'Rob', 'vms': ['vm14'],
+                                         'made': mock.ANY, 'seen': None})
+        self.assertIsNone(self.p.who(k + 'x'))
+        self.assertIsNone(self.p.who(''))
+
+    def test_names_and_vms_checked(self):
+        for bad in ('', '1rob', 'x' * 40, 'rob<b>', None):
+            with self.assertRaises(ValueError):
+                self.p.add(bad, [])
+        with self.assertRaises(ValueError):
+            self.p.add('Rob', ['../x'])
+        self.p.add('Rob', [])
+        with self.assertRaises(ValueError):
+            self.p.add('rob', [])
+        with self.assertRaises(KeyError):
+            self.p.remove('Al')
+
+    def test_new_key_and_seen(self):
+        old = self.p.add('Rob', ['vm14'])
+        new = self.p.new_key('Rob')
+        self.assertIsNone(self.p.who(old))
+        self.assertEqual(self.p.who(new)['name'], 'Rob')
+        self.p.saw('Rob', 'Safari')
+        self.assertEqual(self.p.list()[0]['seen']['device'], 'Safari')
 
 
 class R2CredentialShapeTest(TestCase):

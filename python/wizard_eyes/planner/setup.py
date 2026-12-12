@@ -923,8 +923,21 @@ APP_SCHEME = 'wizardeyes'
 """The planner app's link scheme: ``wizardeyes://connect?u=<planner>&k=<key>``."""
 
 
+PEOPLE_FILE = HOST_DATA / 'planner-people.json'
+
+GUEST_PAGES = {('GET', '/'), ('GET', '/api/guest/me'), ('GET', PING_PATH),
+               ('GET', '/app/planner.apk')}
+"""What a guest (:mod:`.people`) may ask for, besides their own bots'
+calls (``POST /api/guest/vms/<vm>/...``, checked again there)."""
+
+
+def guest_may(method: str, path: str) -> bool:
+    return ((method, path) in GUEST_PAGES
+            or (method == 'POST' and path.startswith('/api/guest/vms/')))
+
+
 def add_setup_routes(app, wizard: Wizard, key: str,
-                     hosts: Iterable[str] = ()):
+                     hosts: Iterable[str] = (), people=None):
     """``/setup`` and ``/api/setup/...`` on the planner's app, and the page
     key for the whole planner when it's reached through Tailscale.
 
@@ -937,6 +950,9 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     from starlette.concurrency import run_in_threadpool
 
     extra = {h.lower() for h in hosts}
+    from .people import People
+    people = people if people is not None else People(PEOPLE_FILE)
+    app.state.people = people
 
     def public() -> set:
         return extra | wizard.public_hosts
@@ -953,24 +969,46 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     @app.middleware('http')
     async def page_key_gate(request: Request, call_next):
         """Through Tailscale (the phone) every page and call needs the key;
-        ``?k=<key>`` on any page puts it in the cookie."""
+        ``?k=<key>`` on any page puts it in the cookie. A person's own key
+        (:mod:`.people`) works the same way but opens only their page and
+        their bots' calls, from anywhere."""
         k = request.query_params.get('k')
         if request.method == 'GET' and k:
-            if not _secrets.compare_digest(k.encode(), key.encode()):
+            owner = _secrets.compare_digest(k.encode(), key.encode())
+            guest = None if owner else people.who(k)
+            if not owner and not guest:
                 return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
-            if not from_this_pc(request.headers):
+            if owner and not from_this_pc(request.headers):
                 wizard.saw_phone(request.headers)
-            r = RedirectResponse(request.url.path, 303, headers=headers())
+            r = RedirectResponse(request.url.path if owner else '/', 303,
+                                 headers=headers())
             # Lax, not Strict: a link opened from another app (the phone's QR
             # scanner) is a cross-site navigation, and Strict would drop the
             # cookie on the redirect that follows -> "needs its key"
-            r.set_cookie(COOKIE, key, httponly=True, samesite='lax',
+            r.set_cookie(COOKIE, k, httponly=True, samesite='lax',
                          max_age=400 * 86400, path='/',
                          secure=request.url.scheme == 'https'
                          or not from_this_pc(request.headers))
             return r
         ok = has_key(request)
         request.state.page_key_ok = ok
+        guest = None
+        if not ok:
+            given = (request.headers.get('x-page-key')
+                     or request.cookies.get(COOKIE) or '')
+            if given:
+                guest = await run_in_threadpool(people.who, given)
+        request.state.guest = guest
+        if guest:
+            # (wherever it comes from, this PC included: a guest's key opens
+            # their page and their bots' calls, nothing else)
+            if not guest_may(request.method, request.url.path):
+                if request.method == 'GET' and request.url.path == '/setup':
+                    return RedirectResponse('/', 303, headers=headers())
+                return JSONResponse({'ok': False, 'error': 'forbidden'},
+                                    403, headers=headers())
+            people.saw(guest['name'], request.headers.get('user-agent', ''))
+            return await call_next(request)
         if ok and not from_this_pc(request.headers):
             wizard.saw_phone(request.headers)   # (the "Your phone" step)
         name = host_name(request.headers.get('host', ''))
@@ -1098,13 +1136,53 @@ def add_setup_routes(app, wizard: Wizard, key: str,
 
     @app.get('/app/planner.apk')
     async def app_file(request: Request):
-        bad = refused(request)
+        bad = None if getattr(request.state, 'guest', None) else refused(request)
         if bad:
             return bad
         if not APP_FILE.is_file():
             return JSONResponse({'ok': False, 'error': 'the app is not built yet'}, 404)
         return FileResponse(str(APP_FILE), media_type='application/vnd.android.package-archive',
                             filename='planner.apk')
+
+    # ---------------------------------- people (guests: see .people)
+    def guest_link(k: str) -> Dict:
+        """A person's invite: the planner's Tailscale address with their key
+        (opened once in their browser, it keeps the key as a cookie)."""
+        base = (wizard.phone.get('url') or '').rstrip('/')
+        if not base:
+            raise ValueError('the planner is not served on Tailscale yet '
+                             '(step "Your phone": Serve the planner)')
+        return {'link': f'{base}/?k={k}', 'qr': qr_svg(f'{base}/?k={k}')}
+
+    def people_state() -> Dict:
+        st = getattr(app.state, 'store', None)
+        vms = []
+        if st is not None:
+            homes = {h['vm']: h for h in st.homes()}
+            vms = [{'name': v['name'], 'host': v.get('host'),
+                    'account': (homes.get(v['name']) or {}).get('account')}
+                   for v in st.vms() if not v.get('template')]
+        return {'ok': True, 'people': people.list(), 'vms': vms}
+
+    def person_add(b: Dict) -> Dict:
+        k = people.add(b.get('name'), b.get('vms') or [])
+        try:
+            return {'ok': True, 'name': b['name'], **guest_link(k)}
+        except ValueError as e:
+            people.remove(b['name'])
+            raise e
+
+    def person_key(b: Dict) -> Dict:
+        guest_link('')              # (served? before the old key goes)
+        return {'ok': True, 'name': b['name'],
+                **guest_link(people.new_key(b['name']))}
+
+    @app.get('/api/setup/people')
+    async def setup_people(request: Request):
+        bad = refused(request)
+        if bad:
+            return bad
+        return await answer(people_state)
 
     # (name, this PC only, what it does with the body)
     calls = {
@@ -1128,6 +1206,13 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         'phone-serve': (True, lambda b: wizard.phone_serve()),
         'focus': (False, lambda b: wizard.focus(list(b.get('roles') or []),
                                                 b.get('group'))),
+        # (a new key is shown: this PC only, like the phone's QR code)
+        'person-add': (True, person_add),
+        'person-key': (True, person_key),
+        'person-vms': (False, lambda b: {'ok': True, 'person': people.set_vms(
+            b['name'], b.get('vms') or [])}),
+        'person-remove': (False, lambda b: (people.remove(b['name']),
+                                            {'ok': True})[1]),
     }
     app.state.wizard = wizard
 

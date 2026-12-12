@@ -128,6 +128,11 @@
     <div class="detail">Each step checks itself first; "Run everything" (farm and group steps) stops at the first one that still needs a person.</div>
     <div id="steps"></div>
   </section>
+  <section class="wide" data-fold="people" data-fold-never-auto>
+    <h2>People <span class="detail">others who use the planner, each locked to the VMs given to them</span></h2>
+    <div class="detail">A person gets their own link: it opens only their bots, which they can start, stop and pause. Nothing else (other bots, groups, setup, credentials). Links are made on the farm PC only and shown once.</div>
+    <div id="people"></div>
+  </section>
   <section class="wide"><h2 class="level"><span id="grouptitle">Group</span> <span class="detail">its bots: their VMs, VPNs and game accounts</span></h2></section>
   <section data-fold="botsecrets">
     <h2>4. Its bots' credentials</h2>
@@ -422,6 +427,57 @@ function renderPhone() {
 let qrSvg = '', qrOpen = false;
 
 async function load() { state = await api('/api/setup/state'); render(); }
+
+// ------------------------------------------------ people (guests: planner/people.py)
+let people = null, peopleLink = null;
+async function loadPeople() {
+  try { people = await api('/api/setup/people'); } catch (e) { $('people').innerHTML = `<div class="detail">${esc(e.message)}</div>`; return; }
+  renderPeople();
+}
+function vmBoxes(name, chosen) {
+  return people.vms.map(v => `<label class="detail"><input type="checkbox" data-pvm="${esc(name)}" value="${esc(v.name)}"${chosen.includes(v.name) ? ' checked' : ''}>
+    ${esc(v.name)}${v.account ? ' (' + esc(v.account) + ')' : ''}${v.host ? ' on ' + esc(v.host) : ''}</label>`).join(' ');
+}
+function renderPeople() {
+  const here = state && state.credentials_here;
+  let html = people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
+      <span class="detail">${p.seen ? 'last here ' + esc(new Date(p.seen.at * 1000).toLocaleString()) : 'not here yet'}</span></div>
+      <div class="row">${vmBoxes(p.name, p.vms)}</div>
+      <div class="row"><button data-psave="${esc(p.name)}">Save VMs</button>
+      ${here ? `<button data-pkey="${esc(p.name)}">New link</button>` : ''}
+      <button data-premove="${esc(p.name)}">Remove</button></div></div>`).join('');
+  if (here) html += `<div class="item"><div class="row"><span class="name">Add a person</span>
+      <input id="pname" placeholder="name" maxlength="32"></div>
+      <div class="row">${vmBoxes('', [])}</div>
+      <div class="row"><button class="main" id="padd">Add + make their link</button></div></div>`;
+  else html += '<div class="detail">Add a person or make a new link on the farm PC.</div>';
+  if (peopleLink) html += `<div class="item"><div class="row"><span class="chip ok">link</span><span class="name">${esc(peopleLink.name)}'s link</span></div>
+      <div class="detail">Shown this once: send it to them yourself (it is their key; a new link stops the old one). Their device needs Tailscale access to this PC.</div>
+      <div class="row"><input readonly style="width:100%" value="${esc(peopleLink.link)}" onclick="this.select()"></div>
+      <div style="width:200px">${peopleLink.qr}</div></div>`;
+  $('people').innerHTML = html;
+}
+const chosenVms = name => [...document.querySelectorAll(`[data-pvm="${CSS.escape(name)}"]`)].filter(i => i.checked).map(i => i.value);
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b || !$('people').contains(b)) return;
+  try {
+    if (b.id === 'padd') {
+      peopleLink = await api('/api/setup/person-add', {name: $('pname').value.trim(), vms: chosenVms('')});
+    } else if (b.dataset.psave !== undefined) {
+      await api('/api/setup/person-vms', {name: b.dataset.psave, vms: chosenVms(b.dataset.psave)});
+    } else if (b.dataset.pkey) {
+      if (!confirm(`A new link for ${b.dataset.pkey}? Their old link stops working.`)) return;
+      peopleLink = await api('/api/setup/person-key', {name: b.dataset.pkey});
+    } else if (b.dataset.premove) {
+      if (!confirm(`Remove ${b.dataset.premove}? Their link stops working.`)) return;
+      await api('/api/setup/person-remove', {name: b.dataset.premove});
+      if (peopleLink && peopleLink.name === b.dataset.premove) peopleLink = null;
+    } else return;
+  } catch (err) { alert(err.message); }
+  loadPeople();
+});
+(async () => { while (!state) await new Promise(r => setTimeout(r, 200)); loadPeople(); })();
+
 document.addEventListener('DOMContentLoaded', () => {
   $('focus').addEventListener('change', async e => {
     const v = e.target.value;
