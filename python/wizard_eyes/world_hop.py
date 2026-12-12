@@ -304,8 +304,15 @@ class WorldHops:
             self.schedule()
             return True
         if now - self.sent_at > LEAVE_SECONDS:
-            self.give_up(f'::hop {self.world} not taken (the game screen '
-                         f'never went away)')
+            # a ::hop needn't show anything the login check sees (the tabs
+            # stay on screen; vm10 2026-12-12 hopped to 504 unseen), so
+            # trying again soon would hop every few minutes: next hop as
+            # usual
+            self.client.logger.info(
+                f'World hop: ::hop {self.world} sent, the hop not seen on '
+                f'screen; taking it as done')
+            self.current = self.world
+            self.schedule()
             return False
         msg.append(f'waiting for world {self.world}')
         return True
