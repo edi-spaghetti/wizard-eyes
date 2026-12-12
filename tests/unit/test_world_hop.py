@@ -158,7 +158,8 @@ class TestCommand(unittest.TestCase):
         keys = [c.args[0] for c in app.client.screen.press_key.call_args_list]
         self.assertEqual(keys, ['enter', 'enter'])
 
-    def test_not_taken(self):
+    def test_unseen_hop_counts_as_done(self):
+        # (a ::hop needn't leave the game screen: no quick retry)
         h, app = hops(wh.COMMAND)
         app.login_state.return_value = 'in_game'
         with mock.patch.object(wh, 'pick_world', return_value=305), \
@@ -169,8 +170,9 @@ class TestCommand(unittest.TestCase):
             h.sent_at -= wh.LEAVE_SECONDS + 1
             h.looked_at = 0.0
             self.assertFalse(h.step())
-        self.assertIsNone(h.current)
-        self.assertLess(h.next_at - time.time(), 1300)
+        self.assertEqual(h.current, 305)
+        self.assertFalse(h.hopping)
+        self.assertGreater(h.next_at - time.time(), 3000)
 
 
 if __name__ == '__main__':
