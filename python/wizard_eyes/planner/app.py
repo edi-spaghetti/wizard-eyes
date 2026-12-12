@@ -50,6 +50,7 @@ VERSION = 2
 AGENT_POLL = 5.0
 """Seconds between an agent's polls (it's told in every answer)."""
 PAGE = Path(__file__).with_name('page.html')
+GUEST_PAGE = Path(__file__).with_name('guest.html')
 APP_DIR = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
     'wizard-eyes' / 'app'
 """Where the planner app's APK (planner.apk) and its version
@@ -57,10 +58,10 @@ APP_DIR = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
 from (planner-app's README: copied there after each build)."""
 
 
-def page_build() -> str:
+def page_build(page: Path = PAGE) -> str:
     """Changes when the page does: an open page / the app offers a reload."""
     try:
-        st = PAGE.stat()
+        st = page.stat()
         return f'{int(st.st_mtime)}-{st.st_size}'
     except OSError:
         return ''
@@ -77,6 +78,10 @@ def app_version() -> Optional[dict]:
 
 class BadRequest(ValueError):
     pass
+
+
+class GuestRefused(Exception):
+    """A guest (.people) asked for something not theirs."""
 
 
 class AgentRefused(Exception):
@@ -374,7 +379,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         if request.url.path.startswith(('/api/agent/', '/api/setup/', '/app/',
                                         '/api/ping.gif')) \
                 or request.url.path in ('/setup', '/api/setup-open') \
-                or getattr(request.state, 'page_key_ok', False):
+                or getattr(request.state, 'page_key_ok', False) \
+                or getattr(request.state, 'guest', None):
+            # (a guest's key reaches only their page and calls: the setup
+            # page's gate stops the rest)
             return await call_next(request)
         if token and request.headers.get('X-Token') != token:
             return JSONResponse({'error': 'bad token'}, 403)
@@ -1009,11 +1017,93 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             raise StarletteHTTPException(404)
         return {'deleted': blackout_id}
 
+    # ------------------------------------------- people (guests): their bots
+    # (user, 2026-12-11/12: a person other than the owner sees only the bots
+    # in the VMs given to them, and may start / stop them and use their strip
+    # buttons; .people, the gate in .setup)
+    def guest_of(request: Request) -> dict:
+        g = getattr(request.state, 'guest', None)
+        if not g:
+            raise GuestRefused('for people with their own key')
+        return g
+
+    def guest_vm(request: Request, vm: str) -> dict:
+        g = guest_of(request)
+        if vm not in g['vms']:
+            raise GuestRefused(f'{vm} is not one of yours')
+        return g
+
+    def guest_bot(vm: str) -> dict:
+        v = store.vm(vm) or {}
+        h = store.home(vm)
+        o = vm_overlay(store, vm, controls_of)
+        roles = [r for r in (h or {}).get('roles') or []
+                 if not farms_mod.is_diagnostic(store.role(r) or {})]
+        return {'vm': vm, 'found': bool(v), 'vm_state': v.get('state'),
+                'account': o['account'], 'phase': o['phase'],
+                'headline': o['headline'], 'mood': o['mood'],
+                'line': o['line'], 'state': o['state'],
+                'running': o['role'] if o['mood'] in (
+                    'working', 'resting', 'paused') else None,
+                'roles': roles, 'controls': o['controls'],
+                'play_until': o.get('play_until'), 'back_at': o.get('back_at')}
+
+    @app.exception_handler(GuestRefused)
+    async def guest_refused(request, e):
+        return JSONResponse({'error': str(e)}, 403)
+
+    @app.get('/api/guest/me')
+    async def api_guest_me(request: Request):
+        g = guest_of(request)
+        return {'name': g['name'], 'now': store.clock(),
+                'page_build': page_build(GUEST_PAGE),
+                'app_version': app_version(),
+                'bots': [await call(guest_bot, vm) for vm in g['vms']]}
+
+    @app.post('/api/guest/vms/{vm}/bot/{action}')
+    async def api_guest_bot(vm: str, action: str, request: Request):
+        """start / restart / stop the bot living in one of the person's
+        VMs (``{"role": ...}`` if it has more than one)."""
+        g = guest_vm(request, vm)
+        b = await _body(request) or {}
+        h = await call(store.home, vm)
+        roles = [r for r in (h or {}).get('roles') or []
+                 if not farms_mod.is_diagnostic(store.role(r) or {})]
+        role = b.get('role') or (roles[0] if len(roles) == 1 else None)
+        if role not in roles:
+            raise GuestRefused(f'{vm}: which bot? ({", ".join(roles)})'
+                               if roles else f'no bot lives in {vm}')
+        if action not in ('start', 'restart', 'stop'):
+            raise GuestRefused(f'no bot action {action}')
+        out = await call(jobs.bot, role, action, vm, f"{g['name']} (guest)",
+                         False, None)
+        if app.state.loop:          # a person's start / stop: counts reset
+            app.state.loop.forget(role)
+        return out
+
+    @app.post('/api/guest/vms/{vm}/control')
+    async def api_guest_control(vm: str, request: Request):
+        """{command}: one of the strip's buttons offered now (Pause /
+        Resume, the plugin's own)."""
+        g = guest_vm(request, vm)
+        b = await _body(request) or {}
+
+        def go():
+            o = vm_overlay(store, vm, controls_of)
+            name = str(b.get('command') or '')
+            if name not in {c['command'] for c in o['controls']}:
+                raise farms_mod.FarmEditRefused(
+                    f'{vm}: no {name or "command"} button now')
+            return store.command(o['role'], name, None,
+                                 by=f"{g['name']} (guest)", expires_in=120)
+        return await call(go)
+
     @app.get('/', response_class=HTMLResponse)
-    async def page():
+    async def page(request: Request):
         # (no-cache: the app's WebView takes a new page as soon as it's out;
         # the page itself says when one is, see page_build)
-        return HTMLResponse(PAGE.read_text('utf-8'),
+        page = GUEST_PAGE if getattr(request.state, 'guest', None) else PAGE
+        return HTMLResponse(page.read_text('utf-8'),
                             headers={'Cache-Control': 'no-cache'})
 
     return app
