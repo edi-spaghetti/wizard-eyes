@@ -1350,6 +1350,12 @@ class TestWatcher(unittest.TestCase):
         self.store.save_host('mb', 'agent', {})
         self.assertEqual(jobs.pick_host(vm='vm14'), 'mb')
 
+        # taken off the register and gone from Lima: 'missing'
+        self.store.save_vm('vm13', host='mac', state='running')
+        self.w.poll_remote()
+        self.assertEqual(self.store.vm('vm13')['state'], 'missing')
+        self.assertEqual(self.store.vm('vm14')['state'], 'running')
+
         # unreachable: 'unknown', not 'missing'
         def down(cmd, **kw):
             return types.SimpleNamespace(stdout='', stderr='timed out',
