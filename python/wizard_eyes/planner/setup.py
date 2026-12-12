@@ -1191,7 +1191,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             if not ip:
                 raise ValueError('the farm PC is not on Tailscale')
             pub = Path(str(host_key()) + '.pub').read_text().strip()
-            text = JOIN_SCRIPT.read_text('utf-8')
+            # (bash on the Mac: a checkout's CRLF line ends would break it)
+            text = JOIN_SCRIPT.read_text('utf-8').replace('\r\n', '\n')
             for k, v in {'PLANNER': (wizard.phone.get('url') or '').rstrip('/'),
                          'JOIN': token, 'PUBKEY': pub, 'FROM': ip,
                          'LIMA_VERSION': LIMA['version'],

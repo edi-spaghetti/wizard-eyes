@@ -617,6 +617,7 @@ class TestRoutes(WizardCase):
         self.assertEqual(status, 200)
         script = script.decode()
         self.assertNotIn('@@', script)
+        self.assertNotIn('\r', script)
         self.assertIn("FROM='100.115.1.2'", script)
         self.assertIn("PUBKEY='ssh-ed25519 AAAAtest farm'", script)
         self.assertIn(f"JOIN='{token}'", script)
