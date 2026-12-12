@@ -45,9 +45,10 @@ import time
 import webbrowser
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlencode
 
 from .. import wincred
-from . import verify
+from . import identity, verify
 
 ENGINE = Path(__file__).resolve().parents[3]
 BOTFARM = ENGINE / 'botfarm'
@@ -932,6 +933,7 @@ def open_page(url: str, user_agent: str = ''):
 
 
 PAGE = Path(__file__).with_name('setup.html')
+SIGNUP_PAGE = Path(__file__).with_name('signup.html')
 
 NO_KEY_PAGE = """<!doctype html><meta charset="utf-8"><title>Farm setup</title>
 <body style="font:16px system-ui;margin:3em">
@@ -1142,8 +1144,12 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             if _secrets.compare_digest(k.encode(), key.encode()):
                 if not from_this_pc(request.headers):
                     wizard.saw_phone(request.headers)
+                # (the rest of the address stays: /setup/signup?vm=...)
+                rest = urlencode([(a, b) for a, b in request.query_params
+                                  .multi_items() if a != 'k'])
                 return set_key_cookie(RedirectResponse(
-                    request.url.path, 303, headers=headers()), request, k)
+                    request.url.path + ('?' + rest if rest else ''), 303,
+                    headers=headers()), request, k)
             if await run_in_threadpool(people.who, k, ts_login(request)):
                 return set_key_cookie(RedirectResponse(
                     '/', 303, headers=headers()), request, k)
@@ -1356,6 +1362,27 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                                 if from_this_pc(request.headers)
                                 else NO_KEY_PAGE, 403, headers=headers())
         return HTMLResponse(PAGE.read_text('utf-8'), headers=headers())
+
+    # signup details of a new VM's accounts (planner/identity.py): this PC's
+    # browser does the email signup with its VPN off, the details are copied
+    # from here and typed into the VM
+    idents = identity.Identities()
+
+    @app.get('/setup/signup', response_class=HTMLResponse)
+    async def signup_page(request: Request):
+        if refused(request):
+            return HTMLResponse(NO_KEY_HERE_PAGE
+                                if from_this_pc(request.headers)
+                                else NO_KEY_PAGE, 403, headers=headers())
+        return HTMLResponse(SIGNUP_PAGE.read_text('utf-8'), headers=headers())
+
+    @app.get('/api/setup/signup')
+    async def signup_state(request: Request, vm: str = ''):
+        bad = refused(request)
+        if bad:
+            return bad
+        r = await answer(idents.get, vm)
+        return r
 
     opened = {'at': 0.0}
 
@@ -1587,6 +1614,17 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         'owner-workstation': (False, lambda b: (
             people.set_owner_workstation(b.get('workstation')),
             {'ok': True})[1]),
+        # signup details (identity.py): passwords and typing on this PC only
+        'signup-new': (False, lambda b: {'ok': True, 'identity': idents.get(
+            b['vm'], new=True)}),
+        'signup-set': (False, lambda b: {'ok': True, 'identity': idents.set(
+            b['vm'], b['field'], b.get('value', ''))}),
+        'signup-password': (True, lambda b: {'ok': True, 'note': idents.set_password(
+            b['vm'], b['which'], b.get('secret'))}),
+        'signup-copy': (True, lambda b: {'ok': True, 'note': idents.copy_password(
+            b['vm'], b['which'])}),
+        'signup-type': (True, lambda b: {'ok': True, 'note': idents.type_into_vm(
+            b['vm'], b.get('text'), b.get('which'))}),
     }
     app.state.wizard = wizard
 

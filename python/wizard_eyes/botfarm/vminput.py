@@ -18,8 +18,6 @@ import tempfile
 import time
 from typing import Dict, List, Optional, Tuple
 
-import cv2
-import numpy
 
 LOCK_SHARED = 1
 
@@ -113,8 +111,9 @@ class VmInput:
         return self.session.Console
 
     # ------------------------------------------------------------ screen
-    def screen(self) -> numpy.ndarray:
+    def screen(self) -> 'numpy.ndarray':
         """The guest screen, BGR."""
+        import cv2      # (here: the planner types with scancodes() and has no cv2)
         fd, path = tempfile.mkstemp(suffix='.png', prefix='vminput-')
         os.close(fd)
         try:

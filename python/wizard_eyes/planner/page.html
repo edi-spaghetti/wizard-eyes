@@ -816,6 +816,9 @@ function drawFarm(o) {
     return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}` +
       (canSee || handBtn ? '<br>' : '') +
       (canSee ? `<button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : '') + handBtn +
+      // (user, 2026-12-12: the made-up person its email + Jagex accounts are signed up as; passwords, copy, type into the VM)
+      (here && !v.template && (!b || !b.account || ['new', 'hand'].includes(b.phase))
+        ? ` <button data-signup="${esc(n)}" title="the name, birthday, addresses and passwords its email and Jagex accounts are signed up with: copy them, or type them into the VM (passwords on this PC only)">Signup details</button>` : '') +
       (here && !heardHere && !v.hand && !o.jobs.some(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state))
         ? ` <button class="danger" data-decommission="${esc(n)}" data-account="${esc((b && b.account) || '')}" title="for good: shut it down, delete it with its disks (on its host too: a Mac's VM); its VPN config kept or deleted, as you choose; its bot and account written down as banned / retired">Decommission</button>` : ''),
       vmState + powerBtn + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
@@ -1179,6 +1182,7 @@ document.getElementById('screenturn').addEventListener('click', () => APP_BRIDGE
 document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') closeScreen(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeScreen(); closeDebug(); } });
 document.addEventListener('click', e => { const vm = e.target.dataset && e.target.dataset.screen; if (vm) showScreen(vm); });
+document.addEventListener('click', e => { const vm = e.target.dataset && e.target.dataset.signup; if (vm) window.open('/setup/signup?vm=' + encodeURIComponent(vm), '_blank'); });
 // ------------------------------------------- debug mode: the sections to draw
 const APP_BRIDGE = window.PlannerApp;
 const DEBUG_SECTIONS = [
