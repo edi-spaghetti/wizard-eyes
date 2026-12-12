@@ -34,6 +34,7 @@ Who may use it (:func:`add_setup_routes`):
   (``tailscale serve`` adds X-Forwarded-For / Tailscale-User-* headers)
 """
 import fnmatch
+import html
 import json
 import os
 import re
@@ -810,6 +811,45 @@ def tailscale_info() -> Dict:
             'auth_url': st.get('AuthURL') or ''}
 
 
+def tailscale_ip4() -> str:
+    """This PC's Tailscale IPv4 address ('' when Tailscale is off)."""
+    exe = tailscale_exe()
+    if not exe:
+        return ''
+    try:
+        r = subprocess.run([exe, 'ip', '-4'], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=20,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return (r.stdout or '').split()[0] if r.stdout.strip() else ''
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def farm_hosts() -> Dict:
+    try:
+        d = json.loads((HOST_DATA / 'hosts.json').read_text('utf-8-sig'))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def host_key() -> Path:
+    """This PC's SSH key for its hosts (the one hosts.json uses, else made),
+    a file in ~/.ssh."""
+    names = [h.get('key') for h in farm_hosts().values()
+             if isinstance(h, dict) and h.get('key')]
+    k = Path(names[0]) if names else Path(HOST_KEY)
+    if not k.is_absolute():
+        k = Path.home() / '.ssh' / k
+    if not k.is_file():
+        k.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C',
+                        'wizard-eyes farm hosts', '-f', str(k)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return k
+
+
 def tailscale_serve_status() -> Dict:
     return _tailscale_json('serve', 'status', '--json') or {}
 
@@ -927,6 +967,46 @@ APP_SCHEME = 'wizardeyes'
 
 
 PEOPLE_FILE = HOST_DATA / 'planner-people.json'
+INVITE_PATH = '/api/invite'
+INVITE_MISSES = 20
+WORKSTATIONS_FILE = HOST_DATA / 'planner-workstations.json'
+JOIN_SCRIPT = BOTFARM / 'host' / 'workstation-join.sh'
+HOST_KEY = 'wizard_eyes_hosts_ed25519'      # (a farm whose hosts.json has none)
+LIMA = {'version': '2.3.1',                 # (lima-vm/lima releases, SHA256SUMS)
+        'arm64': '79d2b6c357cfd1c4a93ead440d7f545c5b5e159d1c2090c4a2b418cfa4198bc1',
+        'x86_64': '56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf'}
+from .people import INVITE_HOURS  # noqa: E402
+INVITE_PAGE = """<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Your invite</title>
+<body style="font:16px/1.45 system-ui;margin:2em auto;max-width:30em;padding:0 1em">
+<h1 style="font-size:1.3em">Hello {name}</h1>
+<p>This invite opens your bots on the farm's planner, on this device. It works
+once: after this, this device keeps its own key.</p>
+<p><button id="go" style="font:inherit;padding:.6em 1.2em;border-radius:8px;border:0;background:#2e7d32;color:#fff">
+Use it on this device</button></p><p id="said" style="color:#c62828"></p>
+<script>
+// (a tap, not the page load: a chat app's link preview mustn't use it up)
+const invite = new URLSearchParams(location.search).get('k');
+history.replaceState(null, '', location.pathname);
+document.getElementById('go').onclick = async () => {
+  const said = document.getElementById('said');
+  said.textContent = '';
+  try {
+    const r = await fetch('/api/invite', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({invite})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    location.replace('/');
+  } catch (e) { said.textContent = e.message; }
+};
+</script></body>"""
+INVITE_USED_PAGE = """<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Invite</title>
+<body style="font:16px/1.45 system-ui;margin:2em auto;max-width:30em;padding:0 1em">
+<h1 style="font-size:1.3em">This invite can't be used</h1>
+<p>It has been used already, or it has run out (an invite works once, for a
+day). Ask the farm's owner for a new one.</p></body>"""
 
 GUEST_PAGES = {('GET', '/'), ('GET', '/api/guest/me'), ('GET', PING_PATH),
                ('GET', '/app/planner.apk')}
@@ -937,12 +1017,14 @@ calls (``POST /api/guest/vms/<vm>/...``, checked again there)."""
 def guest_may(method: str, path: str) -> bool:
     return ((method, path) in GUEST_PAGES
             or (method == 'POST' and path.startswith('/api/guest/vms/'))
+            or path == '/api/guest/workstation'
             # (playing in the page: its viewer; the websocket checks itself)
             or (method == 'GET' and path.startswith(('/novnc/', '/play/'))))
 
 
 def add_setup_routes(app, wizard: Wizard, key: str,
-                     hosts: Iterable[str] = (), people=None):
+                     hosts: Iterable[str] = (), people=None,
+                     workstations=None):
     """``/setup`` and ``/api/setup/...`` on the planner's app, and the page
     key for the whole planner when it's reached through Tailscale.
 
@@ -955,8 +1037,12 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     from starlette.concurrency import run_in_threadpool
 
     extra = {h.lower() for h in hosts}
-    from .people import People
+    from .people import People, device_label
+    from . import workstations as wsmod
     people = people if people is not None else People(PEOPLE_FILE)
+    wstore = (workstations if workstations is not None
+                else wsmod.Workstations(WORKSTATIONS_FILE))
+    app.state.workstations = wstore
     app.state.people = people
     app.state.page_key = key
 
@@ -972,30 +1058,68 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         return {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY',
                 'Referrer-Policy': 'no-referrer'}
 
+    def ts_login(request) -> Optional[str]:
+        """The Tailscale login ``tailscale serve`` puts on a request that came
+        through it (never on this PC's own straight requests)."""
+        if from_this_pc(request.headers):
+            return None
+        return request.headers.get('tailscale-user-login') or None
+
+    def set_key_cookie(r, request, value: str):
+        # Lax, not Strict: a link opened from another app (the phone's QR
+        # scanner) is a cross-site navigation, and Strict would drop the
+        # cookie on the redirect that follows -> "needs its key"
+        r.set_cookie(COOKIE, value, httponly=True, samesite='lax',
+                     max_age=400 * 86400, path='/',
+                     secure=request.url.scheme == 'https'
+                     or not from_this_pc(request.headers))
+        return r
+
+    failed = {'at': [], 'lock': threading.Lock()}
+
+    def too_many_misses() -> bool:
+        """More than ``INVITE_MISSES`` wrong invites in 10 minutes: the invite
+        door shuts for a while (keys are long; this stops a flood)."""
+        now = time.time()
+        with failed['lock']:
+            failed['at'] = [t for t in failed['at'] if now - t < 600]
+            return len(failed['at']) >= INVITE_MISSES
+
+    def missed():
+        with failed['lock']:
+            failed['at'].append(time.time())
+
     @app.middleware('http')
     async def page_key_gate(request: Request, call_next):
         """Through Tailscale (the phone) every page and call needs the key;
-        ``?k=<key>`` on any page puts it in the cookie. A person's own key
+        ``?k=<key>`` on any page puts it in the cookie. A person's device key
         (:mod:`.people`) works the same way but opens only their page and
-        their bots' calls, from anywhere."""
+        their bots' calls, from anywhere; ``?k=<invite>`` shows the invite's
+        page, whose button gives this device its own key."""
         k = request.query_params.get('k')
         if request.method == 'GET' and k:
-            owner = _secrets.compare_digest(k.encode(), key.encode())
-            guest = None if owner else people.who(k)
-            if not owner and not guest:
-                return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
-            if owner and not from_this_pc(request.headers):
-                wizard.saw_phone(request.headers)
-            r = RedirectResponse(request.url.path if owner else '/', 303,
-                                 headers=headers())
-            # Lax, not Strict: a link opened from another app (the phone's QR
-            # scanner) is a cross-site navigation, and Strict would drop the
-            # cookie on the redirect that follows -> "needs its key"
-            r.set_cookie(COOKIE, k, httponly=True, samesite='lax',
-                         max_age=400 * 86400, path='/',
-                         secure=request.url.scheme == 'https'
-                         or not from_this_pc(request.headers))
-            return r
+            if _secrets.compare_digest(k.encode(), key.encode()):
+                if not from_this_pc(request.headers):
+                    wizard.saw_phone(request.headers)
+                return set_key_cookie(RedirectResponse(
+                    request.url.path, 303, headers=headers()), request, k)
+            if await run_in_threadpool(people.who, k, ts_login(request)):
+                return set_key_cookie(RedirectResponse(
+                    '/', 303, headers=headers()), request, k)
+            if too_many_misses():
+                return HTMLResponse(NO_KEY_PAGE, 429, headers=headers())
+            name = await run_in_threadpool(people.invite_for, k)
+            if name:
+                return HTMLResponse(INVITE_PAGE.replace(
+                    '{name}', html.escape(name)), headers=headers())
+            missed()
+            return HTMLResponse(INVITE_USED_PAGE, 403, headers=headers())
+        if (request.url.path == INVITE_PATH and request.method == 'POST') \
+                or request.url.path.startswith('/ws/'):
+            if too_many_misses():
+                return JSONResponse({'ok': False, 'error': 'too many wrong '
+                                     'tries: try again later'}, 429)
+            return await call_next(request)     # (they check themselves)
         ok = has_key(request)
         request.state.page_key_ok = ok
         guest = None
@@ -1003,7 +1127,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             given = (request.headers.get('x-page-key')
                      or request.cookies.get(COOKIE) or '')
             if given:
-                guest = await run_in_threadpool(people.who, given)
+                guest = await run_in_threadpool(people.who, given,
+                                                ts_login(request))
         request.state.guest = guest
         if guest:
             # (wherever it comes from, this PC included: a guest's key opens
@@ -1013,7 +1138,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                     return RedirectResponse('/', 303, headers=headers())
                 return JSONResponse({'ok': False, 'error': 'forbidden'},
                                     403, headers=headers())
-            people.saw(guest['name'], request.headers.get('user-agent', ''))
+            people.saw(guest['name'], guest.get('device'),
+                       request.headers.get('user-agent', ''))
             return await call_next(request)
         if ok and not from_this_pc(request.headers):
             wizard.saw_phone(request.headers)   # (the "Your phone" step)
@@ -1022,6 +1148,125 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                 and request.url.path != PING_PATH and not ok):
             return HTMLResponse(NO_KEY_PAGE, 403, headers=headers())
         return await call_next(request)
+
+    @app.post(INVITE_PATH)
+    async def use_invite(request: Request):
+        """The invite page's button: this device gets its own key (in its
+        cookie, never in the answer)."""
+        if not request.headers.get('content-type', '').startswith(
+                'application/json'):
+            return JSONResponse({'ok': False, 'error': 'JSON only'}, 415)
+        if too_many_misses():
+            return JSONResponse({'ok': False, 'error': 'too many wrong '
+                                 'invites: try again later'}, 429)
+        try:
+            b = await body(request)
+            person, dkey = await run_in_threadpool(
+                people.redeem, str(b.get('invite') or ''),
+                device_label(request.headers.get('user-agent', '')),
+                ts_login(request))
+        except ValueError as e:
+            missed()
+            return JSONResponse({'ok': False, 'error': str(e)}, 403,
+                                headers=headers())
+        return set_key_cookie(JSONResponse(
+            {'ok': True, 'name': person['name']}, headers=headers()),
+            request, dkey)
+
+    # ------------------------- workstations (see .workstations)
+    def join_command(token: str) -> str:
+        base = (wizard.phone.get('url') or '').rstrip('/')
+        return f"curl -fsSL '{base}/ws/{token}/join.sh' | bash"
+
+    @app.get('/ws/{token}/join.sh')
+    async def join_script(token: str):
+        if not await run_in_threadpool(wstore.person_of, token):
+            missed()
+            return Response('echo "this join has been used or has run out: '
+                            'press the button on your planner page again"; '
+                            'exit 1\n', 403, media_type='text/plain')
+
+        def fill():
+            ip = tailscale_ip4()
+            if not ip:
+                raise ValueError('the farm PC is not on Tailscale')
+            pub = Path(str(host_key()) + '.pub').read_text().strip()
+            text = JOIN_SCRIPT.read_text('utf-8')
+            for k, v in {'PLANNER': (wizard.phone.get('url') or '').rstrip('/'),
+                         'JOIN': token, 'PUBKEY': pub, 'FROM': ip,
+                         'LIMA_VERSION': LIMA['version'],
+                         'LIMA_SHA_ARM64': LIMA['arm64'],
+                         'LIMA_SHA_X86_64': LIMA['x86_64']}.items():
+                if "'" in v:
+                    raise ValueError('bad value for the script')
+                text = text.replace(f'@@{k}@@', v)
+            return text
+        try:
+            text = await run_in_threadpool(fill)
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
+            return Response(f'echo "the planner could not make the script: '
+                            f'{str(e)[:120]}"; exit 1\n'.replace('`', ''),
+                            500, media_type='text/plain')
+        return Response(text, media_type='text/plain',
+                        headers={'Cache-Control': 'no-store'})
+
+    @app.post('/ws/{token}/checkin')
+    async def join_checkin(token: str, request: Request):
+        try:
+            b = await body(request)
+            j = await run_in_threadpool(wstore.check_in, token, b)
+        except ValueError as e:
+            missed()
+            return JSONResponse({'ok': False, 'error': str(e)}, 403)
+        return {'ok': True, 'person': j['person']}
+
+    @app.get('/api/guest/workstation')
+    async def guest_workstation(request: Request):
+        g = getattr(request.state, 'guest', None)
+        if not g:
+            return JSONResponse({'ok': False, 'error': 'for guests'}, 403)
+        j = wstore.waiting_for(g['name'])
+        return {'ok': True, 'workstation': g.get('workstation'),
+                'join': {'checked_in': bool(j['checked_in']),
+                         'expires': j['expires']} if j else None}
+
+    @app.post('/api/guest/workstation')
+    async def guest_workstation_start(request: Request):
+        """Their "Make this computer my workstation": the command to run."""
+        g = getattr(request.state, 'guest', None)
+        if not g:
+            return JSONResponse({'ok': False, 'error': 'for guests'}, 403)
+        if not wizard.phone.get('url'):
+            return JSONResponse({'ok': False, 'error': 'the planner is not '
+                                 'on Tailscale yet'}, 400)
+        token = await run_in_threadpool(wstore.start, g['name'])
+        return {'ok': True, 'command': join_command(token),
+                'hours': wsmod.JOIN_HOURS}
+
+    def workstation_approve(b: Dict) -> Dict:
+        j = wstore.get(str(b.get('id') or ''))
+        name = wsmod.approve_checks(j, str(b.get('name') or ''), farm_hosts())
+        ci = j['checked_in']
+        key_file = host_key()
+        target = f"{ci['user']}@{ci['ip']}"
+        r = subprocess.run(
+            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+             '-o', 'StrictHostKeyChecking=accept-new', '-i', str(key_file),
+             target, '~/wizard-eyes-host/lima/bin/limactl --version'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=45, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if r.returncode != 0 or 'limactl' not in r.stdout:
+            raise ValueError(f'SSH to {target} did not work: '
+                             f'{(r.stderr or r.stdout).strip()[-200:]}')
+        out = powershell('hosts.ps1', '-Add', name, '-Ssh', target,
+                         '-Key', key_file.name if key_file.parent ==
+                         Path.home() / '.ssh' else str(key_file), timeout=60)
+        if out.returncode != 0:
+            raise ValueError('hosts.ps1: ' + out.stdout.decode(
+                'utf-8', 'replace').strip()[-300:])
+        people.set_workstation(j['person'], name)
+        wstore.take(j['id'])
+        return people_state()
 
     def refused(request: Request, sensitive: bool = False,
                 post: bool = False) -> Optional[Response]:
@@ -1151,17 +1396,18 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                             filename='planner.apk')
 
     # ---------------------------------- people (guests: see .people)
-    def guest_link(k: str) -> Dict:
-        """A person's invite: the planner's Tailscale address with their key
-        (opened once in their browser, it keeps the key as a cookie)."""
+    def guest_link(invite: str) -> Dict:
+        """A person's invite: the planner's Tailscale address with the invite
+        (``?k=``: works once, see :mod:`.people`)."""
         base = (wizard.phone.get('url') or '').rstrip('/')
         if not base:
             raise ValueError('the planner is not served on Tailscale yet '
                              '(step "Your phone": Serve the planner)')
         # the link: for a browser already on Tailscale (his Mac); the QR code:
         # the join page, which walks a phone through Tailscale first
-        return {'link': f'{base}/?k={k}',
-                'qr': qr_svg(wizard.phone_link(k, guest=True))}
+        return {'link': f'{base}/?k={invite}',
+                'qr': qr_svg(wizard.phone_link(invite, guest=True)),
+                'hours': INVITE_HOURS}
 
     def people_state() -> Dict:
         st = getattr(app.state, 'store', None)
@@ -1176,6 +1422,7 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         stations = [here] + ([h['name'] for h in st.hosts()
                               if h['kind'] == 'ssh'] if st is not None else [])
         return {'ok': True, 'people': people.list(), 'vms': vms,
+                'joins': wstore.list(),
                 'workstations': stations, 'this_pc': here,
                 'owner_workstation': people.owner_workstation() or here}
 
@@ -1188,10 +1435,10 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             people.remove(b['name'])
             raise e
 
-    def person_key(b: Dict) -> Dict:
-        guest_link('')              # (served? before the old key goes)
+    def person_invite(b: Dict) -> Dict:
+        guest_link('')              # (served? before the old invite goes)
         return {'ok': True, 'name': b['name'],
-                **guest_link(people.new_key(b['name']))}
+                **guest_link(people.invite(b['name']))}
 
     @app.get('/api/setup/people')
     async def setup_people(request: Request):
@@ -1224,7 +1471,14 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                                                 b.get('group'))),
         # (a new key is shown: this PC only, like the phone's QR code)
         'person-add': (True, person_add),
-        'person-key': (True, person_key),
+        'person-invite': (True, person_invite),
+        'workstation-approve': (False, workstation_approve),
+        'workstation-reject': (False, lambda b: (wstore.take(
+            str(b.get('id') or '')), people_state())[1]),
+        'person-device-remove': (False, lambda b: (people.remove_device(
+            b['name'], str(b.get('device') or '')), people_state())[1]),
+        'person-forget-tailscale': (False, lambda b: (
+            people.forget_tailscale(b['name']), people_state())[1]),
         'person-vms': (False, lambda b: {'ok': True, 'person': people.set_vms(
             b['name'], b.get('vms') or [])}),
         'person-remove': (False, lambda b: (people.remove(b['name']),

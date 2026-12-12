@@ -21,6 +21,7 @@
   button.go { background: var(--ok); color: #fff; border-color: var(--ok); }
   button:disabled { opacity: .5; cursor: default; }
   #say { min-height: 1.2rem; margin: .5rem 0; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #8882; padding: .6rem; border-radius: 6px; font-size: .85rem; }
 </style>
 </head>
 <body>
@@ -28,6 +29,7 @@
 <div class="sub" id="sub">loading...</div>
 <div id="say"></div>
 <div id="bots"></div>
+<div class="card idle" id="ws"></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -79,7 +81,33 @@ function card(b) {
   </div>`;
 }
 
+// ---- their workstation (planner/workstations.py): one command on their Mac
+let wsCommand = null;
+async function loadWs() {
+  let w;
+  try { w = await api('GET', '/api/guest/workstation'); } catch (_) { return; }
+  let html = `<div class="who">Your workstation</div>`;
+  html += w.workstation ? `<div>${esc(w.workstation)}: Play by hand opens your bots' screens there.</div>`
+                        : `<div class="muted">None yet: your computer can be one (a Mac for now).</div>`;
+  if (w.join && w.join.checked_in) html += `<div class="row"><span>Your computer has checked in: waiting for the farm's owner to approve it.</span></div>`;
+  else if (wsCommand) html += `<div class="row">On the computer, open Terminal (Applications > Utilities), paste this and press Return:</div>
+      <pre id="wscmd">${esc(wsCommand.command)}</pre>
+      <div class="row"><button id="wscopy">Copy</button><span class="muted">It works once, for ${wsCommand.hours} hours. It asks for one thing by hand: switching Remote Login on.</span></div>`;
+  else html += `<div class="row"><button id="wsgo">${w.workstation ? 'Use another computer' : 'Make a computer my workstation'}</button></div>`;
+  $('ws').innerHTML = html;
+}
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.id === 'wsgo') {
+    try { wsCommand = await api('POST', '/api/guest/workstation', {}); } catch (err) { say(err.message, true); }
+    loadWs();
+  } else if (t.id === 'wscopy') {
+    try { await navigator.clipboard.writeText(wsCommand.command); say('Copied.'); } catch (_) { say('Select the text and copy it.', true); }
+  }
+});
+
 async function load() {
+  loadWs();
   if (busy) return;
   let me;
   try { me = await api('GET', '/api/guest/me'); }

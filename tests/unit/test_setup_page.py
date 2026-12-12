@@ -234,8 +234,10 @@ class TestRoutes(WizardCase):
         app = create_app(store, token='bot-token')
         from wizard_eyes.planner.people import People
         self.people = People(Path(self.dir, 'people.json'))
+        from wizard_eyes.planner.workstations import Workstations
+        self.stations = Workstations(Path(self.dir, 'workstations.json'))
         wz.add_setup_routes(app, self.w, 'sekrit', hosts=['planner.example.ts.net'],
-                            people=self.people)
+                            people=self.people, workstations=self.stations)
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             self.port = s.getsockname()[1]
@@ -444,8 +446,65 @@ class TestRoutes(WizardCase):
 
 
     # ------------------------------------------------ people (guests)
+    def device(self, name, vms, workstation=None):
+        """A person with one device: its key."""
+        return self.people.redeem(self.people.add(name, vms, workstation))[1]
+
+    def test_an_invite_works_once_and_gives_the_device_its_own_key(self):
+        invite = self.people.add('Rob', ['vm14'])
+        ts = 'planner.example.ts.net'
+        rob = {'Tailscale-User-Login': 'rob@example.com'}
+        # opening it (a chat app's preview too) uses nothing up
+        for _ in range(2):
+            status, page, r = self.call('GET', '/?k=' + invite, host=ts)
+            self.assertEqual(status, 200)
+            self.assertIn(b'Hello Rob', page)
+            self.assertIsNone(r.getheader('Set-Cookie'))
+        # its button: the device's own key, in the cookie only
+        status, j, r = self.call('POST', '/api/invite', {'invite': invite},
+                                 host=ts, **rob)
+        self.assertEqual(status, 200, j)
+        self.assertEqual(j, {'ok': True, 'name': 'Rob'})
+        cookie = r.getheader('Set-Cookie').split(';')[0]
+        self.assertNotIn(invite, cookie)
+        status, me, _ = self.call('GET', '/api/guest/me', host=ts, cookie=cookie, **rob)
+        self.assertEqual((status, me['name']), (200, 'Rob'))
+        # used: no second device from it
+        self.assertEqual(self.call('POST', '/api/invite', {'invite': invite}, host=ts, **rob)[0], 403)
+        self.assertEqual(self.call('GET', '/?k=' + invite, host=ts)[0], 403)
+        # tied to rob's Tailscale account now
+        self.assertEqual(self.people.list()[0]['tailscale'], 'rob@example.com')
+        self.assertEqual(self.call('GET', '/api/guest/me', host=ts, cookie=cookie,
+                                   **{'Tailscale-User-Login': 'eve@example.com'})[0], 403)
+        inv2 = self.people.invite('Rob')
+        self.assertEqual(self.call('POST', '/api/invite', {'invite': inv2}, host=ts,
+                                   **{'Tailscale-User-Login': 'eve@example.com'})[0], 403)
+        # a second device of his; removing one leaves the other
+        status, _, r2 = self.call('POST', '/api/invite', {'invite': inv2}, host=ts, **rob)
+        self.assertEqual(status, 200)
+        cookie2 = r2.getheader('Set-Cookie').split(';')[0]
+        devices = self.people.list()[0]['devices']
+        self.assertEqual(len(devices), 2)
+        self.people.remove_device('Rob', devices[0]['id'])
+        self.assertEqual(self.call('GET', '/api/guest/me', host=ts, cookie=cookie, **rob)[0], 403)
+        self.assertEqual(self.call('GET', '/api/guest/me', host=ts, cookie=cookie2, **rob)[0], 200)
+        # a form post from elsewhere can't use an invite
+        inv3 = self.people.invite('Rob')
+        self.assertEqual(self.call('POST', '/api/invite', {'invite': inv3}, host=ts,
+                                   ctype='application/x-www-form-urlencoded')[0], 415)
+
+    def test_wrong_invites_shut_the_door_for_a_while(self):
+        from wizard_eyes.planner import setup as sp
+        ts = 'planner.example.ts.net'
+        for i in range(sp.INVITE_MISSES):
+            self.assertEqual(self.call('GET', f'/?k=nope{i}', host=ts)[0], 403)
+        self.assertEqual(self.call('GET', '/?k=nope', host=ts)[0], 429)
+        self.assertEqual(self.call('POST', '/api/invite', {'invite': 'x'}, host=ts)[0], 429)
+        # the owner's key still works
+        self.assertEqual(self.call('GET', '/?k=sekrit', host=ts)[0], 303)
+
     def test_a_guest_key_opens_only_their_page(self):
-        guest = self.people.add('Rob', ['vm14'])
+        guest = self.device('Rob', ['vm14'])
         ts = 'planner.example.ts.net'
         status, _, r = self.call('GET', '/?k=' + guest, host=ts)
         self.assertEqual(status, 303)
@@ -496,7 +555,7 @@ class TestRoutes(WizardCase):
         self.store.save_host('mac', 'ssh', {'driver': 'nobody'})
         self.store.save_vm('vm14', host='mac', state='running')
         self.store.save_vm('vm15', host='robobutler', state='running')
-        guest = self.people.add('Rob', ['vm14', 'vm15'])
+        guest = self.device('Rob', ['vm14', 'vm15'])
         c = 'we_page_key=' + guest
         status, r, _ = self.call('POST', '/api/guest/vms/vm14/hand/start', {}, cookie=c)
         self.assertEqual((status, r['error']), (403, 'no home workstation set for you (ask the farm owner)'))
@@ -531,7 +590,7 @@ class TestRoutes(WizardCase):
                 return e.response.status_code
             return 'open'
         self.assertIn(closed_with(), (4403, 403))
-        guest = self.people.add('Rob', ['vm14'], 'mac')
+        guest = self.device('Rob', ['vm14'], 'mac')
         self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=' + guest}), (4403, 403))
         self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=sekrit'}), (4403, 403))
         self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=sekrit',
@@ -539,6 +598,64 @@ class TestRoutes(WizardCase):
         # the viewer's files reach a guest; the setup page doesn't
         self.assertEqual(self.call('GET', '/novnc/core/rfb.js', cookie='we_page_key=' + guest)[0], 200)
         self.assertEqual(self.call('GET', '/play/vm14', cookie='we_page_key=' + guest)[0], 200)
+
+    def test_a_guest_makes_their_computer_a_workstation(self):
+        from wizard_eyes.planner import setup as sp
+        self.w.phone = {'url': 'https://planner.example.ts.net:8443'}
+        ts = 'planner.example.ts.net'
+        rob = 'we_page_key=' + self.device('Rob', ['vm20'])
+        status, r, _ = self.call('POST', '/api/guest/workstation', {}, host=ts, cookie=rob)
+        self.assertEqual(status, 200, r)
+        self.assertTrue(r['command'].startswith("curl -fsSL 'https://planner.example.ts.net:8443/ws/"))
+        token = r['command'].split('/ws/')[1].split('/')[0]
+        # the script, filled in (no key: the join is its key)
+        pub = Path(self.dir, 'k'); pub.write_text('x')
+        Path(self.dir, 'k.pub').write_text('ssh-ed25519 AAAAtest farm')
+        with mock.patch.object(sp, 'tailscale_ip4', return_value='100.115.1.2'), \
+                mock.patch.object(sp, 'host_key', return_value=pub):
+            status, script, _ = self.call('GET', f'/ws/{token}/join.sh', host=ts)
+        self.assertEqual(status, 200)
+        script = script.decode()
+        self.assertNotIn('@@', script)
+        self.assertIn("FROM='100.115.1.2'", script)
+        self.assertIn("PUBKEY='ssh-ed25519 AAAAtest farm'", script)
+        self.assertIn(f"JOIN='{token}'", script)
+        self.assertEqual(self.call('GET', '/ws/nope/join.sh', host=ts)[0], 403)
+        # it checks in once; a bad report is refused
+        info = {'user': 'rob', 'ip': '100.96.1.9', 'arch': 'arm64',
+                'computer': "Rob's Mac mini", 'os': '26.1', 'lima': '2.3.1',
+                'ssh': True, 'free_gb': '200', 'memory_gb': '16'}
+        self.assertEqual(self.call('POST', f'/ws/{token}/checkin', {**info, 'ip': '8.8.8.8'}, host=ts)[0], 403)
+        status, j, _ = self.call('POST', f'/ws/{token}/checkin', info, host=ts)
+        self.assertEqual((status, j), (200, {'ok': True, 'person': 'Rob'}))
+        self.assertEqual(self.call('POST', f'/ws/{token}/checkin', info, host=ts)[0], 403)
+        _, me, _ = self.call('GET', '/api/guest/workstation', host=ts, cookie=rob)
+        self.assertTrue(me['join']['checked_in'])
+        # the owner sees it waiting (from the phone too) and approves it
+        status, s, _ = self.call('GET', '/api/setup/people', host=ts, key='sekrit')
+        j = s['joins'][0]
+        self.assertEqual((j['person'], j['name'], j['checked_in']['ip']),
+                         ('Rob', 'robs-mac-mini', '100.96.1.9'))
+        ran = []
+
+        def fake_run(cmd, **kw):
+            ran.append(cmd)
+            return mock.Mock(returncode=0, stdout='limactl version 2.3.1', stderr='')
+        with mock.patch.object(sp, 'host_key', return_value=Path.home() / '.ssh' / 'k'), \
+                mock.patch.object(sp, 'farm_hosts', return_value={}), \
+                mock.patch.object(sp.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.object(sp, 'powershell', return_value=mock.Mock(returncode=0, stdout=b'')) as ps:
+            status, r, _ = self.call('POST', '/api/setup/workstation-approve',
+                                     {'id': j['id'], 'name': 'robs-mac'}, host=ts, key='sekrit')
+        self.assertEqual(status, 200, r)
+        self.assertEqual(ran[0][-2], 'rob@100.96.1.9')
+        ps.assert_called_once_with('hosts.ps1', '-Add', 'robs-mac', '-Ssh', 'rob@100.96.1.9',
+                                   '-Key', 'k', timeout=60)
+        self.assertEqual(self.people.list()[0]['workstation'], 'robs-mac')
+        self.assertEqual(r['joins'], [])
+        # a guest can't approve
+        self.assertEqual(self.call('POST', '/api/setup/workstation-approve', {'id': 'x'},
+                                   host=ts, cookie=rob)[0], 403)
 
     def test_people_made_on_this_pc_only(self):
         self.w.phone = {'url': 'https://planner.example.ts.net:8443'}
@@ -551,20 +668,32 @@ class TestRoutes(WizardCase):
         self.assertEqual(status, 200, r)
         self.assertTrue(r['link'].startswith('https://planner.example.ts.net:8443/?k='))
         self.assertIn('<svg', r['qr'])
-        key = r['link'].split('k=')[1]
-        self.assertEqual(self.people.who(key)['vms'], ['vm14'])
+        self.assertEqual(r['hours'], 24)
+        invite = r['link'].split('k=')[1]
+        self.assertEqual(self.people.invite_for(invite), 'Rob')
         status, s, _ = self.call('GET', '/api/setup/people', **ts)
         self.assertEqual([p['name'] for p in s['people']], ['Rob'])
-        self.assertNotIn(key, json.dumps(s))
-        self.assertNotIn('key_sha256', json.dumps(s))
-        # VMs changed and removed from the phone (no key shown there)
+        self.assertIsNotNone(s['people'][0]['invite'])
+        self.assertNotIn(invite, json.dumps(s))
+        self.assertNotIn('sha256', json.dumps(s))
+        # VMs changed, devices removed, Tailscale forgotten from the phone
         self.assertEqual(self.call('POST', '/api/setup/person-vms',
                                    {'name': 'Rob', 'vms': ['vm14', 'vm15']}, **ts)[0], 200)
+        _, key = self.people.redeem(invite, 'Pixel', 'rob@example.com')
         self.assertEqual(self.people.who(key)['vms'], ['vm14', 'vm15'])
-        self.assertEqual(self.call('POST', '/api/setup/person-key', {'name': 'Rob'}, **ts)[0], 403)
-        status, r, _ = self.call('POST', '/api/setup/person-key', {'name': 'Rob'}, key='sekrit')
-        self.assertEqual(status, 200)
+        dev = self.people.who(key)['device']
+        self.assertEqual(self.call('POST', '/api/setup/person-forget-tailscale',
+                                   {'name': 'Rob'}, **ts)[0], 200)
+        self.assertIsNone(self.people.list()[0]['tailscale'])
+        self.assertEqual(self.call('POST', '/api/setup/person-device-remove',
+                                   {'name': 'Rob', 'device': dev}, **ts)[0], 200)
         self.assertIsNone(self.people.who(key))
+        # invites only on this PC (they're shown)
+        self.assertEqual(self.call('POST', '/api/setup/person-invite', {'name': 'Rob'}, **ts)[0], 403)
+        status, r, _ = self.call('POST', '/api/setup/person-invite', {'name': 'Rob'}, key='sekrit')
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.people.invite_for(invite))
+        self.assertEqual(self.people.invite_for(r['link'].split('k=')[1]), 'Rob')
         self.assertEqual(self.call('POST', '/api/setup/person-remove', {'name': 'Rob'}, **ts)[0], 200)
         self.assertEqual(self.people.list(), [])
         # not served on Tailscale yet: no link, nobody added
@@ -583,14 +712,64 @@ class TestPeople(TestCase):
         self.path = Path(self.dir, 'people.json')
         self.p = People(self.path)
 
+    def device(self, name, vms, workstation=None, **kw):
+        return self.p.redeem(self.p.add(name, vms, workstation), **kw)[1]
+
     def test_keys_kept_as_hashes_only(self):
-        k = self.p.add('Rob', ['vm14', 'vm14'])
-        self.assertNotIn(k, self.path.read_text())
-        self.assertEqual(self.p.who(k), {'name': 'Rob', 'vms': ['vm14'],
-                                         'workstation': None,
-                                         'made': mock.ANY, 'seen': None})
+        invite = self.p.add('Rob', ['vm14', 'vm14'])
+        person, k = self.p.redeem(invite, 'Pixel 10a (browser)')
+        text = self.path.read_text()
+        self.assertNotIn(k, text)
+        self.assertNotIn(invite, text)
+        self.assertEqual(self.p.who(k), {
+            'name': 'Rob', 'vms': ['vm14'], 'workstation': None,
+            'tailscale': None, 'made': mock.ANY, 'seen': None,
+            'devices': [{'id': 'd1', 'label': 'Pixel 10a (browser)',
+                         'made': mock.ANY, 'seen': mock.ANY, 'login': None}],
+            'invite': None, 'device': 'd1'})
         self.assertIsNone(self.p.who(k + 'x'))
         self.assertIsNone(self.p.who(''))
+        self.assertIsNone(self.p.who(invite))       # (an invite isn't a key)
+
+    def test_invites_run_out(self):
+        now = [1000.0]
+        from wizard_eyes.planner.people import People
+        p = People(self.path, clock=lambda: now[0])
+        invite = p.add('Rob', [])
+        now[0] += 24 * 3600 + 1
+        self.assertIsNone(p.invite_for(invite))
+        with self.assertRaises(ValueError):
+            p.redeem(invite)
+        self.assertIsNone(p.list()[0]['invite'])
+        # a new invite cancels the one before
+        a, b = p.invite('Rob'), p.invite('Rob')
+        self.assertIsNone(p.invite_for(a))
+        self.assertEqual(p.invite_for(b), 'Rob')
+
+    def test_tailscale_account_tie(self):
+        k = self.device('Rob', [], login='Rob@Example.com')
+        self.assertEqual(self.p.who(k)['tailscale'], 'Rob@Example.com')
+        self.assertIsNotNone(self.p.who(k))                     # this PC: no login
+        self.assertIsNotNone(self.p.who(k, 'rob@example.com'))
+        self.assertIsNone(self.p.who(k, 'eve@example.com'))
+        with self.assertRaises(ValueError):
+            self.p.redeem(self.p.invite('Rob'), login='eve@example.com')
+        self.p.forget_tailscale('Rob')
+        self.assertIsNotNone(self.p.who(k, 'eve@example.com'))
+
+    def test_old_single_key_files_still_work(self):
+        import hashlib
+        self.path.write_text(json.dumps({'people': [{
+            'name': 'Rob', 'vms': ['vm14'], 'workstation': 'mac-mini',
+            'key_sha256': hashlib.sha256(b'oldkey').hexdigest(),
+            'made': 1.0, 'seen': None}]}))
+        self.assertEqual(self.p.who('oldkey')['device'], 'd1')
+        self.p.set_vms('Rob', ['vm14', 'vm15'])
+        self.assertEqual(self.p.who('oldkey')['vms'], ['vm14', 'vm15'])
+        self.assertNotIn('"key_sha256": "' + hashlib.sha256(b'oldkey').hexdigest() + '", "made": 1.0',
+                         self.path.read_text())
+        k2 = self.p.redeem(self.p.invite('Rob'))[1]
+        self.assertEqual(self.p.who(k2)['device'], 'd2')
 
     def test_names_and_vms_checked(self):
         for bad in ('', '1rob', 'x' * 40, 'rob<b>', None):
@@ -603,11 +782,13 @@ class TestPeople(TestCase):
             self.p.add('rob', [])
         with self.assertRaises(KeyError):
             self.p.remove('Al')
+        with self.assertRaises(KeyError):
+            self.p.remove_device('Rob', 'd9')
 
     def test_workstations(self):
         self.assertIsNone(self.p.owner_workstation())
         self.p.set_owner_workstation('MotherBear')
-        k = self.p.add('Rob', ['vm14'], 'mac-mini')
+        k = self.device('Rob', ['vm14'], 'mac-mini')
         self.assertEqual(self.p.who(k)['workstation'], 'mac-mini')
         self.assertEqual(self.p.owner_workstation(), 'motherbear')
         self.p.set_workstation('Rob', '')
@@ -616,13 +797,71 @@ class TestPeople(TestCase):
         with self.assertRaises(ValueError):
             self.p.set_workstation('Rob', 'a b')
 
-    def test_new_key_and_seen(self):
-        old = self.p.add('Rob', ['vm14'])
-        new = self.p.new_key('Rob')
-        self.assertIsNone(self.p.who(old))
-        self.assertEqual(self.p.who(new)['name'], 'Rob')
-        self.p.saw('Rob', 'Safari')
-        self.assertEqual(self.p.list()[0]['seen']['device'], 'Safari')
+    def test_devices_and_seen(self):
+        from wizard_eyes.planner.people import MAX_DEVICES, device_label
+        keys = [self.p.redeem(self.p.add('Rob', ['vm14']))[1]]
+        keys += [self.p.redeem(self.p.invite('Rob'))[1] for _ in range(MAX_DEVICES - 1)]
+        with self.assertRaises(ValueError):
+            self.p.redeem(self.p.invite('Rob'))
+        self.assertEqual(len({self.p.who(k)['device'] for k in keys}), MAX_DEVICES)
+        ua = ('Mozilla/5.0 (Linux; Android 16; Pixel 10a) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36')
+        self.assertEqual(device_label(ua), 'Pixel 10a (browser)')
+        self.assertEqual(device_label('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'), 'Mac (browser)')
+        self.p.saw('Rob', 'd2', ua)
+        rob = self.p.list()[0]
+        self.assertEqual(rob['seen']['device'], 'Pixel 10a (browser)')
+        self.assertIsNotNone(rob['devices'][1]['seen'])
+
+
+class TestWorkstations(TestCase):
+
+    def setUp(self):
+        from wizard_eyes.planner.workstations import Workstations
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.now = [1000.0]
+        self.w = Workstations(Path(self.dir, 'w.json'), clock=lambda: self.now[0])
+
+    def test_joins_run_out_and_replace(self):
+        a = self.w.start('Rob')
+        b = self.w.start('Rob')
+        self.assertIsNone(self.w.person_of(a))
+        self.assertEqual(self.w.person_of(b), 'Rob')
+        self.assertNotIn(b, Path(self.dir, 'w.json').read_text())
+        self.now[0] += 24 * 3600 + 1
+        self.assertIsNone(self.w.person_of(b))
+        self.assertEqual(self.w.list(), [])
+
+    def test_names_and_checks(self):
+        from wizard_eyes.planner.workstations import host_name, check_info, approve_checks
+        self.assertEqual(host_name("Rob's MacBook Air"), 'robs-macbook-air')
+        self.assertEqual(host_name('!!'), 'workstation')
+        good = {'user': 'rob', 'ip': '100.96.1.9', 'arch': 'arm64'}
+        self.assertEqual(check_info(good)['ip'], '100.96.1.9')
+        for bad in ({'ip': '192.168.1.2'}, {'user': 'Rob; rm'}, {'arch': 'ppc'}, {'ip': 'x'}):
+            with self.assertRaises(ValueError):
+                check_info({**good, **bad})
+        self.assertEqual(check_info({**good, 'computer': 'a"b<c>'})['computer'], 'abc')
+        j = {'checked_in': {'x': 1}, 'name': 'robs-mac'}
+        self.assertEqual(approve_checks(j, '', {}), 'robs-mac')
+        with self.assertRaises(ValueError):
+            approve_checks(j, 'robs-mac', {'robs-mac': {}})
+        with self.assertRaises(ValueError):
+            approve_checks(j, 'Bad Name', {})
+        with self.assertRaises(ValueError):
+            approve_checks({'checked_in': None}, 'x1', {})
+
+    def test_checked_in_stays_until_answered(self):
+        t = self.w.start('Rob')
+        j = self.w.check_in(t, {'user': 'rob', 'ip': '100.96.1.9', 'arch': 'arm64'})
+        self.now[0] += 3 * 24 * 3600
+        self.assertEqual([x['id'] for x in self.w.list()], [j['id']])
+        self.w.start('Rob')                     # (a new join leaves it be)
+        self.assertEqual(len(self.w.list()), 2)
+        self.w.take(j['id'])
+        with self.assertRaises(KeyError):
+            self.w.take(j['id'])
 
 
 class R2CredentialShapeTest(TestCase):

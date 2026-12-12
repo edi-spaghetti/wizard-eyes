@@ -379,9 +379,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         # (host agents carry their own token: see agent_host)
         # (and the setup page its own key: see setup.add_setup_routes)
         # (a person's browser / the phone app with the page key needs no bot token)
-        if request.url.path.startswith(('/api/agent/', '/api/setup/', '/app/',
+        if request.url.path.startswith(('/api/agent/', '/api/setup/', '/app/', '/ws/',
                                         '/api/ping.gif')) \
-                or request.url.path in ('/setup', '/api/setup-open') \
+                or request.url.path in ('/setup', '/api/setup-open',
+                                        '/api/invite') \
                 or getattr(request.state, 'page_key_ok', False) \
                 or getattr(request.state, 'guest', None):
             # (a guest's key reaches only their page and calls: the setup
@@ -1177,7 +1178,9 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         if given and key and _s.compare_digest(given.encode(), key.encode()):
             return 'owner'
         p = people()
-        g = p.who(given) if (p and given) else None
+        login = None if from_this_pc(ws.headers) else \
+            ws.headers.get('tailscale-user-login')
+        g = p.who(given, login) if (p and given) else None
         if g:
             return g
         if not key and from_this_pc(ws.headers) and host_name(
