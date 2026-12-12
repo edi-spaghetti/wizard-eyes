@@ -674,6 +674,24 @@ def use_free_world(username: str) -> Optional[int]:
     return world
 
 
+def set_hopper_filters():
+    """RuneLite closed: its World Hopper's filters as the bots hop
+    (:func:`wizard_eyes.world_hop.set_sidebar_filters`)."""
+    from .runelite_profile import active_profile
+    from .world_hop import set_sidebar_filters
+    profile = active_profile()
+    if not profile or not os.path.isfile(profile.path):
+        return
+    try:
+        changed = set_sidebar_filters(profile.path, members())
+    except OSError as e:
+        logger.warning(f'World Hopper filters not set: {e}')
+        return
+    if changed:
+        logger.info(f'World Hopper filters set (profile {profile.name}): '
+                    f'{", ".join(changed)}')
+
+
 BOLT_TITLE = 'Bolt Launcher'
 BOLT_APP = 'com.adamcake.Bolt'
 
@@ -738,6 +756,7 @@ def launch_from_bolt(username: str, timeout: float = 120) -> ClientWindow:
 def launch_from_launcher(username: str, timeout: float = 120) -> ClientWindow:
     if not members():
         use_free_world(username)
+    set_hopper_filters()
     if desktop.LINUX:
         return launch_from_bolt(username, timeout)
     ensure_runelite_selected()
