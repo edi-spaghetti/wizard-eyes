@@ -831,7 +831,12 @@ function Invoke-HostCommand($HostInfo, [string]$Command, [string]$InputText, [in
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-    $p = [Diagnostics.Process]::Start($psi)
+    # (.NET Framework writes the console input encoding's preamble down a redirected stdin at once: with a UTF-8
+    # console (chcp 65001) that is a BOM before the script, which the host's bash reads as part of its first word)
+    $inEnc = $null
+    try { $inEnc = [Console]::InputEncoding; [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+    try { $p = [Diagnostics.Process]::Start($psi) }
+    finally { if ($inEnc) { try { [Console]::InputEncoding = $inEnc } catch { } } }
     $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
     try {
         if ($InputText) {

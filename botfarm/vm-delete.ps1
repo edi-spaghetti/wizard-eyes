@@ -58,7 +58,7 @@ try {
             if (Get-RemoteVmStatus $Vm) { throw "Lima did not delete $Vm on $($remote.Name)" }
             Say "$Vm deleted"
         } else { Say "$Vm is not on $($remote.Name) (deleted already)" }
-        & (Join-Path $PSScriptRoot 'hosts.ps1') -HostName $remote.Name -RemoveVm $Vm | Out-Null
+        & (Join-Path $PSScriptRoot 'hosts.ps1') -HostName $remote.Name -RemoveVm $Vm 6>$null | Out-Null
         if (Remove-Secret (Get-VncPasswordTarget $Vm)) { Say "its VNC password deleted" }
         Say "taken off $($remote.Name)'s VMs"
     } elseif (-not $info.ContainsKey('VMState')) {

@@ -100,6 +100,13 @@ function Show-Progress([int]$At, [string]$Note, [switch]$Done, [switch]$Failed) 
     } catch { Write-Info "(progress page: $($_.Exception.Message))" }
 }
 
+# Lima's view of the VM on this host ('' when it isn't there): before it is in the register too
+function Get-Status {
+    $out = Invoke-Lima $h @('list', '--json', $Name) -TimeoutSec 60 -AllowFail
+    $line = @($out -split "`r?`n" | Where-Object { $_ -like '{*' })[0]
+    if ($line) { "$(($line | ConvertFrom-Json).status)" } else { '' }
+}
+
 $at = 0
 try {
     # -----------------------------------------------------------------------------------------------
@@ -107,7 +114,7 @@ try {
     Show-Progress 0
     $lima = "$(Invoke-Lima $h @('--version') -TimeoutSec 60)".Trim()
     Write-Ok "$HostName answers ($lima)"
-    $status = Get-RemoteVmStatus $Name
+    $status = Get-Status
     if (-not $status) {
         $memGB = [math]::Floor([double]"$(Invoke-HostCommand $h 'sysctl -n hw.memsize' -TimeoutSec 30)".Trim() / 1GB)
         $freeGB = [int]"$(Invoke-HostCommand $h 'bash -s' -InputText "df -g ~ | awk 'NR==2 {print `$4}'" -TimeoutSec 30)".Trim()
@@ -145,7 +152,7 @@ try {
         throw "the person for $Name can't be a Lima user as it is: $($person.user) ($($person.full))"
     }
     if (-not $other) {
-        & (Join-Path $PSScriptRoot '..\hosts.ps1') -HostName $HostName -AddVm $Name -Screen $Screen | Out-Null
+        & (Join-Path $PSScriptRoot '..\hosts.ps1') -HostName $HostName -AddVm $Name -Screen $Screen 6>$null | Out-Null
     }
     Write-Ok "machine $machine, user $($person.user) ($($person.full)); in the register on $HostName"
 
@@ -159,11 +166,11 @@ try {
             "--set '$set' template:debian-13 2>&1 | tail -3`n"
         Invoke-HostCommand $h 'bash -s' -InputText $sh -TimeoutSec 900 | ForEach-Object { if ("$_".Trim()) { Write-Info "$_".Trim() } }
         Write-Ok "created ($Cpus CPUs, $MemoryGB GB, $DiskGB GB disk, nothing mounted)"
-        $status = Get-RemoteVmStatus $Name
+        $status = Get-Status
     }
     if ($status -ne 'Running') {
         Invoke-Lima $h @('start', '--tty=false', $Name) -TimeoutSec 1200 | Out-Null
-        if ((Get-RemoteVmStatus $Name) -ne 'Running') { throw "$Name did not start on $HostName" }
+        if ((Get-Status) -ne 'Running') { throw "$Name did not start on $HostName" }
     }
     Write-Ok 'running'
 
