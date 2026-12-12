@@ -198,14 +198,25 @@ class People:
         return self._edit(name, lambda p: (p.__setitem__('vms', vms),
                                            self._view(p))[1])
 
-    def invite(self, name: str, hours: float = INVITE_HOURS) -> str:
+    def invite(self, name: str, hours: float = INVITE_HOURS,
+               share: Optional[str] = None) -> str:
         """A new invite for them (the one before it stops working; their
-        devices carry on). Returns it (shown once)."""
+        devices carry on). Returns it (shown once). ``share``: the id of the
+        Tailscale share invite made with it (see :meth:`share_ids`)."""
         token = secrets.token_urlsafe(32)
         self._edit(name, lambda p: p.__setitem__('invites', [
             {'token_sha256': _hash(token), 'made': self.clock(),
-             'expires': self.clock() + hours * 3600}]))
+             'expires': self.clock() + hours * 3600,
+             **({'share': share} if share else {})}]))
         return token
+
+    def share_ids(self, name: str) -> List[str]:
+        """The Tailscale share invites made with their open invite(s) (to
+        drop, unaccepted, when a new invite replaces it or they go)."""
+        for p in self._read():
+            if p['name'].lower() == str(name).lower():
+                return [i['share'] for i in p['invites'] if i.get('share')]
+        return []
 
     def invite_for(self, token: str) -> Optional[str]:
         """Whose live invite this is (the name), without using it up."""

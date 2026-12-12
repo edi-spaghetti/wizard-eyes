@@ -15,7 +15,9 @@
 
 The computer has to reach the planner already (Tailscale: the person's own
 account with this PC shared to it, or the farm's network). Joining the
-farm's network by itself comes with the Tailscale OAuth client (later).
+farm's network: with the planner's Tailscale OAuth client (.tailscale_api)
+the script gets a single-use auth key tagged ``tag:workstation`` and moves
+the computer onto the farm's tailnet (the share alone can't let this PC in).
 
 Kept in ``%LOCALAPPDATA%\\wizard-eyes\\planner-workstations.json``; joins only
 as SHA-256 hashes.
@@ -135,6 +137,18 @@ class Workstations:
         j = self._find(self._read(), token)
         return j['person'] if j else None
 
+    def note_key(self, token: str, key_id: str) -> Optional[str]:
+        """The Tailscale auth key made for this join's script (its id); returns
+        the one made for an earlier fetch of it, to delete."""
+        with self._lock:
+            joins = self._live(self._read())
+            j = self._find(joins, token)
+            if not j:
+                raise ValueError('this join has been used or has run out')
+            old, j['key_id'] = j.get('key_id'), key_id
+            self._write(joins)
+            return old
+
     def check_in(self, token: str, info: dict) -> dict:
         """The script's report: the join is used up, waiting for the owner."""
         info = check_info(info)
@@ -147,8 +161,9 @@ class Workstations:
             j['checked_in'] = {**info, 'at': self.clock()}
             j['join_sha256'] = None
             j['name'] = host_name(info['computer'])
+            key_id = j.pop('key_id', None)
             self._write(joins)
-            return self._view(j)
+            return {**self._view(j), 'key_id': key_id}
 
     @staticmethod
     def _view(j: dict) -> dict:

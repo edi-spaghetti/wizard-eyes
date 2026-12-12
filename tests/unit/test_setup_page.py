@@ -219,6 +219,52 @@ except ImportError:
     uvicorn = None
 
 
+class FakeTailscale:
+    """The planner's Tailscale API, off the network (``on``: an OAuth client
+    stored)."""
+
+    def __init__(self, on=False):
+        self.on = on
+        self.made, self.dropped, self.keys, self.dropped_keys = [], [], [], []
+        self.accepted = set()
+
+    def configured(self):
+        return self.on
+
+    def can_share(self):
+        return self.on
+
+    def status(self, max_age=300):
+        return {'configured': self.on, 'ok': self.on,
+                'note': 'OAuth client works' if self.on else 'none'}
+
+    def device_by_ip(self, ip):
+        return {'nodeId': 'nMB', 'name': 'motherbear.tail1234.ts.net.',
+                'addresses': [ip]}
+
+    dns_suffix = staticmethod(lambda d: d['name'].rstrip('.').split('.', 1)[1])
+
+    def share_invite(self, device_id):
+        n = len(self.made) + 1
+        self.made.append((device_id, f'i{n}'))
+        return {'id': f'i{n}', 'url': f'https://login.tailscale.com/admin/invite/code{n}'}
+
+    def drop_share_invite(self, invite_id):
+        if invite_id in self.accepted:
+            return False
+        self.dropped.append(invite_id)
+        return True
+
+    def workstation_key(self, hours=1, description=''):
+        n = len(self.keys) + 1
+        self.keys.append(f'k{n}')
+        return {'id': f'k{n}', 'key': f'tskey-auth-secret{n}'}
+
+    def drop_key(self, key_id):
+        self.dropped_keys.append(key_id)
+        return True
+
+
 @unittest.skipIf(uvicorn is None, 'no FastAPI here (the planner has its own venv)')
 class TestRoutes(WizardCase):
     """The page's routes on the planner's app."""
@@ -236,8 +282,10 @@ class TestRoutes(WizardCase):
         self.people = People(Path(self.dir, 'people.json'))
         from wizard_eyes.planner.workstations import Workstations
         self.stations = Workstations(Path(self.dir, 'workstations.json'))
+        self.ts = FakeTailscale()
         wz.add_setup_routes(app, self.w, 'sekrit', hosts=['planner.example.ts.net'],
-                            people=self.people, workstations=self.stations)
+                            people=self.people, workstations=self.stations,
+                            tailscale=self.ts)
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             self.port = s.getsockname()[1]
@@ -621,6 +669,7 @@ class TestRoutes(WizardCase):
         self.assertIn("FROM='100.115.1.2'", script)
         self.assertIn("PUBKEY='ssh-ed25519 AAAAtest farm'", script)
         self.assertIn(f"JOIN='{token}'", script)
+        self.assertIn("AUTHKEY=''", script)     # (no OAuth client here)
         self.assertEqual(self.call('GET', '/ws/nope/join.sh', host=ts)[0], 403)
         # it checks in once; a bad report is refused
         info = {'user': 'rob', 'ip': '100.96.1.9', 'arch': 'arm64',
@@ -702,6 +751,66 @@ class TestRoutes(WizardCase):
         status, r, _ = self.call('POST', '/api/setup/person-add', {'name': 'Al'}, key='sekrit')
         self.assertEqual(status, 400)
         self.assertEqual(self.people.list(), [])
+
+    def test_with_an_oauth_client_invites_share_this_pc(self):
+        from urllib.parse import parse_qs, urlsplit
+        self.ts.on = True
+        self.w.phone = {'url': 'https://planner.example.ts.net:8443'}
+        with mock.patch.object(wz, 'tailscale_ip4', return_value='100.115.1.2'), \
+                mock.patch.object(wz, 'qr_svg', side_effect=lambda t: t):
+            status, r, _ = self.call('POST', '/api/setup/person-add',
+                                     {'name': 'Rob', 'vms': ['vm14']}, key='sekrit')
+            self.assertEqual(status, 200, r)
+            self.assertEqual(self.ts.made, [('nMB', 'i1')])
+            self.assertEqual(r['share'], 'https://login.tailscale.com/admin/invite/code1')
+            frag = parse_qs(urlsplit(r['qr']).fragment)
+            self.assertEqual((frag['g'], frag['s']), (['1'], [r['share']]))
+            # a new invite drops the unaccepted share made with the last one
+            status, r, _ = self.call('POST', '/api/setup/person-invite', {'name': 'Rob'}, key='sekrit')
+            self.assertEqual((status, self.ts.dropped), (200, ['i1']))
+            self.assertEqual(self.people.share_ids('Rob'), ['i2'])
+            # (no person: nothing made)
+            self.assertEqual(self.call('POST', '/api/setup/person-invite', {'name': 'Nobody'},
+                                       key='sekrit')[0], 400)
+            self.assertEqual(len(self.ts.made), 2)
+            _, s, _ = self.call('GET', '/api/setup/people', key='sekrit')
+            self.assertTrue(s['tailscale_api']['ok'])
+            self.assertNotIn('code2', json.dumps(s))
+            self.call('POST', '/api/setup/person-remove', {'name': 'Rob'}, key='sekrit')
+            self.assertEqual(self.ts.dropped, ['i1', 'i2'])
+        # without a client: the invite still works, the page says to share by hand
+        self.ts.on = False
+        with mock.patch.object(wz, 'tailscale_ip4', return_value='100.115.1.2'):
+            status, r, _ = self.call('POST', '/api/setup/person-add', {'name': 'Al'}, key='sekrit')
+        self.assertEqual((status, r['share']), (200, ''))
+        self.assertIn('no Tailscale API access token', r['share_note'])
+
+    def test_a_joining_computer_gets_a_single_use_farm_key(self):
+        from wizard_eyes.planner import setup as sp
+        self.ts.on = True
+        self.w.phone = {'url': 'https://planner.example.ts.net:8443'}
+        ts = 'planner.example.ts.net'
+        rob = 'we_page_key=' + self.device('Rob', ['vm20'])
+        _, r, _ = self.call('POST', '/api/guest/workstation', {}, host=ts, cookie=rob)
+        token = r['command'].split('/ws/')[1].split('/')[0]
+        pub = Path(self.dir, 'k'); pub.write_text('x')
+        Path(self.dir, 'k.pub').write_text('ssh-ed25519 AAAAtest farm')
+        with mock.patch.object(sp, 'tailscale_ip4', return_value='100.115.1.2'), \
+                mock.patch.object(sp, 'host_key', return_value=pub):
+            script = self.call('GET', f'/ws/{token}/join.sh', host=ts)[1].decode()
+            self.assertIn("AUTHKEY='tskey-auth-secret1'", script)
+            self.assertIn("TAILNET='tail1234.ts.net'", script)
+            # fetched again: a new key, the first one deleted
+            script = self.call('GET', f'/ws/{token}/join.sh', host=ts)[1].decode()
+            self.assertIn("AUTHKEY='tskey-auth-secret2'", script)
+            self.assertEqual(self.ts.dropped_keys, ['k1'])
+        info = {'user': 'rob', 'ip': '100.96.1.9', 'arch': 'arm64', 'computer': 'Mac',
+                'os': '26.1', 'lima': '2.3.1', 'ssh': True}
+        self.assertEqual(self.call('POST', f'/ws/{token}/checkin', info, host=ts)[0], 200)
+        self.assertEqual(self.ts.dropped_keys, ['k1', 'k2'])
+        _, s, _ = self.call('GET', '/api/setup/people', key='sekrit')
+        self.assertNotIn('key_id', json.dumps(s))
+        self.assertNotIn('tskey', json.dumps(s))
 
 
 class TestPeople(TestCase):

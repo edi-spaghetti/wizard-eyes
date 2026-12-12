@@ -447,6 +447,12 @@ function renderPeople() {
   let html = `<div class="item"><div class="row"><span class="name">You (the owner)</span>
       ${stationSel('data-owner-ws', people.owner_workstation).replace('<option value="">(none: no hand play)</option>', '')}</div>
       <div class="detail">Play by hand opens a VM's screen here (any VM: a remote one through VNC); "on this phone" plays it in the page.</div></div>`;
+  const tsa = people.tailscale_api || {};
+  html += `<div class="item"><div class="row"><span class="chip ${tsa.ok ? 'ok' : 'todo'}">Tailscale</span>
+      <span class="detail">${tsa.ok ? 'OAuth client works: computers joining as workstations get a single-use farm key.'
+        : esc(tsa.note || 'no OAuth client') + (tsa.configured ? '.' : ': computers must be on the farm\'s Tailscale already to join. To add one, on this PC: <code>cmdkey /generic:wizard-eyes/tailscale/oauth /user:&lt;client id&gt; /pass</code>.')}
+        ${tsa.share ? 'Invites carry a single-use share of this PC.' : 'Share invites: ' + esc(tsa.share_note || 'none') +
+          ' (you share this PC with each person in the admin console yourself; to automate it, a personal API access token on this PC: <code>cmdkey /generic:wizard-eyes/tailscale/api-key /user:owner /pass</code>, renewed before it runs out).'}</span></div></div>`;
   html += people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
       <span class="detail">${p.seen ? 'last here ' + esc(new Date(p.seen.at * 1000).toLocaleString()) : 'not here yet'}</span></div>
       <div class="row">${stationSel(`data-pws="${esc(p.name)}"`, p.workstation)}
@@ -477,7 +483,8 @@ function renderPeople() {
       <div class="detail">Shown this once: send it to them yourself. It works ONCE, within ${peopleLink.hours} hours: the device that uses it
       gets its own key (their other devices carry on). A new invite cancels this one. Their device needs Tailscale access to this PC.</div>
       <div class="row"><input readonly style="width:100%" value="${esc(peopleLink.link)}" onclick="this.select()"></div>
-      <div class="detail">For their phone: the QR code (it walks the phone through Tailscale and the share first).</div>
+      <div class="detail">For their phone: the QR code (it walks the phone through Tailscale and the share first).
+        ${esc(peopleLink.share_note || '')}${peopleLink.share ? '. They accept it with their own Tailscale account (it works once).' : ''}</div>
       <div style="width:200px">${peopleLink.qr}</div></div>`;
   $('people').innerHTML = html;
 }

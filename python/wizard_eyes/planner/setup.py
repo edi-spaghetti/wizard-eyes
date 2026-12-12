@@ -44,7 +44,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from .. import wincred
 from . import verify
@@ -722,7 +722,8 @@ class Wizard:
             raise ValueError(f'tailscale serve did not take: {out[-300:]}')
         return {'ok': True, 'note': f"the planner is at {state['url']} (your devices only)"}
 
-    def phone_link(self, key: str, guest: bool = False) -> str:
+    def phone_link(self, key: str, guest: bool = False,
+                   share: str = '') -> str:
         """What the QR code opens: the join page (it loads without
         Tailscale, gets the phone onto it, then goes on to the planner),
         with the planner's address, key, Tailscale account and the farm's
@@ -736,7 +737,9 @@ class Wizard:
         frag = urlencode({'u': self.phone['url'], 'k': key,
                           'a': '' if guest else self.phone.get('login') or '',
                           'n': farm_config()['name'],
-                          **({'g': '1'} if guest else {})})
+                          **({'g': '1'} if guest else {}),
+                          # (a guest's single-use Tailscale share of this PC)
+                          **({'s': share} if share else {})})
         return f"{join_page()}#{frag}"
 
 
@@ -1024,7 +1027,7 @@ def guest_may(method: str, path: str) -> bool:
 
 def add_setup_routes(app, wizard: Wizard, key: str,
                      hosts: Iterable[str] = (), people=None,
-                     workstations=None):
+                     workstations=None, tailscale=None):
     """``/setup`` and ``/api/setup/...`` on the planner's app, and the page
     key for the whole planner when it's reached through Tailscale.
 
@@ -1043,6 +1046,9 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     wstore = (workstations if workstations is not None
                 else wsmod.Workstations(WORKSTATIONS_FILE))
     app.state.workstations = wstore
+    from .tailscale_api import TailscaleApi, TailscaleError
+    tsapi = tailscale if tailscale is not None else TailscaleApi()
+    app.state.tailscale = tsapi
     app.state.people = people
     app.state.page_key = key
 
@@ -1178,6 +1184,26 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         base = (wizard.phone.get('url') or '').rstrip('/')
         return f"curl -fsSL '{base}/ws/{token}/join.sh' | bash"
 
+    def join_auth_key(token: str, ip: str) -> Tuple[str, str]:
+        """(a single-use ``tag:workstation`` auth key for this join's
+        computer, the farm tailnet's DNS suffix), or ('', '') with no OAuth
+        client: the computer then has to be on the farm's tailnet already."""
+        if not tsapi.configured():
+            return '', ''
+        try:
+            tailnet = tsapi.dns_suffix(tsapi.device_by_ip(ip))
+            made = tsapi.workstation_key(hours=1)
+        except TailscaleError:
+            return '', ''
+        try:
+            old = wstore.note_key(token, made['id'])
+        except ValueError:
+            tsapi.drop_key(made['id'])
+            raise
+        if old:
+            tsapi.drop_key(old)
+        return made['key'], tailnet
+
     @app.get('/ws/{token}/join.sh')
     async def join_script(token: str):
         if not await run_in_threadpool(wstore.person_of, token):
@@ -1191,13 +1217,15 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             if not ip:
                 raise ValueError('the farm PC is not on Tailscale')
             pub = Path(str(host_key()) + '.pub').read_text().strip()
+            auth, tailnet = join_auth_key(token, ip)
             # (bash on the Mac: a checkout's CRLF line ends would break it)
             text = JOIN_SCRIPT.read_text('utf-8').replace('\r\n', '\n')
             for k, v in {'PLANNER': (wizard.phone.get('url') or '').rstrip('/'),
                          'JOIN': token, 'PUBKEY': pub, 'FROM': ip,
                          'LIMA_VERSION': LIMA['version'],
                          'LIMA_SHA_ARM64': LIMA['arm64'],
-                         'LIMA_SHA_X86_64': LIMA['x86_64']}.items():
+                         'LIMA_SHA_X86_64': LIMA['x86_64'],
+                         'AUTHKEY': auth, 'TAILNET': tailnet}.items():
                 if "'" in v:
                     raise ValueError('bad value for the script')
                 text = text.replace(f'@@{k}@@', v)
@@ -1219,6 +1247,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         except ValueError as e:
             missed()
             return JSONResponse({'ok': False, 'error': str(e)}, 403)
+        if j.get('key_id'):          # (used by now; no need to keep it)
+            await run_in_threadpool(tsapi.drop_key, j['key_id'])
         return {'ok': True, 'person': j['person']}
 
     @app.get('/api/guest/workstation')
@@ -1397,7 +1427,7 @@ def add_setup_routes(app, wizard: Wizard, key: str,
                             filename='planner.apk')
 
     # ---------------------------------- people (guests: see .people)
-    def guest_link(invite: str) -> Dict:
+    def guest_link(invite: str, share: Optional[Dict] = None) -> Dict:
         """A person's invite: the planner's Tailscale address with the invite
         (``?k=``: works once, see :mod:`.people`)."""
         base = (wizard.phone.get('url') or '').rstrip('/')
@@ -1405,10 +1435,30 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             raise ValueError('the planner is not served on Tailscale yet '
                              '(step "Your phone": Serve the planner)')
         # the link: for a browser already on Tailscale (his Mac); the QR code:
-        # the join page, which walks a phone through Tailscale first
+        # the join page, which walks a phone through Tailscale (and the
+        # share of this PC, when the planner made one) first
+        url = (share or {}).get('url') or ''
         return {'link': f'{base}/?k={invite}',
-                'qr': qr_svg(wizard.phone_link(invite, guest=True)),
-                'hours': INVITE_HOURS}
+                'qr': qr_svg(wizard.phone_link(invite, guest=True, share=url)),
+                'share': url, 'hours': INVITE_HOURS}
+
+    def make_share(name: str) -> Tuple[Optional[Dict], str]:
+        """A single-use Tailscale share of this PC for ``name``'s invite
+        (their earlier unaccepted ones dropped): (``{id, url}`` or None,
+        a note for the page)."""
+        if not tsapi.can_share():
+            return None, ('no Tailscale API access token: share this PC with '
+                          'them in the Tailscale admin console yourself')
+        for old in people.share_ids(name):
+            tsapi.drop_share_invite(old)
+        try:
+            ip = tailscale_ip4()
+            if not ip:
+                raise TailscaleError('this PC is not on Tailscale')
+            share = tsapi.share_invite(tsapi.device_by_ip(ip)['nodeId'])
+        except (TailscaleError, KeyError) as e:
+            return None, f'no Tailscale share made ({e}): share this PC by hand'
+        return share, 'the QR code includes a single-use Tailscale share of this PC'
 
     def people_state() -> Dict:
         st = getattr(app.state, 'store', None)
@@ -1425,21 +1475,34 @@ def add_setup_routes(app, wizard: Wizard, key: str,
         return {'ok': True, 'people': people.list(), 'vms': vms,
                 'joins': wstore.list(),
                 'workstations': stations, 'this_pc': here,
-                'owner_workstation': people.owner_workstation() or here}
+                'owner_workstation': people.owner_workstation() or here,
+                'tailscale_api': tsapi.status()}
 
     def person_add(b: Dict) -> Dict:
-        k = people.add(b.get('name'), b.get('vms') or [],
-                       b.get('workstation'))
+        guest_link('')              # (served? before anything is made)
+        people.add(b.get('name'), b.get('vms') or [], b.get('workstation'))
         try:
-            return {'ok': True, 'name': b['name'], **guest_link(k)}
+            return person_invite(b)
         except ValueError as e:
             people.remove(b['name'])
             raise e
 
     def person_invite(b: Dict) -> Dict:
         guest_link('')              # (served? before the old invite goes)
-        return {'ok': True, 'name': b['name'],
-                **guest_link(people.invite(b['name']))}
+        if not any(p['name'].lower() == str(b.get('name')).lower()
+                   for p in people.list()):
+            raise KeyError(f"no person {b.get('name')}")
+        share, note = make_share(b['name'])
+        k = people.invite(b['name'], share=(share or {}).get('id'))
+        return {'ok': True, 'name': b['name'], 'share_note': note,
+                **guest_link(k, share)}
+
+    def person_remove(b: Dict) -> Dict:
+        if tsapi.can_share():
+            for old in people.share_ids(b['name']):
+                tsapi.drop_share_invite(old)
+        people.remove(b['name'])
+        return {'ok': True}
 
     @app.get('/api/setup/people')
     async def setup_people(request: Request):
@@ -1482,8 +1545,7 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             people.forget_tailscale(b['name']), people_state())[1]),
         'person-vms': (False, lambda b: {'ok': True, 'person': people.set_vms(
             b['name'], b.get('vms') or [])}),
-        'person-remove': (False, lambda b: (people.remove(b['name']),
-                                            {'ok': True})[1]),
+        'person-remove': (False, person_remove),
         'person-workstation': (False, lambda b: {
             'ok': True, 'person': people.set_workstation(
                 b['name'], b.get('workstation'))}),

@@ -2,9 +2,11 @@
 # Makes this Mac a farm workstation (planner/workstations.py). The planner
 # serves it with the placeholders filled in; run as the person, no admin:
 #   curl -fsSL https://<planner>/ws/<join>/join.sh | bash
-# It: lets the farm PC in over SSH (its key, only from its Tailscale
-# address), waits for Remote Login, installs Lima (VMs) in your home folder,
-# then tells the planner. The farm's owner approves it on their side.
+# It: moves this Mac onto the farm's Tailscale network when it isn't on it
+# (a single-use key tagged tag:workstation: it can reach only the planner),
+# lets the farm PC in over SSH (its key, only from its Tailscale address),
+# waits for Remote Login, installs Lima (VMs) in your home folder, then tells
+# the planner. The farm's owner approves it on their side.
 set -euo pipefail
 
 PLANNER='@@PLANNER@@'
@@ -14,6 +16,8 @@ FROM='@@FROM@@'
 LIMA_VERSION='@@LIMA_VERSION@@'
 LIMA_SHA_ARM64='@@LIMA_SHA_ARM64@@'
 LIMA_SHA_X86_64='@@LIMA_SHA_X86_64@@'
+AUTHKEY='@@AUTHKEY@@'       # ('' : the planner has no Tailscale OAuth client)
+TAILNET='@@TAILNET@@'       # the farm tailnet's DNS suffix ('' with no key)
 HOST_DIR="$HOME/wizard-eyes-host"
 
 say() { printf '\n== %s\n' "$*"; }
@@ -31,6 +35,26 @@ done
 [ -n "$TS" ] || die "Tailscale isn't installed: get it from the App Store, sign in, then run this again"
 IP=$("$TS" ip -4 2>/dev/null | head -1 || true)
 [ -n "$IP" ] || die "Tailscale isn't on: open it, sign in, then run this again"
+
+# 1b. onto the farm's tailnet: the farm PC can't reach a Mac that only has it
+# shared (shares go one way)
+suffix() { "$TS" status --json 2>/dev/null | grep -o '"MagicDNSSuffix": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
+if [ -n "$TAILNET" ] && [ "$(suffix)" != "$TAILNET" ]; then
+  [ -n "$AUTHKEY" ] || die "this Mac is on another Tailscale network and the planner made no key to join the farm's"
+  say "Moving this Mac onto the farm's Tailscale network (as a workstation: it reaches only the planner)"
+  echo "   Your own Tailscale account stays in Tailscale's menu; switching back to it cuts the farm off from this Mac."
+  KF=$(mktemp); chmod 600 "$KF"; printf '%s' "$AUTHKEY" > "$KF"
+  HN=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
+  if ! "$TS" login --auth-key="file:$KF" --hostname="$HN" >/dev/null; then
+    rm -f "$KF"; die "Tailscale didn't take the farm's key (it runs out an hour after this script was fetched: press the button again)"
+  fi
+  rm -f "$KF"
+  for _ in $(seq 1 30); do
+    [ "$(suffix)" = "$TAILNET" ] && IP=$("$TS" ip -4 2>/dev/null | head -1 || true) && [ -n "$IP" ] && break
+    sleep 2
+  done
+  [ "$(suffix)" = "$TAILNET" ] && [ -n "$IP" ] || die "this Mac didn't come up on the farm's Tailscale network"
+fi
 say "Tailscale address: $IP"
 
 # 2. the farm PC's SSH key (only from its Tailscale address)
