@@ -34,6 +34,26 @@ CREDENTIAL = 'wizard-eyes/tailscale/oauth'
 API_KEY_CREDENTIAL = 'wizard-eyes/tailscale/api-key'
 WORKSTATION_TAG = 'tag:workstation'
 INVITE_URL_START = 'https://login.tailscale.com/'
+WARN_DAYS = 14          # (the API access token: say so this long before it runs out)
+
+
+def expiry_warning(expires: Optional[float], now: float) -> Optional[str]:
+    """What to tell the owner about the API access token running out (None:
+    nothing yet)."""
+    if not expires:
+        return None
+    days = (expires - now) / 86400
+    if days > WARN_DAYS:
+        return None
+    when = time.strftime('%d %b %Y', time.localtime(expires))
+    fix = ('make a new one in the Tailscale admin console (Settings > Keys) '
+           'and store it on the farm PC: cmdkey /generic:' + API_KEY_CREDENTIAL +
+           ' /user:owner /pass')
+    if days <= 0:
+        return (f'The planner\'s Tailscale API access token ran out on {when}: '
+                f'invites no longer carry a share. {fix}')
+    return (f'The planner\'s Tailscale API access token runs out on {when} '
+            f'({int(days)} days): {fix}')
 
 
 class TailscaleError(ValueError):
@@ -166,12 +186,33 @@ class TailscaleApi:
         st['share'], st['share_note'] = False, 'no API access token stored'
         if self.can_share():
             try:
-                self._call('GET', '/tailnet/-/devices?fields=default', user=True)
+                exp = self.api_key_expiry()
                 st['share'], st['share_note'] = True, 'API access token works'
+                st['share_expires'] = exp
+                warn = expiry_warning(exp, now)
+                if warn:
+                    st['share'] = exp is not None and exp > now
+                    st['share_note'] = warn
             except TailscaleError as e:
                 st['share_note'] = f'API access token: {e}'
         self._status, self._status_at = st, now
         return st
+
+    def api_key_expiry(self) -> Optional[float]:
+        """When the owner's API access token runs out (epoch s), or None
+        (none stored, or Tailscale didn't say)."""
+        key = self._api_key() or ''
+        parts = key.split('-')
+        if len(parts) < 4 or parts[:2] != ['tskey', 'api']:
+            return None
+        got = self._call('GET', f'/tailnet/-/keys/{urllib.parse.quote(parts[2])}',
+                         user=True) or {}
+        raw = str(got.get('expires') or '')
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(raw.replace('Z', '+00:00')).timestamp()
+        except ValueError:
+            return None
 
     # ------------------------------------------------------------ devices
     def devices(self) -> List[Dict]:

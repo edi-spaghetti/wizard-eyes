@@ -451,7 +451,8 @@ function renderPeople() {
   html += `<div class="item"><div class="row"><span class="chip ${tsa.ok ? 'ok' : 'todo'}">Tailscale</span>
       <span class="detail">${tsa.ok ? 'OAuth client works: computers joining as workstations get a single-use farm key.'
         : esc(tsa.note || 'no OAuth client') + (tsa.configured ? '.' : ': computers must be on the farm\'s Tailscale already to join. To add one, on this PC: <code>cmdkey /generic:wizard-eyes/tailscale/oauth /user:&lt;client id&gt; /pass</code>.')}
-        ${tsa.share ? 'Invites carry a single-use share of this PC.' : 'Share invites: ' + esc(tsa.share_note || 'none') +
+        ${tsa.share ? 'Invites carry a single-use share of this PC' + (tsa.share_expires ? ' (API access token until ' +
+          esc(new Date(tsa.share_expires * 1000).toLocaleDateString()) + ')' : '') + '.' + (tsa.share_note !== 'API access token works' ? ' ' + esc(tsa.share_note) : '') : 'Share invites: ' + esc(tsa.share_note || 'none') +
           ' (you share this PC with each person in the admin console yourself; to automate it, a personal API access token on this PC: <code>cmdkey /generic:wizard-eyes/tailscale/api-key /user:owner /pass</code>, renewed before it runs out).'}</span></div></div>`;
   html += people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
       <span class="detail">${p.seen ? 'last here ' + esc(new Date(p.seen.at * 1000).toLocaleString()) : 'not here yet'}</span></div>

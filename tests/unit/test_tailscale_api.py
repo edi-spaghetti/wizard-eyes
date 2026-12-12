@@ -4,7 +4,8 @@ import unittest
 import urllib.error
 from unittest import TestCase
 
-from wizard_eyes.planner.tailscale_api import TailscaleApi, TailscaleError
+from wizard_eyes.planner.tailscale_api import (TailscaleApi, TailscaleError,
+                                               expiry_warning)
 
 
 class FakeResponse(io.BytesIO):
@@ -54,7 +55,8 @@ class FakeTailscaleServer:
                 'tags': ['tag:workstation']}
             out = {'id': 'kid1', 'key': 'tskey-auth-xyz'}
         elif path.startswith('/tailnet/-/keys/'):
-            out = None
+            out = ({'id': 'kAPI', 'keyType': 'api', 'expires': '2027-03-12T16:12:57Z'}
+                   if req.get_method() == 'GET' else None)
         else:
             raise AssertionError(path)
         return FakeResponse(json.dumps(out).encode() if out is not None else b'')
@@ -113,6 +115,24 @@ class TestTailscaleApi(TestCase):
         self.assertFalse(st['ok'])
         self.assertIn('HTTP 401 bad client', st['note'])
         self.assertNotIn('wrong', st['note'])
+
+    def test_api_token_expiry_and_reminder(self):
+        srv = FakeTailscaleServer()
+        api = self.api(srv, api_key='tskey-api-kAPI-secretpart')
+        exp = api.api_key_expiry()
+        from datetime import datetime, timezone
+        self.assertEqual(exp, datetime(2027, 3, 12, 16, 12, 57, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(srv.calls[-1][1:], ('/tailnet/-/keys/kAPI', 'Bearer tskey-api-kAPI-secretpart'))
+        day = 86400
+        self.assertIsNone(expiry_warning(exp, exp - 15 * day))
+        self.assertIn('runs out on 12 Mar 2027 (14 days)', expiry_warning(exp, exp - 14 * day))
+        self.assertIn('ran out', expiry_warning(exp, exp + 1))
+        self.assertIsNone(expiry_warning(None, exp))
+        self.assertIsNone(self.api(srv).api_key_expiry())   # (not shaped like one)
+        self.now = exp - 3 * day
+        st = api.status()
+        self.assertTrue(st['share'])
+        self.assertIn('3 days', st['share_note'])
 
 
 if __name__ == '__main__':

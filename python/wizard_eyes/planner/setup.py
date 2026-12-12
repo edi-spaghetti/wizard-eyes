@@ -1025,6 +1025,39 @@ def guest_may(method: str, path: str) -> bool:
             or (method == 'GET' and path.startswith(('/novnc/', '/play/'))))
 
 
+def _watch_tailscale_token(app, tsapi, every: float = 6 * 3600):
+    """Telegram the owner (the first group with alerts) once a day from
+    ``WARN_DAYS`` before the Tailscale API access token runs out (user,
+    2026-12-12: "add a reminder to update it")."""
+    from .tailscale_api import TailscaleError, expiry_warning
+    import logging
+    log = logging.getLogger(__name__)
+
+    def run():
+        said = ''
+        while True:
+            try:
+                warn = (expiry_warning(tsapi.api_key_expiry(), time.time())
+                        if tsapi.can_share() else None)
+                day = time.strftime('%Y-%m-%d')
+                loop = getattr(app.state, 'loop', None)
+                store = getattr(app.state, 'store', None)
+                if warn and said != day and loop is not None and store is not None:
+                    farm = next((f for f in store.farms() if not (
+                        f.get('definition') or {}).get('holding')), None)
+                    if farm is not None:
+                        loop.alert(farm, warn)
+                        said = day
+                if warn:
+                    log.warning(warn)
+            except (TailscaleError, OSError) as e:
+                log.warning(f'Tailscale token check: {e}')
+            except Exception:                       # (never the planner)
+                log.exception('Tailscale token check')
+            time.sleep(every)
+    threading.Thread(target=run, name='tailscale-token', daemon=True).start()
+
+
 def add_setup_routes(app, wizard: Wizard, key: str,
                      hosts: Iterable[str] = (), people=None,
                      workstations=None, tailscale=None):
@@ -1049,6 +1082,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
     from .tailscale_api import TailscaleApi, TailscaleError
     tsapi = tailscale if tailscale is not None else TailscaleApi()
     app.state.tailscale = tsapi
+    if tailscale is None:
+        _watch_tailscale_token(app, tsapi)
     app.state.people = people
     app.state.page_key = key
 
