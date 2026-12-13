@@ -1619,6 +1619,8 @@ def add_setup_routes(app, wizard: Wizard, key: str,
             b['vm'], new=True)}),
         'signup-set': (False, lambda b: {'ok': True, 'identity': idents.set(
             b['vm'], b['field'], b.get('value', ''))}),
+        'signup-game-name': (False, lambda b: {'ok': True, 'identity': idents.new_game_name(
+            b['vm'])}),
         'signup-password': (True, lambda b: {'ok': True, 'note': idents.set_password(
             b['vm'], b['which'], b.get('secret'))}),
         'signup-copy': (True, lambda b: {'ok': True, 'note': idents.copy_password(

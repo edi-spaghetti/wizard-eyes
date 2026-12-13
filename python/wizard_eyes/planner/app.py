@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -52,6 +53,8 @@ AGENT_POLL = 5.0
 PAGE = Path(__file__).with_name('page.html')
 GUEST_PAGE = Path(__file__).with_name('guest.html')
 PLAY_PAGE = Path(__file__).with_name('play.html')
+TYPE_MAX = 500
+"""The most characters the strip's Paste types into a VM at once."""
 NOVNC = Path(__file__).with_name('novnc')
 APP_DIR = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / \
     'wizard-eyes' / 'app'
@@ -910,6 +913,43 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                                  expires_in=120)
         return await call(go)
 
+    @app.post('/api/vms/{vm}/type')
+    async def api_vm_type(vm: str, request: Request):
+        """{text}: the VM window strip's Paste button (user, 2026-12-13):
+        this PC's clipboard typed into the VM's focused window, as keys, so it
+        lands in anything (the game, the launcher) whatever the viewer passes
+        on. From this PC only (the strip runs here), JSON only (no form from
+        another site), one line. The text is never logged."""
+        from .setup import from_this_pc
+        if not from_this_pc(request.headers):
+            return JSONResponse({'ok': False, 'error': 'from this PC only'},
+                                403)
+        if not request.headers.get('content-type', '').startswith(
+                'application/json'):
+            return JSONResponse({'ok': False, 'error': 'JSON only'}, 415)
+        b = await _body(request) or {}
+        text = str(b.get('text') or '').rstrip('\r\n')
+        if not text:
+            raise BadRequest('nothing to paste: the clipboard has no text')
+        if '\n' in text or '\r' in text:
+            raise BadRequest('one line only (the clipboard has several)')
+        if len(text) > TYPE_MAX:
+            raise BadRequest(f'too long to type ({len(text)} characters, '
+                             f'at most {TYPE_MAX})')
+        if not store.vm(vm):
+            raise BadRequest(f'no VM {vm}')
+
+        def go():
+            from .identity import type_into_vm
+            type_into_vm(vm, text)
+            store.event('hand', vm, f'pasted {len(text)} characters '
+                        f'({by(request, b) or "vm strip"})')
+            return {'ok': True, 'typed': len(text)}
+        try:
+            return await call(go)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return JSONResponse({'ok': False, 'error': str(e)[:300]}, 409)
+
     def people():
         return getattr(app.state, 'people', None)
 
@@ -1234,12 +1274,19 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         g = p.who(given, login) if (p and given) else None
         if g:
             return g
-        if not key and from_this_pc(ws.headers) and host_name(
+        if from_this_pc(ws.headers) and host_name(
                 ws.headers.get('host', '')) in LOCAL_NAMES:
-            return 'owner'          # (no setup page: this PC's own browser)
+            # (this PC's own browser, straight: the owner, as the http gate
+            # has it; the VM screen window remote-screen.ps1 opens is one)
+            return 'owner'
         return None
 
-    def may_play_here(who, vm: str) -> Optional[str]:
+    def may_play_here(who, vm: str, here: bool = False) -> Optional[str]:
+        """Why ``who`` may not have ``vm``'s screen through the planner, or
+        None. ``here``: asked straight from this PC (the VM screen window,
+        remote-screen.ps1, user 2026-12-13): the owner's window to watch or
+        play, as the VirtualBox windows are, hand play or not; its strip's
+        cover keeps the mouse out while a bot works."""
         v = store.vm(vm) or {}
         if not who:
             return 'no key'
@@ -1251,6 +1298,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 return why
         if jobs_mod.driver_of(store, v.get('host')) != this_host:
             return f'{vm} can only be played in its window'
+        if who == 'owner' and here:
+            return None
         if jobs_mod.hand_state(store, vm, v.get('state') == 'running') \
                 != 'playing' or jobs_mod.hand_on(store, vm) != jobs_mod.BROWSER:
             return f'{vm} is not being played in the page now'
@@ -1266,7 +1315,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
                 ws.headers.get('host', '')):
             await ws.close(code=4403)       # (another site's page)
             return
-        why = await call(may_play_here, ws_person(ws), vm)
+        from .setup import from_this_pc, LOCAL_NAMES
+        here = from_this_pc(ws.headers) and host_name(
+            ws.headers.get('host', '')) in LOCAL_NAMES
+        why = await call(may_play_here, ws_person(ws), vm, here)
         if why:
             await ws.close(code=4403, reason=why[:120])
             return

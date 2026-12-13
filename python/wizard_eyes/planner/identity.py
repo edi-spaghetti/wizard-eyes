@@ -61,9 +61,20 @@ PETS = ['Biscuit', 'Toby', 'Sooty', 'Bramble', 'Patch', 'Smudge', 'Pepper', 'Mon
         'Tilly', 'Barney', 'Misty', 'Oscar', 'Muffin', 'Shep', 'Ginger', 'Bella', 'Jasper', 'Poppy']
 SCHOOLS = ["St Mary's", 'Hillside', 'Park Lane', 'Oakfield', 'Church Road', 'Westgate', 'Moorside',
            'Greenfield', "St John's", 'Brookside', 'Highfield', 'Elmwood']
+# the game account's display name (user, 2026-12-13: made and kept here too): words that read like a name a
+# person picked, not a farm's pattern; Jagex allows 1-12 letters, digits, spaces, - and _
+NAME_A = ['Moss', 'Bram', 'Oak', 'Fern', 'Rook', 'Wren', 'Tide', 'Ash', 'Cob', 'Elm', 'Flint', 'Gorse', 'Heath',
+          'Kip', 'Lark', 'Marl', 'Nettle', 'Pike', 'Quill', 'Reed', 'Sloe', 'Thorn', 'Vole', 'Whin', 'Yew', 'Bilge',
+          'Crumb', 'Dusk', 'Fudge', 'Grub', 'Hob', 'Jolly', 'Lumpy', 'Mardy', 'Nobby', 'Plum', 'Soggy', 'Tatty',
+          'Wonky', 'Grumpy', 'Barmy', 'Chunky', 'Dozy', 'Fizzy', 'Gammy', 'Wee', 'Old', 'Big', 'Lil']
+NAME_B = ['badger', 'otter', 'stoat', 'toad', 'newt', 'heron', 'finch', 'gull', 'crab', 'eel', 'mole', 'hare',
+          'owl', 'pig', 'goat', 'yak', 'troll', 'gnome', 'goblin', 'wizard', 'knight', 'monk', 'tater', 'pie',
+          'scone', 'crumpet', 'kipper', 'sprout', 'turnip', 'leek', 'pudding', 'biscuit', 'bucket', 'kettle',
+          'spoon', 'boot', 'sock', 'barrow', 'lantern', 'pebble', 'puddle', 'twig', 'acorn', 'thistle']
+GAME_NAME = re.compile(r'[A-Za-z0-9 _-]{1,12}')
 # fields the page may change by hand (all plain text, none secret)
 EDITABLE = ('first', 'last', 'gender', 'dob', 'town', 'county', 'country', 'email', 'jagex_email',
-            'mothers_maiden_name', 'first_pet', 'town_of_birth', 'first_school', 'notes')
+            'game_name', 'mothers_maiden_name', 'first_pet', 'town_of_birth', 'first_school', 'notes')
 VM_NAME = re.compile(r'[\w.-]{1,64}')
 
 
@@ -100,6 +111,30 @@ def new_password(length: int = 18) -> str:
     return ''.join(chars)
 
 
+def new_game_name(rng: Optional[random.Random] = None) -> str:
+    """A display name for the game account: two words in one of a few
+    styles a person might type ("MossBadger", "moss badger", "Moss_Badger7",
+    "mossbadger92"), never more than 12 characters."""
+    rng = rng or random.SystemRandom()
+    while True:
+        a, b = rng.choice(NAME_A), rng.choice(NAME_B)
+        style = rng.randrange(5)
+        if style == 0:
+            name = a + b.title()
+        elif style == 1:
+            name = f'{a.lower()} {b}'
+        elif style == 2:
+            name = f'{a}_{b.title()}'
+        elif style == 3:
+            name = f'{a}{b}'.lower()
+        else:
+            name = f'{a} {b.title()}'
+        if rng.random() < 0.45:
+            name += str(rng.choice([rng.randint(1, 9), rng.randint(10, 99), rng.randint(60, 99)]))
+        if GAME_NAME.fullmatch(name):
+            return name
+
+
 def proposed_emails(first: str, last: str, dob: date) -> List[str]:
     """Local parts that look like a person picked them (the same each time
     for the same person); the domain is the provider's."""
@@ -122,7 +157,7 @@ def make(first: str, last: str, rng: Optional[random.Random] = None) -> Dict:
         'mothers_maiden_name': rng.choice([n for n in LAST if n != last.title()]),
         'first_pet': rng.choice(PETS), 'town_of_birth': town,
         'first_school': rng.choice(SCHOOLS) + ' Primary',
-        'email': '', 'jagex_email': '', 'notes': '',
+        'email': '', 'jagex_email': '', 'game_name': '', 'notes': '',
         'made': datetime.now().strftime('%Y-%m-%d %H:%M'),
     }
 
@@ -143,7 +178,7 @@ def _upgrade(i: Dict) -> Dict:
         i.setdefault(k, sec.get(k, ''))
     for k in ('full', 'dob_uk', 'proposed', 'vm'):
         i.pop(k, None)
-    for k in ('email', 'jagex_email', 'notes'):
+    for k in ('email', 'jagex_email', 'game_name', 'notes'):
         i.setdefault(k, '')
     return i
 
@@ -183,9 +218,9 @@ class Identities:
             i = data.get(vm)
             if i is None or new:
                 i = make(*_person(vm))
-                if new and data.get(vm):     # the addresses already used stay
-                    i['email'] = data[vm].get('email', '')
-                    i['jagex_email'] = data[vm].get('jagex_email', '')
+                if new and data.get(vm):     # the addresses (and game name) already used stay
+                    for k in ('email', 'jagex_email', 'game_name'):
+                        i[k] = data[vm].get(k, '')
                 data[vm] = i
                 _write(IDENTITIES, data)
             else:
@@ -204,6 +239,8 @@ class Identities:
         if field in ('email', 'jagex_email') and value and not re.fullmatch(
                 r'[^@\s]+@[^@\s]+\.[^@\s]+', value):
             raise ValueError('not an email address')
+        if field == 'game_name' and value and not GAME_NAME.fullmatch(value):
+            raise ValueError('a game name is 1-12 letters, digits, spaces, - or _')
         with self.lock:
             data = _read(IDENTITIES)
             if vm not in data:
@@ -220,6 +257,12 @@ class Identities:
             if pw:
                 wincred.write(t, pw, user=value)
         return view(vm, i)
+
+    def new_game_name(self, vm: str) -> Dict:
+        """A new display name for the game account, made and kept."""
+        vm = _check_vm(vm)
+        self.get(vm)                    # (an identity first, if none yet)
+        return self.set(vm, 'game_name', new_game_name())
 
     def _address(self, vm: str, which: str) -> str:
         i = _read(IDENTITIES).get(vm) or {}

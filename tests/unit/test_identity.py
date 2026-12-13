@@ -81,6 +81,26 @@ class IdentityTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ids.type_into_vm('wizard-eyes-vm15', 'two\nlines')
 
+    def test_game_name_made_kept_and_checked(self):
+        import random
+        rng = random.Random(4)
+        names = {identity.new_game_name(rng) for _ in range(400)}
+        self.assertTrue(all(identity.GAME_NAME.fullmatch(n) for n in names))
+        self.assertGreater(len(names), 300)
+        self.assertTrue(any(' ' in n for n in names) and any('_' in n for n in names)
+                        and any(n[-1].isdigit() for n in names) and any(n.islower() for n in names))
+        self.assertEqual(self.ids.get('wizard-eyes-vm15')['game_name'], '')
+        a = self.ids.new_game_name('wizard-eyes-vm15')
+        self.assertTrue(identity.GAME_NAME.fullmatch(a['game_name']))
+        self.assertEqual(self.ids.get('wizard-eyes-vm15')['game_name'], a['game_name'])
+        # typed by hand: kept if Jagex would take it
+        self.assertEqual(self.ids.set('wizard-eyes-vm15', 'game_name', 'Nige 64')['game_name'], 'Nige 64')
+        for bad in ('ThirteenChars', 'no!', 'café'):
+            with self.assertRaises(ValueError):
+                self.ids.set('wizard-eyes-vm15', 'game_name', bad)
+        # new details keep it
+        self.assertEqual(self.ids.get('wizard-eyes-vm15', new=True)['game_name'], 'Nige 64')
+
     def test_new_keeps_addresses(self):
         self.ids.get('wizard-eyes-vm15')
         self.ids.set('wizard-eyes-vm15', 'email', 'n@gmx.com')

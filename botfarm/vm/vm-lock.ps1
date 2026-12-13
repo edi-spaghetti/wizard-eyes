@@ -2,7 +2,9 @@
 The overlay on a VM's window on this PC (user, 2026-12-04: ONE overlay, not a lock strip here and a log strip there):
 a strip that says what the VM's bot is doing (from the farm planner: working / resting / a SCHEDULED BREAK and when
 it's back / paused / played by hand / failed), its VPN ("VPN: Active - UK#2": user, 2026-12-10), its latest line, its own buttons (Pause / Resume and its plugin's, e.g.
-the route recorder's Sync levels: user, 2026-12-07) and the button for the input lock. One row, always.
+the route recorder's Sync levels: user, 2026-12-07), Paste while unlocked (user, 2026-12-13: this PC's clipboard typed
+into the VM's focused window through the planner, /api/vms/<vm>/type, so it lands in the game or the launcher whatever
+the viewer passes on) and the button for the input lock. One row, always.
 
 Input lock: while a script runs in the VM, the host's mouse must not reach it. VirtualBox's own "mouse integration"
 toggle can't be driven (its menu bar is hidden in the scaled window), so a nearly invisible cover over the VM window
@@ -15,7 +17,7 @@ behind other windows with it and hide while it is minimised:
 
 Button "Unlock" = a manual step (e.g. a login): the cover goes away, the strip turns amber and the button says
 "Done, lock again". Closes by itself when the VM's window closes. A VM on another computer (Lima on the Mac) has its
-TigerVNC viewer window (remote-screen.ps1) instead of VirtualBox's: the same strip and cover go on that. One instance per VM (a second run exits).
+screen window (remote-screen.ps1: a browser app window, or the TigerVNC viewer) instead of VirtualBox's: the same strip and cover go on that. One instance per VM (a second run exits).
 The planner is asked every 2 s without ever holding the strip up; planner down = the strip says so.
 #>
 param([Parameter(Mandatory)][string]$Name, [switch]$Unlocked, [string]$Planner, [string]$Note)
@@ -28,6 +30,23 @@ Add-Type -Namespace Lk -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
 [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetOwner(IntPtr h, int index, IntPtr owner);
+public delegate bool EnumProc(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+// the top of a browser window's page (its Chrome_RenderWidgetHostHWND child), -1 if none: Chrome draws its own
+// title bar inside the window, so the window's rectangles don't say where the page starts
+public static int PageTop(IntPtr top) {
+    int found = -1;
+    EnumChildWindows(top, (h, l) => {
+        var s = new System.Text.StringBuilder(64);
+        GetClassName(h, s, 64);
+        RECT r;
+        if (s.ToString() == "Chrome_RenderWidgetHostHWND" && IsWindowVisible(h) && GetWindowRect(h, out r)) { found = r.T; return false; }
+        return true;
+    }, IntPtr.Zero);
+    return found;
+}
 public struct RECT { public int L, T, R, B; }
 '@
 [void][Lk.Win]::SetProcessDPIAware()
@@ -44,9 +63,10 @@ if (-not $Planner) {
 $Planner = $Planner.TrimEnd('/')
 $Short = $Name -replace '^wizard-eyes-', ''
 
-# The VM's window: VirtualBox's, or for a VM on another computer (user, 2026-12-12) the TigerVNC viewer that
-# remote-screen.ps1 runs for it (its child process; looked up at most every 3 s, then followed by its id)
-$script:viewer = @{ id = 0; looked = [datetime]::MinValue }
+# The VM's window: VirtualBox's, or for a VM on another computer (user, 2026-12-12) the screen window that
+# remote-screen.ps1 runs for it (its child process: a browser app window, user 2026-12-13, or the TigerVNC viewer;
+# looked up at most every 3 s, then followed by its id)
+$script:viewer = @{ id = 0; looked = [datetime]::MinValue; browser = $false }
 function Get-VmHandle {
     $p = Get-Process VirtualBoxVM -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "$Name*" } | Select-Object -First 1
     if ($p) { return $p.MainWindowHandle }
@@ -62,8 +82,11 @@ function Get-VmHandle {
             Select-Object -First 1
         if ($screen) {
             $v = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($screen.ProcessId)" |
-                Where-Object { $_.Name -like 'vncviewer*' } | Select-Object -First 1
-            if ($v) { $script:viewer.id = [int]$v.ProcessId; return (Get-VmHandle) }
+                Where-Object { $_.Name -like 'vncviewer*' -or $_.Name -in @('chrome.exe', 'msedge.exe') } | Select-Object -First 1
+            if ($v) {
+                $script:viewer.id = [int]$v.ProcessId; $script:viewer.browser = $v.Name -ne 'vncviewer64.exe' -and $v.Name -notlike 'vncviewer*'
+                return (Get-VmHandle)
+            }
         }
     }
     [IntPtr]::Zero
@@ -100,11 +123,17 @@ $VpnColours = @{ ok = [Drawing.Color]::FromArgb(25, 105, 50); warn = [Drawing.Co
 $vpn = New-Object Windows.Forms.Label -Property @{ ForeColor = [Drawing.Color]::White; AutoSize = $false; Top = 4
     Height = $RowHeight - 8; TextAlign = 'MiddleCenter'; BackColor = $VpnColours.unknown
     Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold); Text = 'VPN: Not known' }
-$strip.Controls.AddRange(@($label, $vpn, $logs, $btn))
+# Paste (unlocked only: with the mouse locked a bot has the VM): this PC's clipboard typed into the VM
+$paste = New-Object Windows.Forms.Button -Property @{ Top = 3; Width = 64; Height = $RowHeight - 6; Text = 'Paste'
+    FlatStyle = 'Flat'; ForeColor = [Drawing.Color]::White; Font = New-Object Drawing.Font('Segoe UI', 8, [Drawing.FontStyle]::Bold); Visible = $false }
+$tips = New-Object Windows.Forms.ToolTip
+$tips.SetToolTip($paste, "Types this PC's clipboard (one line) into the VM's focused window")
+$strip.Controls.AddRange(@($label, $vpn, $logs, $paste, $btn))
 
 $state = @{ locked = -not $Unlocked; owner = [IntPtr]::Zero; mood = 'unknown'; headline = "$Name - asking the planner..."
     line = ''; task = $null; client = $null; asked = [datetime]::MinValue; down = 0
-    controls = ''; buttons = New-Object Collections.Generic.List[object]; post = $null }
+    controls = ''; buttons = New-Object Collections.Generic.List[object]; post = $null
+    paste = $null; pasteNote = ''; pasteUntil = [datetime]::MinValue }
 
 # a bot's status line, tidied as the engine's log overlay does ("Time 0h 9m 59s 0.310 - world hop in: 1.3 hours - x")
 function Format-Line([string]$t) {
@@ -130,9 +159,55 @@ function Show-State {
         $btn.Text = 'Done, lock mouse'
         $label.Text = "UNLOCKED  |  $($state.headline)"
     }
-    $logs.Text = $state.line
-    $logs.Visible = [bool]$state.line
+    $paste.Visible = -not $state.locked
+    $note = if ($state.pasteNote -and (Get-Date) -lt $state.pasteUntil) { $state.pasteNote } else { '' }
+    $logs.Text = if ($note) { $note } else { $state.line }
+    $logs.Visible = [bool]$logs.Text
+    Set-Layout
 }
+
+# Paste: the clipboard's text to the planner, which types it into the VM (xdotool in a remote VM, scancodes in a
+# VirtualBox one); the answer is picked up by a later tick (Update-Paste) and shown in the log line for a while
+function Send-Paste {
+    if ($state.paste -and -not $state.paste.IsCompleted) { return }
+    $text = ''
+    try { $text = [Windows.Forms.Clipboard]::GetText() } catch { }
+    $text = "$text".TrimEnd("`r", "`n")
+    if (-not $text) { Set-PasteNote 'Paste: the clipboard has no text'; return }
+    if ($text -match "[`r`n]") { Set-PasteNote 'Paste: one line only (the clipboard has several)'; return }
+    $c = New-Object Net.WebClient
+    $c.Encoding = [Text.Encoding]::UTF8
+    $c.Headers['Content-Type'] = 'application/json'
+    $state.paste = $c.UploadStringTaskAsync("$Planner/api/vms/$([uri]::EscapeDataString($Name))/type",
+        (@{ text = $text; by = 'vm strip' } | ConvertTo-Json -Compress))
+    $text = $null
+    $paste.Text = '...'; $paste.Enabled = $false
+}
+function Set-PasteNote([string]$t) { $state.pasteNote = $t; $state.pasteUntil = (Get-Date).AddSeconds(6); Show-State }
+function Update-Paste {
+    $t = $state.paste
+    if (-not $t -or -not $t.IsCompleted) { return }
+    $state.paste = $null
+    $paste.Text = 'Paste'; $paste.Enabled = $true
+    if ($t.Status -eq 'RanToCompletion') {
+        $n = $null
+        try { $n = ($t.Result | ConvertFrom-Json).typed } catch { }
+        Set-PasteNote "Pasted $n characters"
+        return
+    }
+    $why = 'the planner did not answer'
+    $e = $t.Exception.InnerException
+    while ($e -and -not ($e -is [Net.WebException])) { $e = $e.InnerException }
+    if ($e -and $e.Response) {
+        try {
+            $r = New-Object IO.StreamReader($e.Response.GetResponseStream())
+            $j = $r.ReadToEnd() | ConvertFrom-Json
+            if ($j.error) { $why = [string]$j.error }
+        } catch { }
+    }
+    Set-PasteNote "Paste failed: $why"
+}
+$paste.Add_Click({ Send-Paste })
 
 # the running bot's own buttons (the planner's "controls": Pause / Resume, and its plugin's, e.g. Sync levels): a
 # click sends the bot that command through the planner; "..." until the bot has picked it up and answered
@@ -171,6 +246,7 @@ function Set-Layout {
     $w = $strip.Width
     $x = $w - $btn.Width - 6
     $btn.Left = $x
+    if (-not $state.locked) { $x -= $paste.Width + 4; $paste.Left = $x }    # (.Visible reads false until the strip shows)
     for ($i = $state.buttons.Count - 1; $i -ge 0; $i--) {
         $b = $state.buttons[$i]
         $x -= $b.PreferredSize.Width + 4
@@ -223,6 +299,8 @@ function Update-FromPlanner {
 $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 500 }
 $timer.Add_Tick({
     try { Update-FromPlanner } catch { }
+    try { Update-Paste } catch { }
+    if ($state.pasteNote -and (Get-Date) -ge $state.pasteUntil) { $state.pasteNote = ''; Show-State }
     $h = Get-VmHandle
     # (closes 10 s after its window went; a window not seen yet gets 90 s: a VNC viewer comes up after its tunnel)
     if ($h -eq [IntPtr]::Zero) {
@@ -240,6 +318,11 @@ $timer.Add_Tick({
     $r = New-Object Lk.Win+RECT
     if (-not [Lk.Win]::GetWindowRect($h, [ref]$r)) { return }
     $top = $r.T + 31                      # below the VirtualBox title bar
+    if ($script:viewer.browser) {
+        # (a browser app window: at the top of its page, on the band the page leaves for the strip)
+        $pageTop = [Lk.Win]::PageTop($h)
+        if ($pageTop -ge 0) { $top = $pageTop }
+    }
     # (below the strip, never over it: a click on the cover brings it to the front, and over the strip it swallowed
     # the clicks on "Unlock mouse" too: user, 2026-12-10)
     $cover.SetBounds($r.L, $top + $RowHeight, $r.R - $r.L, [Math]::Max(1, $r.B - $top - $RowHeight))

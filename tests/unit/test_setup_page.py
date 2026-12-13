@@ -647,6 +647,65 @@ class TestRoutes(WizardCase):
         self.assertEqual(self.call('GET', '/novnc/core/rfb.js', cookie='we_page_key=' + guest)[0], 200)
         self.assertEqual(self.call('GET', '/play/vm14', cookie='we_page_key=' + guest)[0], 200)
 
+    def test_this_pcs_screen_window_gets_the_vnc_without_a_hand_play(self):
+        try:
+            from websockets.sync.client import connect
+            from websockets.exceptions import ConnectionClosed, InvalidStatus
+        except ImportError:
+            self.skipTest('no websockets here')
+        import socket
+        from wizard_eyes.planner import vnc
+        self.store.save_host('mac', 'ssh', {'driver': socket.gethostname().lower()})
+        self.store.save_vm('vm14', host='mac', state='running')
+        url = f'ws://127.0.0.1:{self.port}/api/vms/vm14/vnc'
+
+        def closed_with(**kw):
+            try:
+                with connect(url, **kw) as ws:
+                    ws.recv(timeout=5)
+            except ConnectionClosed as e:
+                return e.rcvd.code if e.rcvd else None
+            except InvalidStatus as e:
+                return e.response.status_code
+            return 'open'
+        with mock.patch.object(vnc, 'ServerLink', side_effect=vnc.VncError('no link in tests')):
+            # straight from this PC, no key, no hand play: past the gate (to the link, which fails here)
+            self.assertEqual(closed_with(), 4500)
+            # through a proxy (the phone), with the key: only while it's played in the page
+            self.assertIn(closed_with(additional_headers={
+                'Cookie': 'we_page_key=sekrit', 'X-Forwarded-For': '100.1.2.3'}), (4403, 403))
+            # a guest's key on this PC is still a guest's
+            guest = self.device('Rob', ['vm14'], 'mac')
+            self.assertIn(closed_with(additional_headers={'Cookie': 'we_page_key=' + guest}), (4403, 403))
+
+    def test_the_strip_pastes_by_typing_into_the_vm(self):
+        from wizard_eyes.planner import identity
+        self.store.save_vm('vm14', host='mac', state='running')
+        with mock.patch.object(identity, 'type_into_vm') as typed:
+            # (key: the tests' planner has a bot token; the live one, which the strip calls, has none)
+            status, r, _ = self.call('POST', '/api/vms/vm14/type', {'text': 'p@ss £word\r\n'}, key='sekrit')
+            self.assertEqual((status, r), (200, {'ok': True, 'typed': 10}))
+            typed.assert_called_once_with('vm14', 'p@ss £word')
+            # never logged
+            self.assertNotIn('p@ss', json.dumps(self.store.events()))
+            for body, ctype, extra, want in (
+                    ({'text': 'a\nb'}, 'application/json', {}, 400),
+                    ({'text': ''}, 'application/json', {}, 400),
+                    ({'text': 'x' * 501}, 'application/json', {}, 400),
+                    ({'text': 'abc'}, 'text/plain', {}, 415),
+                    ({'text': 'abc'}, 'application/json', {'X-Forwarded-For': '100.1.2.3'}, 403)):
+                self.assertEqual(self.call('POST', '/api/vms/vm14/type', body, ctype=ctype,
+                                           key='sekrit', **extra)[0], want, (body, ctype, extra))
+            self.assertEqual(self.call('POST', '/api/vms/nope/type', {'text': 'a'}, key='sekrit')[0], 400)
+            self.assertEqual(typed.call_count, 1)
+            typed.side_effect = ValueError('vm14 is not running')
+            status, r, _ = self.call('POST', '/api/vms/vm14/type', {'text': 'abc'}, key='sekrit')
+            self.assertEqual((status, r['error']), (409, 'vm14 is not running'))
+        # a guest can't
+        guest = self.device('Rob', ['vm14'])
+        self.assertEqual(self.call('POST', '/api/vms/vm14/type', {'text': 'a'},
+                                   cookie='we_page_key=' + guest)[0], 403)
+
     def test_a_guest_makes_their_computer_a_workstation(self):
         from wizard_eyes.planner import setup as sp
         self.w.phone = {'url': 'https://planner.example.ts.net:8443'}

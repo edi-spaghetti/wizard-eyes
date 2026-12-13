@@ -16,6 +16,14 @@
   button.done { background: #8a5a00; border-color: #8a5a00; }
   #screen { position: absolute; top: 2.6rem; left: 0; right: 0; bottom: 0; }
   #kbd { position: absolute; left: -100px; top: 0; width: 1px; height: 1px; opacity: 0; }
+  /* ?desk=1: the VM's screen window on the farm PC (remote-screen.ps1, user 2026-12-13): no bar (the VM strip,
+     vm-lock.ps1, says what's going on and has the buttons), a band at the top for that strip to sit on, and the
+     whole screen always fitted to the window, maximised or not */
+  body.desk #bar { display: none; }
+  body.desk #screen { top: 30px; }
+  #band { display: none; position: absolute; top: 0; left: 0; right: 0; height: 30px; line-height: 30px;
+    padding-left: .6rem; background: #1b1b1b; color: #888; font-size: 12px; }
+  body.desk #band { display: block; }
 </style>
 </head>
 <body>
@@ -25,16 +33,20 @@
   <button id="keys" title="the phone's keyboard">Keyboard</button>
   <button id="done" class="done" title="put the screen away; a bot paused for you carries on">Done</button>
   <button id="back">Back</button></div>
+<div id="band"></div>
 <div id="screen"></div>
 <textarea id="kbd" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
 <script type="module">
 import RFB from '/novnc/core/rfb.js';
 const vm = decodeURIComponent(location.pathname.split('/').pop());
-const guest = new URLSearchParams(location.search).get('who') === 'guest';
+const q = new URLSearchParams(location.search);
+const guest = q.get('who') === 'guest';
+const desk = q.get('desk') === '1';
 const $ = id => document.getElementById(id);
-const say = t => { $('state').textContent = t; };
+const say = t => { $('state').textContent = t; $('band').textContent = `${vm}: ${t}`; };
 $('vm').textContent = vm;
-document.title = `${vm}: play by hand`;
+document.title = desk ? `${vm} - screen` : `${vm}: play by hand`;
+if (desk) document.body.classList.add('desk');
 const back = () => { location.href = '/'; };
 $('back').onclick = back;
 
@@ -44,8 +56,13 @@ function connect() {
   rfb = new RFB($('screen'), url);
   rfb.scaleViewport = true;
   rfb.background = '#111';
-  rfb.addEventListener('connect', () => { tries = 0; say('playing'); });
+  rfb.addEventListener('connect', () => { tries = 0; say('playing'); if (desk) rfb.focus(); });
   rfb.addEventListener('disconnect', e => {
+    if (desk && !closing) {
+      // (the window stays as long as remote-screen.ps1 keeps it: keep trying, a little slower each time)
+      tries++; say(`connection lost: trying again (${tries})`);
+      setTimeout(connect, Math.min(15000, 1000 * tries)); return;
+    }
     if (e.detail.clean && tries === 0 && !closing) { say('closed: is the hand play still on? (Back, then Play by hand on this phone)'); return; }
     if (closing) return;
     if (++tries <= 3) { say(`connection lost: trying again (${tries})`); setTimeout(connect, 2000); }

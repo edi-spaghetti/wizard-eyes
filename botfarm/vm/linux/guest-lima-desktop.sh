@@ -56,6 +56,8 @@ Restart=always
 [Install]
 WantedBy=default.target
 EOF
+# (-repeat: x11vnc otherwise turns the X server's key auto-repeat off while a viewer is connected, and then a held
+# key (space through RuneLite's dialogue, user 2026-12-13) is one press: the viewer's repeated presses are dropped)
 cat > $u/wizardeyes-vnc.service <<'EOF'
 [Unit]
 Description=Wizard Eyes: VNC of :0 on localhost:5901
@@ -63,7 +65,7 @@ After=wizardeyes-screen.service
 Requires=wizardeyes-screen.service
 [Service]
 ExecStartPre=/bin/sleep 1
-ExecStart=/usr/bin/x11vnc -display :0 -localhost -rfbport 5901 -rfbauth %h/.vnc/passwd -forever -shared -quiet
+ExecStart=/usr/bin/x11vnc -display :0 -localhost -rfbport 5901 -rfbauth %h/.vnc/passwd -forever -shared -repeat -quiet
 Restart=always
 [Install]
 WantedBy=default.target

@@ -57,7 +57,7 @@
     <table id="person"></table>
   </section>
   <section>
-    <h2>Email and game account</h2>
+    <h2>Email and game account <button id="gamename" title="a new game name, kept here (replaces the one below)">New game name</button></h2>
     <table id="email"></table>
     <p class="sub" id="ideas"></p>
   </section>
@@ -77,6 +77,8 @@
       <li>Enter the address you got under Email, and its password (Make one, or paste one from 1Password).</li>
       <li>Back the details up: Copy all into a 1Password item's notes, and Copy each password into it.</li>
       <li>For the Jagex account, open the VM (VPN on), click into a field in its window, then press Type into VM here.</li>
+      <li>When the game asks for a name, use the RuneScape name (New game name makes one; if it's taken, make another
+        or type your own and it's kept).</li>
     </ol>
   </section>
 </main>
@@ -119,6 +121,7 @@ function render() {
   document.getElementById('email').innerHTML =
     row('Email address', 'email', I.email, {hint: 'the address you signed up with'}) +
     row('Jagex login email', 'jagex_email', I.jagex_email || '', {hint: 'the email address, unless filled in'}) +
+    row('RuneScape name', 'game_name', I.game_name || '', {hint: 'New game name makes one; or type your own (max 12)'}) +
     row('Notes', 'notes', I.notes || '');
   document.getElementById('ideas').innerHTML = 'Address ideas (click to copy, then add the provider\'s @...): ' +
     I.proposed.map(p => `<button data-copy="${esc(p)}">${esc(p)}</button>`).join(' ') +
@@ -136,7 +139,7 @@ function render() {
 }
 function allText() {
   return [`${I.full} (${VM})`, `Gender: ${I.gender}`, `Date of birth: ${I.dob_uk} (${I.dob})`,
-    `Lives in: ${I.town}, ${I.county}, ${I.country}`, `Email: ${I.email || '-'}`, `Jagex login: ${I.jagex_email || I.email || '-'}`,
+    `Lives in: ${I.town}, ${I.county}, ${I.country}`, `Email: ${I.email || '-'}`, `Jagex login: ${I.jagex_email || I.email || '-'}`, `RuneScape name: ${I.game_name || '-'}`,
     `Mother's maiden name: ${I.mothers_maiden_name}`, `First pet: ${I.first_pet}`, `Town of birth: ${I.town_of_birth}`,
     `First school: ${I.first_school}`].concat(I.notes ? [`Notes: ${I.notes}`] : []).join('\n');
 }
@@ -153,6 +156,10 @@ document.addEventListener('click', async e => {
   try {
     if ('copy' in d) return copy(d.copy);
     if (b.id === 'copyall') return copy(allText());
+    if (b.id === 'gamename') {
+      if (I.game_name && !confirm(`Replace the game name ${I.game_name} with a new one?`)) return;
+      I = (await call('signup-game-name', {})).identity; render(); return toast('new game name: ' + I.game_name);
+    }
     if (b.id === 'renew') {
       if (!confirm('Make new details for ' + VM + '? The old name, birthday and answers are lost (the addresses and passwords stay).')) return;
       I = (await call('signup-new', {})).identity; render(); return toast('new details');

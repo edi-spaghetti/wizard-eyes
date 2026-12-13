@@ -952,6 +952,21 @@ function ConvertTo-VncPasswordBytes([string]$Password) {
 # tools (vncviewer64.exe, the signed standalone build), this PC's end of the tunnel on 127.0.0.1:59<NN> (vm<NN>)
 $VncViewer = Join-Path $env:LOCALAPPDATA 'wizard-eyes\tools\vncviewer64.exe'
 function Get-VncViewerPath { $VncViewer }
+# The browser for a remote VM's screen window (remote-screen.ps1 -Viewer browser): Chrome, else Edge; $null if neither
+function Get-ScreenBrowserPath {
+    foreach ($p in @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+            "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    $null
+}
+# This PC's planner (the farm's port in the machine file, else 18766), straight on 127.0.0.1
+function Get-PlannerUrl {
+    $port = 18766
+    try { $m = Get-MachineSettings; if ($m.port) { $port = [int]$m.port } } catch { }
+    "http://127.0.0.1:$port"
+}
 function Get-HostsFile { $HostsFile }
 function Get-RemoteScreenPort([string]$Vm) {
     if ($Vm -match 'vm(\d{1,2})$') { 5900 + [int]$Matches[1] } else { 5999 }
