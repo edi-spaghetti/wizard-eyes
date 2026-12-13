@@ -2,7 +2,7 @@ import unittest
 
 import numpy
 
-from wizard_eyes.grand_exchange import (SETUP_PARTS, bar_progress,
+from wizard_eyes.grand_exchange import (SETUP_PARTS, slot_name, bar_progress,
                                         best_name, find_main_title, template, SLOT_COLUMNS, SLOTS,
                                         columns, glyphs, read_digits,
                                         similar)
@@ -99,6 +99,40 @@ class TestMainScreen(unittest.TestCase):
         items = ['Grimy toadflax', 'Toadflax', 'Grimy tarromin']
         self.assertEqual(best_name('Grimy koadflax', items), items[0])
         self.assertIsNone(best_name('Rune axe', items))
+
+
+HERBS = ['Guam leaf', 'Marrentill', 'Tarromin', 'Harralander', 'Ranarr weed',
+         'Toadflax', 'Irit leaf', 'Avantoe', 'Kwuarm', 'Huasca',
+         'Snapdragon', 'Cadantine', 'Lantadyme', 'Dwarf weed', 'Torstol']
+SLOT_ITEMS = (HERBS + [f'Grimy {h.lower()}' for h in HERBS]
+              + [f'{h.split()[0] if h.endswith("leaf") else h} potion (unf)'
+                 for h in HERBS])
+
+
+class TestSlotNames(unittest.TestCase):
+    """Names in GE slots, as the live OCR read them."""
+
+    def slot(self, text):
+        return slot_name(text, SLOT_ITEMS)
+
+    def test_live_misreads(self):
+        for text, item in (('[rit leay', 'Irit leaf'),
+                           ('lrit leaf', 'Irit leaf'),
+                           ('Kiauarm', 'Kwuarm'), ('Kiuarm', 'Kwuarm'),
+                           ('Fuuarm potion [unfl', 'Kwuarm potion (unf)'),
+                           ('Tarramin potion [unfl', 'Tarromin potion (unf)'),
+                           ('Irit potion [unf\ufb01l', 'Irit potion (unf)'),
+                           ('Dwarf weed', 'Dwarf weed')):
+            self.assertEqual(self.slot(text), item, text)
+
+    def test_every_item_reads_as_itself(self):
+        for item in SLOT_ITEMS:
+            self.assertEqual(self.slot(item), item)
+
+    def test_other_items_stay_unread(self):
+        for text in ('Wial of water', 'Vial of water', 'Ring of wealth (5)',
+                     'Rune axe', ''):
+            self.assertIsNone(self.slot(text), text)
 
 
 class TestLayout(unittest.TestCase):

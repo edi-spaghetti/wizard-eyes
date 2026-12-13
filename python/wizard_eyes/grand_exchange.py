@@ -246,6 +246,7 @@ class OfferView:
     price: Optional[int]
     status: str                 # 'active', 'complete' or 'cancelled'
     progress: float             # of the bar, 0-1 (about 1% steps)
+    text: str = ''              # the name as OCR read it (for the log)
 
     @property
     def readable(self) -> bool:
@@ -263,21 +264,36 @@ def bar_progress(colours: numpy.ndarray) -> Tuple[str, float]:
     return 'active', states.count('active') / n
 
 
-MISREADS = (('Fu', 'K'), ('Fi', 'A'), ('fi', 'A'))
+MISREADS = (('Fu', 'K'), ('Fi', 'A'), ('fi', 'A'), ('[', 'I'), ('l', 'I'))
 """How OCR reads some first letters of names."""
 
 
-def best_name(text: str, items: Iterable[str], least: float = 0.8
-              ) -> Optional[str]:
+SLOT_NAME_LEAST = 0.65
+SLOT_NAME_MARGIN = 0.08
+"""A GE slot's name (small font, OCR'd) that isn't 0.8 like any item may
+still be the one it's 0.65 like, if that one leads the next by 0.08: live,
+'Irit leaf' read as '[rit leay' (0.8 alike) and 'Kwuarm' as 'Kiauarm'
+(0.77), under 0.8, so those offers couldn't be aborted."""
+
+
+def slot_name(text: str, items: Iterable[str]) -> Optional[str]:
+    """The item a GE slot's OCR'd name is (see ``SLOT_NAME_LEAST``)."""
+    items = list(items)
+    return (best_name(text, items)
+            or best_name(text, items, SLOT_NAME_LEAST, SLOT_NAME_MARGIN))
+
+
+def best_name(text: str, items: Iterable[str], least: float = 0.8,
+              margin: float = 0.04) -> Optional[str]:
     """The item a misread name most likely is; None if none is close, or
-    two are as close."""
+    two are as close (within ``margin``)."""
     texts = [text] + [new + text[len(old):] for old, new in MISREADS
                       if (text or '').startswith(old)]
     scored = sorted(((max(similar(t, i) for t in texts), i) for i in items),
                     reverse=True)
     if not scored or scored[0][0] < least:
         return None
-    if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.04:
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < margin:
         return None
     return scored[0][1]
 
@@ -432,8 +448,8 @@ class GrandExchange:
         x1, y1, x2, _ = self.slot_box(i, 'bar')
         status, progress = bar_progress(
             self.client.original_img[y1, x1:x2 + 1])
-        return OfferView(i, side, best_name(name, items), quantity, price,
-                         status, progress)
+        return OfferView(i, side, slot_name(name, items), quantity, price,
+                         status, progress, name)
 
     def read_slots(self, items: Iterable[str]) -> List[OfferView]:
         """All offers. The mouse must not be over the slots: the tooltip it
