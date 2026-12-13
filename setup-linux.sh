@@ -1,7 +1,7 @@
 #!/bin/bash
 # Set up this engine to run Wizard Eyes scripts on Linux (X11): the Linux side of setup.ps1, for the Linux bot
 # VMs (botfarm/vm/linux/guest-linux-provision.sh runs it). Runs as the user; safe to re-run.
-#   1. System packages it builds against (tesseract, leptonica; sudo -n, only if missing)
+#   1. System packages it builds against (tesseract, leptonica) or loads (libxcb-cursor0 for Qt); sudo -n, only if missing
 #   2. uv + Python 3.9 (the pins in requirements.txt are 3.9's; Debian's own Python is newer)
 #   3. venv (<repo>/venv), the pinned requirements and the engine (editable)
 #   4. Tesseract OCR data (English) in <repo>/../tessdata
@@ -16,7 +16,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 echo '== 1. System packages'
 need=()
-for p in libtesseract-dev libleptonica-dev pkg-config g++ curl; do
+for p in libtesseract-dev libleptonica-dev pkg-config g++ curl libxcb-cursor0; do
     dpkg -s "$p" >/dev/null 2>&1 || need+=("$p")
 done
 if [ ${#need[@]} -gt 0 ]; then
@@ -26,7 +26,7 @@ if [ ${#need[@]} -gt 0 ]; then
         fail "apt-get install ${need[*]} failed (needs sudo without a password)"
     echo "   OK   installed ${need[*]}"
 else
-    echo '   OK   tesseract, leptonica, build tools'
+    echo '   OK   tesseract, leptonica, build tools, libxcb-cursor0'
 fi
 
 echo '== 2. uv + Python 3.9'

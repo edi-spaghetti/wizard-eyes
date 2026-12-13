@@ -84,6 +84,20 @@ class TestRules(TestCase):
         self.assertFalse(rules.matches('npc_minimap/test1/a.npy'))
         self.assertFalse(rules.matches('maps/meta/pollnivneach - 副本.pickle'))
         self.assertFalse(rules.matches('maps/meta/hosidius.pickle.backup'))
+        # the F2P route's pictures (osrs-route): by key, any depth below
+        self.assertTrue(rules.matches('route/icons/ico/Pot_of_flour.png'))
+        self.assertTrue(rules.matches('route/icons/tp/x/y.png'))
+        self.assertFalse(rules.matches('route/icons/ico/notes.txt'))
+        self.assertFalse(rules.matches('route/icons/old/a.png'))
+        self.assertFalse(rules.matches('other/icons/a.png'))
+
+    def test_include_keys(self):
+        rules = IncludeRules(include=['*.npy'], include_keys=['route/*.png'],
+                             exclude_patterns=[' - Copy'])
+        self.assertTrue(rules.matches('route/a/b.png'))
+        self.assertTrue(rules.matches('x/a.npy'))
+        self.assertFalse(rules.matches('x/a.png'))
+        self.assertFalse(rules.matches('route/a - Copy.png'))
 
 
 class TestPublish(AssetTestCase):

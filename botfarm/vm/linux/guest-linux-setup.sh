@@ -73,9 +73,9 @@ apt-get update -q >/dev/null 2>&1 || fail 'apt-get update failed'
 # (x11vnc: the desktop in the planner page, guest-linux-vnc.sh)
 apt-get install -y -q flatpak wireguard-tools nftables curl git sudo e2fsprogs x11vnc >/dev/null 2>&1 ||
     fail 'apt-get install flatpak wireguard-tools nftables curl git failed'
-# what the engine builds against (its setup-linux.sh: tesserocr)
-apt-get install -y -q libtesseract-dev libleptonica-dev pkg-config g++ >/dev/null 2>&1 ||
-    fail 'apt-get install libtesseract-dev libleptonica-dev pkg-config g++ failed'
+# what the engine builds against (its setup-linux.sh: tesserocr) or loads (Qt >= 6.5: libxcb-cursor0)
+apt-get install -y -q libtesseract-dev libleptonica-dev pkg-config g++ libxcb-cursor0 >/dev/null 2>&1 ||
+    fail 'apt-get install libtesseract-dev libleptonica-dev pkg-config g++ libxcb-cursor0 failed'
 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || fail 'flathub not added'
 if ! flatpak info --system com.adamcake.Bolt >/dev/null 2>&1; then
     flatpak install --system -y --noninteractive flathub com.adamcake.Bolt >/dev/null 2>&1 || fail 'Bolt (flatpak) not installed'

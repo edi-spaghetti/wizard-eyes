@@ -86,8 +86,12 @@ class Manifest:
 
 @dataclass
 class IncludeRules:
-    """Decides which files in the data directory are published."""
+    """Decides which files in the data directory are published: a file name
+    matching an `include` pattern, or a whole key matching an `include_keys`
+    pattern (fnmatch, '*' also crosses '/': "route/icons/*.png"), and not
+    excluded by a folder segment or an exclude pattern."""
     include: List[str] = field(default_factory=list)
+    include_keys: List[str] = field(default_factory=list)
     exclude_segments: List[str] = field(default_factory=list)
     exclude_patterns: List[str] = field(default_factory=list)
 
@@ -101,6 +105,7 @@ class IncludeRules:
             raw = json.load(f)
         return cls(
             include=raw.get('include', []),
+            include_keys=raw.get('include_keys', []),
             exclude_segments=raw.get('exclude_segments', []),
             exclude_patterns=raw.get('exclude_patterns', []),
         )
@@ -109,7 +114,8 @@ class IncludeRules:
         parts = key.split('/')
         if self._segments.intersection(parts[:-1]):
             return False
-        if not any(fnmatch.fnmatchcase(parts[-1], p) for p in self.include):
+        if not (any(fnmatch.fnmatchcase(parts[-1], p) for p in self.include)
+                or any(fnmatch.fnmatchcase(key, p) for p in self.include_keys)):
             return False
         return not any(r.search(key) for r in self._regexes)
 
