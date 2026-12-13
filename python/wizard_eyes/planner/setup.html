@@ -438,22 +438,54 @@ function vmBoxes(name, chosen) {
   return people.vms.map(v => `<label class="detail"><input type="checkbox" data-pvm="${esc(name)}" value="${esc(v.name)}"${chosen.includes(v.name) ? ' checked' : ''}>
     ${esc(v.name)}${v.account ? ' (' + esc(v.account) + ')' : ''}${v.host ? ' on ' + esc(v.host) : ''}</label>`).join(' ');
 }
+function stationSel(attr, chosen) {
+  return `<label class="detail">home workstation <select ${attr}>` + ['', ...people.workstations].map(w =>
+    `<option value="${esc(w)}"${(chosen || '') === w ? ' selected' : ''}>${w ? esc(w) : '(none: no hand play)'}</option>`).join('') + '</select></label>';
+}
 function renderPeople() {
   const here = state && state.credentials_here;
-  let html = people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
+  let html = `<div class="item"><div class="row"><span class="name">You (the owner)</span>
+      ${stationSel('data-owner-ws', people.owner_workstation).replace('<option value="">(none: no hand play)</option>', '')}</div>
+      <div class="detail">Play by hand opens a VM's screen here (any VM: a remote one through VNC); "on this phone" plays it in the page.</div></div>`;
+  const tsa = people.tailscale_api || {};
+  html += `<div class="item"><div class="row"><span class="chip ${tsa.ok ? 'ok' : 'todo'}">Tailscale</span>
+      <span class="detail">${tsa.ok ? 'OAuth client works: computers joining as workstations get a single-use farm key.'
+        : esc(tsa.note || 'no OAuth client') + (tsa.configured ? '.' : ': computers must be on the farm\'s Tailscale already to join. To add one, on this PC: <code>cmdkey /generic:wizard-eyes/tailscale/oauth /user:&lt;client id&gt; /pass</code>.')}
+        ${tsa.share ? 'Invites carry a single-use share of this PC' + (tsa.share_expires ? ' (API access token until ' +
+          esc(new Date(tsa.share_expires * 1000).toLocaleDateString()) + ')' : '') + '.' + (tsa.share_note !== 'API access token works' ? ' ' + esc(tsa.share_note) : '') : 'Share invites: ' + esc(tsa.share_note || 'none') +
+          ' (you share this PC with each person in the admin console yourself; to automate it, a personal API access token on this PC: <code>cmdkey /generic:wizard-eyes/tailscale/api-key /user:owner /pass</code>, renewed before it runs out).'}</span></div></div>`;
+  html += people.people.map(p => `<div class="item"><div class="row"><span class="name">${esc(p.name)}</span>
       <span class="detail">${p.seen ? 'last here ' + esc(new Date(p.seen.at * 1000).toLocaleString()) : 'not here yet'}</span></div>
+      <div class="row">${stationSel(`data-pws="${esc(p.name)}"`, p.workstation)}
+      <span class="detail">they play by hand only their VMs on it</span></div>
       <div class="row">${vmBoxes(p.name, p.vms)}</div>
+      <div class="detail">Tailscale account: ${p.tailscale ? esc(p.tailscale) +
+        ` (their keys work only from it) <button data-pforget="${esc(p.name)}">Forget</button>` : 'not tied yet (their next invite ties it)'}</div>
+      ${p.devices.map(d => `<div class="row"><span class="detail">device: ${esc(d.label)}, ${d.seen ? 'last here ' +
+        esc(new Date(d.seen * 1000).toLocaleString()) : 'not here yet'}</span>
+        <button data-pdev="${esc(p.name)}" data-dev="${esc(d.id)}">Remove device</button></div>`).join('') ||
+        '<div class="detail">no devices yet</div>'}
+      ${p.invite ? `<div class="detail">an invite is open until ${esc(new Date(p.invite.expires * 1000).toLocaleString())}</div>` : ''}
       <div class="row"><button data-psave="${esc(p.name)}">Save VMs</button>
-      ${here ? `<button data-pkey="${esc(p.name)}">New link</button>` : ''}
+      ${here ? `<button data-pkey="${esc(p.name)}">Invite a device</button>` : ''}
       <button data-premove="${esc(p.name)}">Remove</button></div></div>`).join('');
+  html += (people.joins || []).filter(j => j.checked_in).map(j => { const c = j.checked_in; return `<div class="item">
+      <div class="row"><span class="chip todo">waiting</span><span class="name">${esc(j.person)}'s computer: ${esc(c.computer)}</span></div>
+      <div class="detail">${esc(c.user)}@${esc(c.ip)}, ${esc(c.arch)}, macOS ${esc(c.os)}, ${c.memory_gb ?? '?'} GB memory, ${c.free_gb ?? '?'} GB free; Lima ${esc(c.lima)}.
+        Approving tries SSH to it, adds it as a host and makes it ${esc(j.person)}'s workstation.</div>
+      <div class="row"><label class="detail">host name <input data-jname="${esc(j.id)}" value="${esc(j.name)}" maxlength="31"></label>
+      <button class="main" data-japprove="${esc(j.id)}">Approve</button> <button data-jreject="${esc(j.id)}">Turn down</button></div></div>`; }).join('');
   if (here) html += `<div class="item"><div class="row"><span class="name">Add a person</span>
-      <input id="pname" placeholder="name" maxlength="32"></div>
+      <input id="pname" placeholder="name" maxlength="32"> ${stationSel('id="pws"', '')}</div>
       <div class="row">${vmBoxes('', [])}</div>
-      <div class="row"><button class="main" id="padd">Add + make their link</button></div></div>`;
-  else html += '<div class="detail">Add a person or make a new link on the farm PC.</div>';
-  if (peopleLink) html += `<div class="item"><div class="row"><span class="chip ok">link</span><span class="name">${esc(peopleLink.name)}'s link</span></div>
-      <div class="detail">Shown this once: send it to them yourself (it is their key; a new link stops the old one). Their device needs Tailscale access to this PC.</div>
+      <div class="row"><button class="main" id="padd">Add + make their invite</button></div></div>`;
+  else html += '<div class="detail">Add a person or make an invite on the farm PC.</div>';
+  if (peopleLink) html += `<div class="item"><div class="row"><span class="chip ok">invite</span><span class="name">${esc(peopleLink.name)}'s invite</span></div>
+      <div class="detail">Shown this once: send it to them yourself. It works ONCE, within ${peopleLink.hours} hours: the device that uses it
+      gets its own key (their other devices carry on). A new invite cancels this one. Their device needs Tailscale access to this PC.</div>
       <div class="row"><input readonly style="width:100%" value="${esc(peopleLink.link)}" onclick="this.select()"></div>
+      <div class="detail">For their phone: the QR code (it walks the phone through Tailscale and the share first).
+        ${esc(peopleLink.share_note || '')}${peopleLink.share ? '. They accept it with their own Tailscale account (it works once).' : ''}</div>
       <div style="width:200px">${peopleLink.qr}</div></div>`;
   $('people').innerHTML = html;
 }
@@ -462,17 +494,37 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b || !$('people').contains(b)) return;
   try {
     if (b.id === 'padd') {
-      peopleLink = await api('/api/setup/person-add', {name: $('pname').value.trim(), vms: chosenVms('')});
+      peopleLink = await api('/api/setup/person-add', {name: $('pname').value.trim(), vms: chosenVms(''), workstation: $('pws').value});
     } else if (b.dataset.psave !== undefined) {
       await api('/api/setup/person-vms', {name: b.dataset.psave, vms: chosenVms(b.dataset.psave)});
     } else if (b.dataset.pkey) {
-      if (!confirm(`A new link for ${b.dataset.pkey}? Their old link stops working.`)) return;
-      peopleLink = await api('/api/setup/person-key', {name: b.dataset.pkey});
+      peopleLink = await api('/api/setup/person-invite', {name: b.dataset.pkey});
+    } else if (b.dataset.japprove) {
+      b.disabled = true; b.textContent = 'trying SSH...';
+      await api('/api/setup/workstation-approve', {id: b.dataset.japprove, name: document.querySelector(`[data-jname="${CSS.escape(b.dataset.japprove)}"]`).value.trim()});
+    } else if (b.dataset.jreject) {
+      if (!confirm('Turn this computer down? They can try again from their page.')) return;
+      await api('/api/setup/workstation-reject', {id: b.dataset.jreject});
+    } else if (b.dataset.pdev) {
+      if (!confirm(`Remove this device of ${b.dataset.pdev}? It stops working at once.`)) return;
+      await api('/api/setup/person-device-remove', {name: b.dataset.pdev, device: b.dataset.dev});
+    } else if (b.dataset.pforget) {
+      if (!confirm(`Forget ${b.dataset.pforget}'s Tailscale account? Their next invite ties them to whichever account uses it.`)) return;
+      await api('/api/setup/person-forget-tailscale', {name: b.dataset.pforget});
     } else if (b.dataset.premove) {
-      if (!confirm(`Remove ${b.dataset.premove}? Their link stops working.`)) return;
+      if (!confirm(`Remove ${b.dataset.premove}? All their devices stop working.`)) return;
       await api('/api/setup/person-remove', {name: b.dataset.premove});
       if (peopleLink && peopleLink.name === b.dataset.premove) peopleLink = null;
     } else return;
+  } catch (err) { alert(err.message); }
+  loadPeople();
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target; if (!$('people').contains(t)) return;
+  try {
+    if (t.dataset.pws !== undefined) await api('/api/setup/person-workstation', {name: t.dataset.pws, workstation: t.value});
+    else if (t.hasAttribute('data-owner-ws')) await api('/api/setup/owner-workstation', {workstation: t.value});
+    else return;
   } catch (err) { alert(err.message); }
   loadPeople();
 });

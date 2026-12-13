@@ -76,6 +76,13 @@ def _show(a: dict) -> List[str]:
     return ['-Show', ' '.join(show)] if show else []
 
 
+def _screen_on(a: dict) -> List[str]:
+    """-ScreenOn: where a hand-play screen goes (a remote VM's own host, or
+    'browser': no window anywhere, the page shows it on the person's phone)."""
+    on = str(a.get('screen_on') or '')
+    return ['-ScreenOn', on] if re.match(r'^[\w.-]{1,64}$', on) else []
+
+
 def _refs(a: dict) -> List[str]:
     """-EngineRef / -FarmRef: the commits the planner chose."""
     out = []
@@ -99,6 +106,10 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
         a['farm']] + _refs(a),
     'provision_vm': lambda a: _ps('vm\\new-bot-vm.ps1') + [
         '-Name', a['vm'], '-Farm', a['farm']] + _refs(a),
+    # (a Linux VM on a remote host, driven from here over SSH)
+    'lima_create': lambda a: _ps('vm\\new-lima-vm.ps1') + [
+        '-Name', a['vm'], '-HostName', a['host'], '-Farm', a['farm']] + (
+        ['-VpnFrom', a['vpn_from']] if a.get('vpn_from') else []) + _refs(a),
     'deploy_vm': lambda a: _ps('vm\\deploy-vm.ps1') + [
         '-Name', a['vm'], '-Farm', a['farm']] + _refs(a),
     'vm_start': lambda a: _ps('vm-control.ps1') + [
@@ -110,7 +121,7 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
     'vm_delete': lambda a: _ps('vm-delete.ps1') + ['-Vm', a['vm']] + (
         ['-Account', a['account']] if a.get('account') else []) + (
         ['-ForgetAccount'] if a.get('account') and a.get('forget_account')
-        else []),
+        else []) + (['-KeepVpn'] if a.get('keep_vpn') else []),
     'vpn_up': lambda a: _ps('vpn.ps1') + [
         '-Role', a['role'], '-Vm', a['vm'], '-Action', 'up',
         '-Farm', a['farm']],
@@ -139,10 +150,10 @@ COMMANDS: Dict[str, Callable[[dict], List[str]]] = {
             ['-Farm', a['farm']] if a.get('farm') else []) + (
             # (a bot paused for it: a quick look or fix, its RuneLite
             # profile left as it is; user, 2026-12-04)
-            ['-BotPaused'] if a.get('paused') else []),
+            ['-BotPaused'] if a.get('paused') else []) + _screen_on(a),
     'hand_stop': lambda a: _ps('hand-play.ps1') + [
         '-Vm', a['vm'], '-Action', 'stop'] + (
-            ['-Farm', a['farm']] if a.get('farm') else []),
+            ['-Farm', a['farm']] if a.get('farm') else []) + _screen_on(a),
 }
 
 

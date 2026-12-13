@@ -21,6 +21,7 @@
   button.go { background: var(--ok); color: #fff; border-color: var(--ok); }
   button:disabled { opacity: .5; cursor: default; }
   #say { min-height: 1.2rem; margin: .5rem 0; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #8882; padding: .6rem; border-radius: 6px; font-size: .85rem; }
 </style>
 </head>
 <body>
@@ -28,6 +29,7 @@
 <div class="sub" id="sub">loading...</div>
 <div id="say"></div>
 <div id="bots"></div>
+<div class="card idle" id="ws"></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -58,6 +60,18 @@ function card(b) {
     // (one Start per bot script when the VM has more than one)
     for (const role of b.roles) btns.push(`<button class="go" data-vm="${vm}" data-role="${esc(role)}" data-bot="start">Start${b.roles.length > 1 ? ' ' + esc(role) : ''}</button>`);
   }
+  // play by hand (VMs on their own workstation): there, or here on this phone
+  if (b.can_play) {
+    if (b.hand === 'playing') {
+      if (b.hand_on === 'browser') btns.push(`<a href="/play/${encodeURIComponent(b.vm)}?who=guest"><button>Open the screen</button></a>`);
+      btns.push(`<button data-vm="${vm}" data-hand="stop">Done</button>`);
+    } else if (b.hand === 'starting' || b.hand === 'stopping') {
+      btns.push(`<span class="muted">${b.hand === 'starting' ? 'getting it ready...' : 'putting it away...'}</span>`);
+    } else {
+      btns.push(`<button data-vm="${vm}" data-hand="start">Play by hand</button>`);
+      if (b.remote) btns.push(`<button data-vm="${vm}" data-hand="start" data-on="phone">Play on this phone</button>`);
+    }
+  }
   const role = b.roles.length > 1 ? `<span class="muted">(${b.roles.map(esc).join(', ')})</span>` : '';
   return `<div class="card ${esc(b.mood)}">
     <div class="who">${esc(b.account || b.vm)} <span class="muted">· ${vm}${b.vm_state ? ', VM ' + esc(b.vm_state) : ''}</span> ${role}</div>
@@ -67,13 +81,44 @@ function card(b) {
   </div>`;
 }
 
+// ---- their workstation (planner/workstations.py): one command on their Mac
+let wsCommand = null;
+async function loadWs() {
+  let w;
+  try { w = await api('GET', '/api/guest/workstation'); } catch (_) { return; }
+  let html = `<div class="who">Your workstation</div>`;
+  html += w.workstation ? `<div>${esc(w.workstation)}: Play by hand opens your bots' screens there.</div>`
+                        : `<div class="muted">None yet: your computer can be one (a Mac for now).</div>`;
+  if (w.join && w.join.checked_in) html += `<div class="row"><span>Your computer has checked in: waiting for the farm's owner to approve it.</span></div>`;
+  else if (wsCommand) html += `<div class="row">On the computer, open Terminal (Applications > Utilities), paste this and press Return:</div>
+      <pre id="wscmd">${esc(wsCommand.command)}</pre>
+      <div class="row"><button id="wscopy">Copy</button><span class="muted">It works once, for ${wsCommand.hours} hours. It asks for one thing by hand: switching Remote Login on.</span></div>`;
+  else html += `<div class="row"><button id="wsgo">${w.workstation ? 'Use another computer' : 'Make a computer my workstation'}</button></div>`;
+  $('ws').innerHTML = html;
+}
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.id === 'wsgo') {
+    try { wsCommand = await api('POST', '/api/guest/workstation', {}); } catch (err) { say(err.message, true); }
+    loadWs();
+  } else if (t.id === 'wscopy') {
+    try { await navigator.clipboard.writeText(wsCommand.command); say('Copied.'); } catch (_) { say('Select the text and copy it.', true); }
+  }
+});
+
 async function load() {
+  loadWs();
   if (busy) return;
   let me;
   try { me = await api('GET', '/api/guest/me'); }
   catch (e) { $('sub').textContent = 'The planner did not answer: ' + e.message; return; }
   if (build && me.page_build && me.page_build !== build) { location.reload(); return; }
   build = me.page_build;
+  const want = sessionStorage.getItem('playHere');
+  if (want) {
+    const b = me.bots.find(x => x.vm === want);
+    if (b && b.hand === 'playing' && b.hand_on === 'browser') { sessionStorage.removeItem('playHere'); location.href = `/play/${encodeURIComponent(want)}?who=guest`; return; }
+  }
   $('title').textContent = `${me.name}'s bots`;
   $('sub').textContent = me.bots.length ? `Updated ${clock(me.now)}` : 'No bots have been given to you yet.';
   $('bots').innerHTML = me.bots.map(card).join('');
@@ -83,10 +128,15 @@ document.addEventListener('click', async e => {
   const t = e.target.closest('button');
   if (!t || !t.dataset.vm) return;
   const vm = t.dataset.vm;
+  if (t.dataset.hand === 'start' && !t.dataset.on && !confirm(`Play ${vm} by hand? Its screen opens on your computer; its bot is paused meanwhile.`)) return;
   if (t.dataset.bot === 'stop' && !confirm(`Stop the bot in ${vm}?`)) return;
   busy = true; t.disabled = true; say('asking the planner...');
   try {
-    if (t.dataset.bot) {
+    if (t.dataset.hand) {
+      if (t.dataset.on === 'phone') sessionStorage.setItem('playHere', vm);
+      await api('POST', `/api/guest/vms/${encodeURIComponent(vm)}/hand/${t.dataset.hand}`, t.dataset.on ? {on: t.dataset.on} : {});
+      say(t.dataset.hand === 'stop' ? 'Putting it away.' : t.dataset.on ? 'Getting it ready: the screen opens here in a minute or two.' : 'Getting it ready: the screen opens on your computer in a minute or two.');
+    } else if (t.dataset.bot) {
       await api('POST', `/api/guest/vms/${encodeURIComponent(vm)}/bot/${t.dataset.bot}`, {role: t.dataset.role});
       say(t.dataset.bot === 'stop' ? 'Stopping: it can take a minute.' : 'Starting: it can take a few minutes (the VM, its VPN, the game).');
     } else {

@@ -240,6 +240,7 @@
   <label>its VM <input name="vm" placeholder="wizard-eyes-vm9" required size="18"></label>
   <label>on <select name="host"></select></label>
   <label>type <select name="vm_type"></select></label>
+  <label class="remote-only" hidden>VPN <select name="vpn_from"></select></label>
   <select name="group"></select> <input name="notes" placeholder="notes">
   <label><input type="checkbox" name="build" checked> build its VM now</label> <button>Add</button></form>
 </details>
@@ -440,8 +441,12 @@ function drawBots(o) {
   if (!form.contains(document.activeElement)) {
     form.group.innerHTML = opts(groupsOf(f ? f.value : farms[0]), '', 'no set');
     const hosts = [o.this_host, ...o.hosts.map(h => h.name).filter(h => h !== o.this_host)];
-    form.host.innerHTML = hosts.map(h => `<option value="${esc(h)}">${esc(h)}${h === o.this_host ? ' (this PC)' : ''}</option>`).join('') +
-      '<option disabled>another machine: connect it first (to come)</option>';
+    form.host.innerHTML = hosts.map(h => `<option value="${esc(h)}">${esc(h)}${h === o.this_host ? ' (this PC)' : ' (Linux VMs, built over SSH)'}</option>`).join('') +
+      '<option disabled>another machine: a person joins it as their workstation (setup page, People)</option>';
+    // (a remote host's VM takes over a kept VPN config, or one entered on the setup page first)
+    form.vpn_from.innerHTML = '<option value="">its own (entered on the setup page)</option>' +
+      (o.kept_vpns || []).map(k => `<option value="${esc(k.vm)}">kept from ${esc(k.vm)}${k.server ? ' (' + esc(k.server) + ')' : ''}</option>`).join('');
+    addbotHost(form, o);
     form.vm_type.innerHTML = o.vm_types.map(t => `<option value="${esc(t)}">${esc(t)}${o.built_vm_types.includes(t) ? (o.script_vm_types.includes(t) ? '' : ' (hand play only, for now)') : ' (to come)'}</option>`).join('');
     if (!form.vm.value) {
       const n = Math.max(0, ...[...o.vms.map(v => v.name), ...o.bots.map(b => b.vm)].map(v => +((/^wizard-eyes-vm(\d+)$/.exec(v) || [])[1] || 0)));
@@ -476,14 +481,16 @@ document.addEventListener('click', async e => {
     if (t.dataset.decommission) {
       const vm = t.dataset.decommission, acc = t.dataset.account;
       const why = (prompt(`Decommission ${vm}${acc ? ' and its account ' + acc : ''}?\n\n` +
-        `The VM is shut down and DELETED with its disks and its VPN config, for good.\n` +
+        `The VM is shut down and DELETED with its disks, for good (you choose next whether its VPN config is kept).\n` +
         (acc ? `banned: ${acc}'s logins (Jagex, mail, authenticator) are deleted from this PC too.\nretired: its logins are kept.\n` : '') +
         `\nWhy? Type banned or retired:`, acc ? 'banned' : 'retired') || '').trim().toLowerCase();
       if (!why) return;
       if (!['banned', 'retired'].includes(why)) { say('Not decommissioned: type banned or retired'); return; }
+      // (user, 2026-12-12: kept on request, for a new VM to take over)
+      const keep = confirm(`Keep ${vm}'s VPN config for another VM?\n\nOK: keep it (a new VM can take it over)\nCancel: delete it`);
       const name = prompt(`Type ${vm} to delete it for good:`);
       if (name === null) return;
-      await api('POST', `/api/vms/${encodeURIComponent(vm)}/decommission`, {reason: why, confirm: name.trim()}).catch(() => {});
+      await api('POST', `/api/vms/${encodeURIComponent(vm)}/decommission`, {reason: why, confirm: name.trim(), keep_vpn: keep}).catch(() => {});
       load(); return;
     }
     if (t.dataset.debug) { openDebug(t.dataset.debug, t.dataset.action, t.dataset.vm); return; }
@@ -492,7 +499,8 @@ document.addEventListener('click', async e => {
       load(); return;
     }
     if (t.dataset.vmhand) {
-      await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, {}).catch(() => {});
+      if (t.dataset.on === 'phone') sessionStorage.setItem('playHere', t.dataset.vmhand);
+      await api('POST', `/api/vms/${encodeURIComponent(t.dataset.vmhand)}/hand/${t.dataset.action}`, t.dataset.on ? {on: t.dataset.on} : {}).catch(() => { sessionStorage.removeItem('playHere'); });
       load(); return;
     }
     if (t.dataset.vmpower) {
@@ -501,8 +509,18 @@ document.addEventListener('click', async e => {
       load(); return;
     }
     if (t.dataset.buildBot) {
-      await api('POST', `/api/bots/${encodeURIComponent(t.dataset.buildBot)}/build`, {});
-      location.href = '/setup'; return;
+      const o = window.lastO || {}, b = (o.bots || []).find(x => x.vm === t.dataset.buildBot);
+      let body = {};
+      if (b && b.host && b.host !== o.this_host && (o.kept_vpns || []).length) {
+        const pick = prompt(`Build ${b.vm} on ${b.host}. Its VPN: type the name of a kept config to take over ` +
+          `(${o.kept_vpns.map(k => k.vm + (k.server ? ' ' + k.server : '')).join(', ')}), or leave it empty for its own (entered on the setup page):`, o.kept_vpns[0].vm);
+        if (pick === null) return;
+        if (pick.trim()) body.vpn_from = pick.trim();
+      }
+      const out = await api('POST', `/api/bots/${encodeURIComponent(t.dataset.buildBot)}/build`, body).catch(() => null);
+      if (out && out.setup) location.href = out.setup;
+      else load();
+      return;
     }
     if (t.dataset.removeBot && confirm(`Forget the bot in ${t.dataset.removeBot}? (Its VM is left alone.)`))
       await api('DELETE', `/api/bots/${encodeURIComponent(t.dataset.removeBot)}?farm=${encodeURIComponent(t.dataset.farm)}`);
@@ -512,7 +530,14 @@ document.addEventListener('click', async e => {
   } catch (_) {}
   load();
 });
+function addbotHost(form, o = window.lastO || {}) {
+  const remote = !!form.host.value && form.host.value !== o.this_host;
+  form.querySelector('.remote-only').hidden = !remote;
+  if (remote) form.vm_type.value = 'linux';
+  form.vm_type.disabled = remote;
+}
 document.getElementById('addbot').addEventListener('change', e => {
+  if (e.target.name === 'host') addbotHost(e.target.form);
   if (e.target.name === 'farm' && window.lastO) {
     const sets = window.lastO.groups.filter(g => g.farm === e.target.value).map(g => g.name);
     e.target.form.group.innerHTML = opts(sets, '', 'no set');
@@ -524,11 +549,13 @@ for (const [id, path] of [['addbot', '/api/bots'], ['addgroup', '/api/groups']])
     const body = Object.fromEntries(new FormData(e.target));
     if (id === 'addbot') {
       body.build = !!body.build;
+      if (e.target.vm_type.disabled) body.vm_type = e.target.vm_type.value;
       if (body.host === document.querySelector('#addbot select[name=host] option')?.value) delete body.host;
     }
     let out;
     try { out = await api('POST', path, body); e.target.reset(); } catch (_) {}
     if (out && out.setup) { location.href = out.setup; return; }
+    if (out && out.job) say(`Building ${out.vm || 'its VM'} on ${out.job.host === (window.lastO || {}).this_host ? 'this PC' : 'its host'}: see Jobs (a progress page shows on that computer's screen)`);
     load();
   });
 }
@@ -764,14 +791,19 @@ function drawFarm(o) {
     // (a VM on a remote host that this PC drives over SSH counts as here: its jobs run from this PC; user, 2026-12-11)
     const remote = !!(v.driver && v.host !== o.this_host);
     const here = v.state && !v.template && (!v.host || v.host === o.this_host || v.driver === o.this_host);
-    const canSee = here && !remote && v.state === 'running';
+    // (remote VMs too, read in the VM over SSH: user, 2026-12-12)
+    const canSee = here && v.state === 'running';
     const heardHere = runs.some(r => !r.diagnostic && r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
     // play by hand in any VM, a bot's or not: VM on, VPN, its window at its own size, the launcher
     const handBtn = !here ? ''
       : v.hand === 'starting' ? ' <span class="warn">getting it ready...</span>'
       : v.hand === 'stopping' ? ' <span class="warn">putting it away...</span>'
-      : v.hand === 'playing' ? ` <span class="warn">playing by hand</span> <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button>`
-      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window here at its own screen size with no input lock, the launcher open${heardHere ? '; its bot is paused first (Done resumes it)' : ''}">${heardHere ? 'Pause bot, play by hand' : 'Play by hand'}</button>`;
+      : v.hand === 'playing' ? ` <span class="warn">playing by hand${v.hand_on === 'browser' ? ' in the page' : v.hand_on ? ' on ' + esc(v.hand_on) : ''}</span>`
+        + (v.hand_on === 'browser' ? ` <a class="btn" href="/play/${encodeURIComponent(n)}">Open the screen</a>` : '')
+        + ` <button data-vmhand="${esc(n)}" data-action="stop" title="put its window away (the VM runs on); a bot paused for you carries on where it left off">Done</button>`
+      : ` <button data-vmhand="${esc(n)}" data-action="start" title="${v.state === 'running' ? '' : 'start it, '}VPN up (if it has one), its window on your workstation at its own screen size with no input lock, the launcher open${heardHere ? '; its bot is paused first (Done resumes it)' : ''}">${heardHere ? 'Pause bot, play by hand' : 'Play by hand'}</button>`
+        // (user, 2026-12-12: or in the page, on the device asking; VMs with a VNC desktop: remote ones today)
+        + (remote ? ` <button data-vmhand="${esc(n)}" data-action="start" data-on="phone" title="the same, but played here in the page (this phone or browser) instead of a window on your workstation">${heardHere ? 'Pause bot, play on this phone' : 'Play on this phone'}</button>` : '');
     // shut a VM down cleanly / start it (user, 2026-12-04): no bot running in it (not even a diagnostic), nobody playing
     const vmJob = o.jobs.find(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state));
     const anyHeard = runs.some(r => r.heard && !['stopping', 'failed', 'banned'].includes((r.state || {}).state));
@@ -784,8 +816,11 @@ function drawFarm(o) {
     return [`<b>${esc(n)}</b>${where ? `<br><span class="muted">${esc(where)}</span>` : ''}` +
       (canSee || handBtn ? '<br>' : '') +
       (canSee ? `<button data-screen="${esc(n)}" title="its screen, live (read only: the bot carries on)">Screen</button>` : '') + handBtn +
-      (here && !remote && !heardHere && !v.hand && !o.jobs.some(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state))
-        ? ` <button class="danger" data-decommission="${esc(n)}" data-account="${esc((b && b.account) || '')}" title="for good: shut it down, delete it with its disks and VPN config; its bot and account written down as banned / retired">Decommission</button>` : ''),
+      // (user, 2026-12-12: the made-up person its email + Jagex accounts are signed up as; passwords, copy, type into the VM)
+      (here && !v.template && (!b || !b.account || ['new', 'hand'].includes(b.phase))
+        ? ` <button data-signup="${esc(n)}" title="the name, birthday, addresses and passwords its email and Jagex accounts are signed up with: copy them, or type them into the VM (passwords on this PC only)">Signup details</button>` : '') +
+      (here && !heardHere && !v.hand && !o.jobs.some(j => j.vm === n && ['queued', 'running', 'cancelling'].includes(j.state))
+        ? ` <button class="danger" data-decommission="${esc(n)}" data-account="${esc((b && b.account) || '')}" title="for good: shut it down, delete it with its disks (on its host too: a Mac's VM); its VPN config kept or deleted, as you choose; its bot and account written down as banned / retired">Decommission</button>` : ''),
       vmState + powerBtn + (v.code_label ? `<br><span class="muted">${esc(v.code_label)}</span>` : ''),
       b ? `${esc(b.account || 'no account yet')}<br><span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>`
         : `<span class="muted">${v.template ? 'clone source' : 'no bot'}</span>`,
@@ -927,6 +962,13 @@ async function load(force) {
   try { o = await (await fetch('/api/overview')).json(); }
   catch (e) { document.getElementById('updated').textContent = 'planner unreachable'; return; }
   const now = o.now;
+  // (Play on this phone pressed here: once the VM is ready, its screen opens)
+  const wantPlay = sessionStorage.getItem('playHere');
+  if (wantPlay) {
+    const pv = o.vms.find(v => v.name === wantPlay);
+    if (pv && pv.hand === 'playing' && pv.hand_on === 'browser') { sessionStorage.removeItem('playHere'); location.href = `/play/${encodeURIComponent(wantPlay)}`; return; }
+    if (!pv || (!pv.hand && !o.jobs.some(j => j.vm === wantPlay && ['queued', 'running'].includes(j.state)))) sessionStorage.removeItem('playHere');
+  }
   document.getElementById('setuplink').style.display = o.setup ? '' : 'none';
   document.getElementById('updated').textContent = 'Updated ' + new Date(now * 1000).toLocaleTimeString();
   document.getElementById('blackout').innerHTML = o.in_blackout.map(b =>
@@ -1140,6 +1182,7 @@ document.getElementById('screenturn').addEventListener('click', () => APP_BRIDGE
 document.getElementById('screen').addEventListener('click', e => { if (e.target.id === 'screen') closeScreen(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeScreen(); closeDebug(); } });
 document.addEventListener('click', e => { const vm = e.target.dataset && e.target.dataset.screen; if (vm) showScreen(vm); });
+document.addEventListener('click', e => { const vm = e.target.dataset && e.target.dataset.signup; if (vm) window.open('/setup/signup?vm=' + encodeURIComponent(vm), '_blank'); });
 // ------------------------------------------- debug mode: the sections to draw
 const APP_BRIDGE = window.PlannerApp;
 const DEBUG_SECTIONS = [

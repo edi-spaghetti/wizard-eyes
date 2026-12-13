@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Play by hand</title>
+<!-- Play by hand on this phone (user, 2026-12-12): the VM's screen through
+     the planner (planner/vnc.py), noVNC (planner/novnc, MPL 2.0). Opened from
+     the planner page or a guest's page once the VM is ready for hand play. -->
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 14px system-ui, sans-serif; overflow: hidden; }
+  #bar { display: flex; gap: .4rem; align-items: center; padding: .3rem .5rem; background: #222; flex-wrap: wrap; }
+  #bar b { margin-right: .3rem; } #state { color: #999; flex: 1; min-width: 6rem; }
+  button { font: inherit; padding: .35rem .7rem; border-radius: 5px; border: 1px solid #555; background: #333; color: #eee; }
+  button.on { background: #2e7d32; border-color: #2e7d32; }
+  button.done { background: #8a5a00; border-color: #8a5a00; }
+  #screen { position: absolute; top: 2.6rem; left: 0; right: 0; bottom: 0; }
+  #kbd { position: absolute; left: -100px; top: 0; width: 1px; height: 1px; opacity: 0; }
+</style>
+</head>
+<body>
+<div id="bar"><b id="vm"></b><span id="state">connecting...</span>
+  <button id="size" title="the whole screen fitted, or its own size (drag with Move on to look about)">Actual size</button>
+  <button id="move" style="display:none" title="on: dragging moves about; off: it clicks">Move</button>
+  <button id="keys" title="the phone's keyboard">Keyboard</button>
+  <button id="done" class="done" title="put the screen away; a bot paused for you carries on">Done</button>
+  <button id="back">Back</button></div>
+<div id="screen"></div>
+<textarea id="kbd" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+<script type="module">
+import RFB from '/novnc/core/rfb.js';
+const vm = decodeURIComponent(location.pathname.split('/').pop());
+const guest = new URLSearchParams(location.search).get('who') === 'guest';
+const $ = id => document.getElementById(id);
+const say = t => { $('state').textContent = t; };
+$('vm').textContent = vm;
+document.title = `${vm}: play by hand`;
+const back = () => { location.href = '/'; };
+$('back').onclick = back;
+
+let rfb = null, tries = 0;
+function connect() {
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/vms/${encodeURIComponent(vm)}/vnc`;
+  rfb = new RFB($('screen'), url);
+  rfb.scaleViewport = true;
+  rfb.background = '#111';
+  rfb.addEventListener('connect', () => { tries = 0; say('playing'); });
+  rfb.addEventListener('disconnect', e => {
+    if (e.detail.clean && tries === 0 && !closing) { say('closed: is the hand play still on? (Back, then Play by hand on this phone)'); return; }
+    if (closing) return;
+    if (++tries <= 3) { say(`connection lost: trying again (${tries})`); setTimeout(connect, 2000); }
+    else say('could not connect: Back, and try Play by hand on this phone again');
+  });
+}
+let closing = false;
+connect();
+
+// fit / own size (+ moving about by dragging)
+$('size').onclick = () => {
+  const fit = !rfb.scaleViewport;
+  rfb.scaleViewport = fit; rfb.clipViewport = !fit;
+  $('size').textContent = fit ? 'Actual size' : 'Fit';
+  $('move').style.display = fit ? 'none' : '';
+  if (fit) { rfb.dragViewport = false; $('move').classList.remove('on'); }
+};
+$('move').onclick = () => { rfb.dragViewport = !rfb.dragViewport; $('move').classList.toggle('on', rfb.dragViewport); };
+
+// the phone's keyboard: a hidden text box; what's typed goes to the VM as keys
+const kbd = $('kbd');
+$('keys').onclick = () => { kbd.focus(); };
+kbd.addEventListener('input', e => {
+  if (e.inputType === 'deleteContentBackward') rfb.sendKey(0xff08, 'Backspace');
+  else for (const ch of (e.data || '')) {
+    const cp = ch.codePointAt(0);
+    rfb.sendKey(cp < 0x100 ? cp : 0x01000000 + cp);
+  }
+  kbd.value = '';
+});
+kbd.addEventListener('keydown', e => {
+  const special = {Enter: 0xff0d, Backspace: 0xff08, Tab: 0xff09, Escape: 0xff1b};
+  if (special[e.key] && e.key !== 'Backspace') { rfb.sendKey(special[e.key], e.key); e.preventDefault(); }
+  if (e.key === 'Backspace' && !kbd.value) { rfb.sendKey(0xff08, 'Backspace'); e.preventDefault(); }
+});
+
+$('done').onclick = async () => {
+  if (!confirm(`Done playing ${vm}?`)) return;
+  closing = true; say('putting it away...');
+  const path = guest ? `/api/guest/vms/${encodeURIComponent(vm)}/hand/stop` : `/api/vms/${encodeURIComponent(vm)}/hand/stop`;
+  try {
+    const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || r.status); }
+    if (rfb) rfb.disconnect();
+    back();
+  } catch (e) { closing = false; say('Done failed: ' + e.message); }
+};
+</script>
+</body>
+</html>

@@ -261,35 +261,7 @@ Use-VmPassword {
     if ($NoProvision) { Write-Info 'stopping here (-NoProvision)'; return }
 
     Write-Step '8. Provision (repos, R2 read config)'
-    $drop = Get-GuestDrop $Name
-    $stage = Join-Path $env:TEMP "botfarm-vm-$PID"
-    New-Item -ItemType Directory -Force $stage | Out-Null
-    $remotes = [ordered]@{}
-    $code = Get-FarmCode $fm $EngineRef $FarmRef
-    foreach ($r in @(@{ Dir = $Engine; Code = $code.engine }, @{ Dir = $fm.Repo; Code = $code.farm })) {
-        $leaf = Split-Path $r.Dir -Leaf
-        $tmp = "botfarm-provision-$PID"
-        git -C $r.Dir branch -f -q $tmp $r.Code.commit
-        $refs = @($tmp, 'HEAD')
-        git -C $r.Dir show-ref -q --verify refs/heads/main
-        if ($LASTEXITCODE -eq 0) { $refs += 'main' }
-        try {
-            git -C $r.Dir bundle create -q (Join-Path $stage "$leaf.bundle") @refs
-            if ($LASTEXITCODE -ne 0) { throw "git bundle of $leaf failed" }
-        } finally { git -C $r.Dir branch -D -q $tmp }
-        $remotes[$leaf] = [ordered]@{ url = (git -C $r.Dir remote get-url origin); code = $r.Code }
-    }
-    Write-Utf8 (Join-Path $stage 'remotes.json') ($remotes | ConvertTo-Json -Depth 5)
-    # (read-only R2 access only: the engine's file, else the stored credential)
-    $ro = Get-R2ReadConfig $Engine
-    if ($ro) { Write-Utf8 (Join-Path $stage 'assets.local.json') ($ro | ConvertTo-Json -Depth 5) }
-    else { Write-Info "no R2 config (none in $Engine\config, none stored as wizard-eyes/r2): none goes in" }
-    $script = Copy-LinuxScript $Name 'guest-linux-provision.sh'
-    foreach ($f in Get-ChildItem $stage) { Copy-ToGuest $Name $f.FullName "$drop/$($f.Name)" }
-    Remove-Item $stage -Recurse -Force
-    $out = (Invoke-Guest $Name "bash '$script' '$drop'" 2400) -join "`n"
-    $out.Trim() -split "`n" | Where-Object { $_ -notmatch 'PROVISION-OK' } | ForEach-Object { Write-Info $_ }
-    if ($out -notmatch 'PROVISION-OK') { throw "provisioning failed in $Name" }
+    $code = Invoke-LinuxProvision $Name $fm $EngineRef $FarmRef { param($t) Write-Info $t }
     Write-Ok "engine $($code.engine.version), $($fm.RepoName) $($code.farm.version)"
     Write-JobResult @{ code = $code; vms = @($Name) }
 }

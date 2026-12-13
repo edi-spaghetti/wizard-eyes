@@ -1350,6 +1350,12 @@ class TestWatcher(unittest.TestCase):
         self.store.save_host('mb', 'agent', {})
         self.assertEqual(jobs.pick_host(vm='vm14'), 'mb')
 
+        # taken off the register and gone from Lima: 'missing'
+        self.store.save_vm('vm13', host='mac', state='running')
+        self.w.poll_remote()
+        self.assertEqual(self.store.vm('vm13')['state'], 'missing')
+        self.assertEqual(self.store.vm('vm14')['state'], 'running')
+
         # unreachable: 'unknown', not 'missing'
         def down(cmd, **kw):
             return types.SimpleNamespace(stdout='', stderr='timed out',
@@ -1359,6 +1365,84 @@ class TestWatcher(unittest.TestCase):
         self.assertEqual(self.store.vm('vm14')['state'], 'unknown')
         host = {h['name']: h for h in self.store.hosts()}['mac']
         self.assertIn('timed out', host['info']['error'])
+
+    def test_remote_vm_built_and_deleted_through_its_driver(self):
+        """user, 2026-12-12: a Linux VM on a Mac built from the page (a
+        lima_create job on the agent that drives the Mac, a kept VPN config
+        taken over on request) and decommissioned there, its VPN config kept
+        on request."""
+        from unittest import mock
+        from wizard_eyes.agent import COMMANDS
+        from wizard_eyes.planner.jobs import Jobs, Refused
+        self.store.save_host('mb', 'agent', {})
+        self.store.save_host('mac', 'ssh', {'driver': 'mb'})
+        self.store.save_vm('vm14', host='mac', state='running')
+        jobs = Jobs(self.store)
+        with mock.patch.object(Jobs, '_code', return_value={}):
+            with self.assertRaises(Refused):        # (not a driven host)
+                jobs.create_remote_vm('vm15', 'robobutler')
+            with self.assertRaises(Refused):        # (exists)
+                jobs.create_remote_vm('vm14', 'mac')
+            with self.assertRaises(Refused):        # (its config is its own)
+                jobs.create_remote_vm('vm15', 'mac', vpn_from='vm14')
+            with self.assertRaises(Refused):
+                jobs.create_remote_vm('vm15', 'mac', vpn_from='a b')
+            # vm14 decommissioned, its VPN config kept
+            j = jobs.decommission('vm14', 'retired', 'me', keep_vpn=True)
+            self.assertEqual((j['host'], j['args']['keep_vpn']), ('mb', True))
+            self.assertEqual(COMMANDS['vm_delete'](j['args'])[-3:],
+                             ['-Vm', 'vm14', '-KeepVpn'])
+            self.assertNotIn('-KeepVpn', COMMANDS['vm_delete']({'vm': 'vm9'}))
+            jobs.finished({**self.store.finish_job(j['id'], 'done', {}),
+                           'state': 'done', 'result': {}})
+            j = jobs.create_remote_vm('vm15', 'mac', 'Herbs', 'me',
+                                      vpn_from='vm14')
+        self.assertEqual(j['host'], 'mb')
+        self.assertEqual((j['args']['host'], j['args']['vpn_from']), ('mac', 'vm14'))
+        cmd = COMMANDS['lima_create'](j['args'])
+        self.assertIn('vm\\new-lima-vm.ps1', ' '.join(cmd))
+        self.assertEqual(cmd[cmd.index('-Name') + 1:cmd.index('-Name') + 4],
+                         ['vm15', '-HostName', 'mac'])
+        self.assertEqual(cmd[cmd.index('-VpnFrom') + 1], 'vm14')
+        with mock.patch.object(Jobs, '_code', return_value={}):
+            with self.assertRaises(Refused):        # (a job open on it)
+                jobs.create_remote_vm('vm15', 'mac')
+        code = {'engine': {'commit': 'a' * 40}, 'farm': {'commit': 'b' * 40}}
+        jobs.finished({**self.store.finish_job(j['id'], 'done', {'code': code}),
+                       'state': 'done', 'result': {'code': code}})
+        self.assertEqual(self.store.vm('vm15')['host'], 'mac')
+
+    def test_hand_play_screen_goes_to_a_workstation_or_the_page(self):
+        """user, 2026-12-12: Play by hand opens the screen on the person's
+        home workstation (a remote VM's own host shows it on its own display),
+        or in the page (Play on this phone); Done closes it where it went."""
+        from wizard_eyes.planner.jobs import BROWSER, Jobs, Refused, hand_on
+        self.store.save_host('mb', 'agent', {})
+        self.store.save_host('mac', 'ssh', {'driver': 'mb'})
+        self.store.save_vm('vm14', host='mac', state='running')
+        self.store.save_vm('vm1', state='running')
+        jobs = Jobs(self.store)
+        j = jobs.hand('vm14', 'start', 'Rob', 'mac')
+        self.assertEqual((j['host'], j['args']['screen_on']), ('mb', 'mac'))
+        self.assertEqual(hand_on(self.store, 'vm14'), 'mac')
+        self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
+        stop = jobs.hand('vm14', 'stop', 'Rob')
+        self.assertEqual(stop['args']['screen_on'], 'mac')
+        self.store._x("update jobs set state = 'done' where id = ?", (stop['id'],))
+        # this PC's own name: no screen_on (a window here, as before)
+        j = jobs.hand('vm14', 'start', 'me', 'mb')
+        self.assertNotIn('screen_on', j['args'])
+        self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
+        j = jobs.hand('vm14', 'start', 'me', BROWSER)
+        self.assertEqual(j['args']['screen_on'], BROWSER)
+        self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
+        # never another host's display, never this PC's VMs in the page (yet)
+        with self.assertRaises(Refused):
+            jobs.hand('vm14', 'start', 'me', 'robobutler')
+        with self.assertRaises(Refused):
+            jobs.hand('vm1', 'start', 'me', 'mac')
+        with self.assertRaises(Refused):
+            jobs.hand('vm1', 'start', 'me', BROWSER)
 
     def test_bots_place_and_lock(self):
         self.vbox.on = ['vm1', 'vm2']

@@ -12,10 +12,11 @@ kind            args                     runs (engine ``botfarm\\``)
 build_template  vm, farm                 vm\\new-bot-vm.ps1 -Template (~60 min)
 clone_vm        vm, template, farm       vm\\new-bot-vm.ps1 -CloneFrom (~9 min)
 provision_vm    vm, farm                 vm\\new-bot-vm.ps1 (repos, venv again)
+lima_create     vm, host, farm           vm\\new-lima-vm.ps1 (a Linux VM on a remote host)
 deploy_vm       vm, farm                 vm\\deploy-vm.ps1 (committed HEAD in)
 vm_start        vm                       vm-control.ps1 -Action start
 vm_stop         vm                       vm-control.ps1 -Action stop
-vm_delete       vm[, account]            vm-delete.ps1 (decommission: for good)
+vm_delete       vm[, account, keep_vpn]  vm-delete.ps1 (decommission: for good)
 vpn_up          role, vm, farm           vpn.ps1 -Action up
 vpn_down        role, vm, farm           vpn.ps1 -Action down
 bot_start       role, vm, farm           bot-control.ps1 -Action start -Vm
@@ -62,10 +63,11 @@ KINDS = {
     'build_template': ('vm', 'farm'),
     'clone_vm': ('vm', 'template', 'farm'),
     'provision_vm': ('vm', 'farm'),
+    'lima_create': ('vm', 'host', 'farm'),    # (+ vpn_from)
     'deploy_vm': ('vm', 'farm'),
     'vm_start': ('vm',),
     'vm_stop': ('vm',),
-    'vm_delete': ('vm',),     # (+ account, forget_account, farm_name)
+    'vm_delete': ('vm',),     # (+ account, forget_account, farm_name, keep_vpn)
     'vpn_up': ('role', 'vm', 'farm'),
     'vpn_down': ('role', 'vm', 'farm'),
     'bot_start': ('role', 'vm', 'farm'),
@@ -75,6 +77,18 @@ KINDS = {
     'hand_stop': ('vm',),
 }
 HAND_KINDS = ('hand_start', 'hand_stop')
+
+
+BROWSER = 'browser'
+"""A hand play's screen in the planner page itself (the phone's Play by hand
+on this phone, user 2026-12-12), not a window on a workstation."""
+
+
+def hand_on(store: PlannerStore, vm: str) -> Optional[str]:
+    """Where the newest hand play's screen went: a host, 'browser', or None
+    (the agent's own PC)."""
+    j = store.last_job(vm, ('hand_start',))
+    return ((j or {}).get('args') or {}).get('screen_on')
 
 
 def hand_state(store: PlannerStore, vm: str,
@@ -182,7 +196,8 @@ class Jobs:
 
     def _busy(self, vm: str):
         for j in self.store.jobs(open_only=True, vm=vm):
-            if j['kind'] in ('build_template', 'clone_vm', 'provision_vm'):
+            if j['kind'] in ('build_template', 'clone_vm', 'provision_vm',
+                             'lima_create'):
                 raise Refused(f"{vm} is being built (job {j['id']})")
 
     # -------------------------------------------------------------- VMs
@@ -218,6 +233,35 @@ class Jobs:
                                         'farm': f['folder'],
                                         **self._code(f, code)},
                            self.pick_host(host, template), by)
+
+    def create_remote_vm(self, name: str, host: str,
+                         farm: Optional[str] = None, by: str = '',
+                         code: Optional[dict] = None,
+                         vpn_from: Optional[str] = None) -> dict:
+        """A new Linux VM on a remote host driven over SSH (a Mac with Lima:
+        vm\\new-lima-vm.ps1, run by the host's driver's agent). Its VPN
+        config must be stored first, or ``vpn_from`` names a deleted VM's
+        kept one."""
+        name = check_name('VM', name)
+        v = self._vm(name, must_exist=False)
+        if v and v['state'] != 'missing':
+            raise Refused(f'{name} already exists')
+        driver = driver_of(self.store, host)
+        if not driver:
+            raise Refused(f'{host} is not a remote host this planner drives')
+        if vpn_from:
+            vpn_from = check_name('VM', vpn_from)
+            old = self._vm(vpn_from, must_exist=False)
+            if old and old['state'] not in ('missing', None):
+                raise Refused(f'{vpn_from} still exists: its VPN config is '
+                              'its own')
+        for j in self.store.jobs(open_only=True, vm=name):
+            raise Refused(f"{name} has a job open ({j['kind']} {j['id']})")
+        f = self.farm(farm)
+        return self._queue('lima_create', {
+            'vm': name, 'host': host, 'farm': f['folder'],
+            **({'vpn_from': vpn_from} if vpn_from else {}),
+            **self._code(f, code)}, self.pick_host(driver), by)
 
     def build_template(self, name: str, farm: Optional[str] = None,
                        host: Optional[str] = None, by: str = '',
@@ -278,7 +322,8 @@ class Jobs:
         return self._queue(f'vm_{action}', {'vm': name},
                            self.pick_host(vm=name), by)
 
-    def decommission(self, name: str, reason: str, by: str = '') -> dict:
+    def decommission(self, name: str, reason: str, by: str = '',
+                     keep_vpn: bool = False) -> dict:
         """A VM and its bot's account done with for good (user, 2026-12-03):
         ``reason`` ``banned`` or ``retired``. The bot's phase is set to it
         now (no script starts meanwhile); the job shuts the VM down, deletes
@@ -301,7 +346,7 @@ class Jobs:
         for j in self.store.jobs(open_only=True, vm=name):
             raise Refused(f"{name} has a job open ({j['kind']} {j['id']})")
         host = self.pick_host(vm=name)
-        args = {'vm': name}
+        args = {'vm': name, **({'keep_vpn': True} if keep_vpn else {})}
         h = self.store.home(name)
         if h:
             if h.get('account'):
@@ -462,7 +507,8 @@ class Jobs:
         return next((lk for lk in self.store.locks()
                      if lk['vm'] == vm and lk['role'] == HAND), None)
 
-    def hand(self, vm: str, action: str, by: str = '') -> dict:
+    def hand(self, vm: str, action: str, by: str = '',
+             screen_on: Optional[str] = None) -> dict:
         """Play by hand in a VM (``start``): the VM started, its VPN up, its
         window shown on the PC at the VM's own screen size with no input
         lock, the launcher open; a bot's account locked to the VM for the
@@ -482,6 +528,27 @@ class Jobs:
         if v['template']:
             raise Refused(f'{vm} is a template')
         h = self.store.home(vm)
+        # where its screen goes (user, 2026-12-12: the person's home
+        # workstation): the agent's own PC (none given), or a remote VM's own
+        # host, its display; Done closes it where Play by hand opened it
+        driver = self.pick_host(vm=vm)
+        if action == 'stop':
+            last = self.store.last_job(vm, ('hand_start',))
+            screen_on = ((last or {}).get('args') or {}).get('screen_on')
+        elif screen_on and screen_on.lower() == driver.lower():
+            screen_on = None
+        elif screen_on == BROWSER:
+            # (played in the page, on the person's phone: VNC through the
+            # planner, so for VMs with a VNC desktop: remote Lima VMs today)
+            if not driver_of(self.store, v.get('host')):
+                raise Refused(f'{vm} can only be played in its window for '
+                              'now (in the page: VMs on a remote host)')
+        elif screen_on and (screen_on.lower() != (v.get('host') or '').lower()
+                            or not driver_of(self.store, v.get('host'))):
+            raise Refused(f"{vm}'s screen can't be shown on {screen_on}: only "
+                          f"on {driver}" + (f" or on {v['host']}"
+                                            if v.get('host') else ''))
+        where = {'screen_on': screen_on} if screen_on else {}
         if action == 'start':
             if h and (h.get('phase') or 'bot') in ('retired', 'banned'):
                 raise Refused(f"{vm}'s bot is {h['phase']}")
@@ -490,18 +557,17 @@ class Jobs:
                 raise Refused(f'{vm}: hand play is {now} (a job is open)')
             self._busy(vm)
         if not h:
-            args = {'vm': vm}
+            args = {'vm': vm, **where}
             if action == 'start':
                 args.update(self._pause_for_hand(vm, by))
                 self.store.event('hand', vm, f'hand play asked, no bot '
                                  f'({by or "?"})')
-            return self._queue(f'hand_{action}', args,
-                               self.pick_host(vm=vm), by)
+            return self._queue(f'hand_{action}', args, driver, by)
         f = next((f for f in self.store.farms() if f['name'] == h['farm']),
                  None)
         if not f:
             raise Refused(f"no farm {h['farm']}")
-        args = {'vm': vm, 'farm': f['folder']}
+        args = {'vm': vm, 'farm': f['folder'], **where}
         if action == 'start':
             if h.get('account'):
                 lock = next((lk for lk in self.store.locks()
@@ -515,8 +581,10 @@ class Jobs:
                 except LockConflict as e:
                     raise Refused(str(e))
             args.update(self._pause_for_hand(vm, by))
-            self.store.event('hand', vm, f'hand play asked ({by or "?"})')
-        return self._queue(f'hand_{action}', args, self.pick_host(vm=vm), by)
+            self.store.event('hand', vm, f'hand play asked ({by or "?"})'
+                             + (f', its screen on {screen_on}'
+                                if screen_on else ''))
+        return self._queue(f'hand_{action}', args, driver, by)
 
     def _pause_for_hand(self, vm: str, by: str) -> dict:
         """Hand play over a running bot pauses it (user, 2026-12-04): a
@@ -593,8 +661,12 @@ class Jobs:
                                template=kind == 'build_template')
             self.store.event('vm', vm, 'built' if kind == 'build_template'
                              else f"cloned from {args.get('template')}")
+        if kind == 'lima_create' and ok:
+            self.store.save_vm(vm, host=args.get('host'))
+            self.store.event('vm', vm, f"built on {args.get('host')}")
         code = (job['result'] or {}).get('code') if ok else None
-        if code and kind in ('clone_vm', 'provision_vm', 'deploy_vm'):
+        if code and kind in ('clone_vm', 'provision_vm', 'deploy_vm',
+                             'lima_create'):
             self.store.set_vm_code(vm, code)
             self.store.event('code', vm, code_mod.label(code))
         elif kind == 'bot_stop' and ok:

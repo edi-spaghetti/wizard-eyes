@@ -1,4 +1,4 @@
-<#
+﻿<#
 Shared helpers for the botfarm scripts (Windows PowerShell 5.1).
 
 A farm is a folder (usually in the bots' own repo) holding:
@@ -831,7 +831,12 @@ function Invoke-HostCommand($HostInfo, [string]$Command, [string]$InputText, [in
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-    $p = [Diagnostics.Process]::Start($psi)
+    # (.NET Framework writes the console input encoding's preamble down a redirected stdin at once: with a UTF-8
+    # console (chcp 65001) that is a BOM before the script, which the host's bash reads as part of its first word)
+    $inEnc = $null
+    try { $inEnc = [Console]::InputEncoding; [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+    try { $p = [Diagnostics.Process]::Start($psi) }
+    finally { if ($inEnc) { try { [Console]::InputEncoding = $inEnc } catch { } } }
     $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
     try {
         if ($InputText) {
@@ -940,6 +945,28 @@ function Get-RemoteScreenProcess([string]$Vm) {
     @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
         $_.CommandLine -match 'remote-screen\.ps1' -and $_.CommandLine -match ('-Vm\s+"?' + [regex]::Escape($Vm) + '"?(\s|$)') })
 }
+# A remote VM's screen on its OWN host's display, for the person at that host (user, 2026-12-12: each planner user
+# has a home workstation; Play by hand opens the screen there). macOS: Screen Sharing on the VM's VNC (Lima forwards
+# it to the host's 127.0.0.1:5901 only). The password goes to osascript on stdin, never on a command line.
+$HostVncPort = 5901
+function Show-ScreenOnHost([string]$Vm) {
+    $h = Get-VmHost $Vm
+    if (-not $h) { throw "$Vm is not a remote VM" }
+    $pw = Get-VncPassword $Vm
+    if ($pw -notmatch '^[A-Za-z0-9]+$') { throw "$Vm's VNC password has characters a vnc:// link can't carry" }
+    Invoke-HostCommand $h 'osascript -' -InputText "open location `"vnc://:$pw@127.0.0.1:$HostVncPort`"" -TimeoutSec 30 | Out-Null
+    $pw = $null
+}
+# Its screen on its host closed (Screen Sharing quit). $true if it was open.
+function Close-ScreenOnHost([string]$Vm) {
+    $h = Get-VmHost $Vm
+    if (-not $h) { throw "$Vm is not a remote VM" }
+    $open = "$(Invoke-HostCommand $h 'pgrep -f Screen.Sharing.app/Contents/MacOS' -TimeoutSec 30 -AllowFail)".Trim()
+    if (-not $open) { return $false }
+    Invoke-HostCommand $h 'osascript -' -InputText 'tell application "Screen Sharing" to quit' -TimeoutSec 30 -AllowFail | Out-Null
+    $true
+}
+
 # Closes a remote VM's screen on this PC (the viewer; the script then closes its tunnel). $true if one was open.
 function Close-RemoteScreen([string]$Vm) {
     $p = Get-RemoteScreenProcess $Vm
@@ -992,6 +1019,42 @@ function Copy-LinuxScript([string]$Vm, [string]$Name) {
     Invoke-Guest $Vm "install -d -m 700 '$drop'" 60 | Out-Null
     try { Copy-ToGuest $Vm $tmp "$drop/$Name" } finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
     "$drop/$Name"
+}
+
+# The engine and the farm's repo into a Linux VM at the chosen commits (git bundles from this PC: the VM needs no
+# GitHub login), the read-only R2 config, then the engine's Linux setup (vm\linux\guest-linux-provision.sh).
+# Local (VirtualBox) or remote (Lima) VMs alike. Returns the code put in ({engine, farm}). Inside Use-VmPassword.
+function Invoke-LinuxProvision([string]$Vm, $Fm, [string]$EngineRef, [string]$FarmRef, [scriptblock]$Say = { param($t) Write-Host $t }) {
+    $drop = Get-GuestDrop $Vm
+    $stage = Join-Path $env:TEMP "botfarm-vm-$PID"
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    $remotes = [ordered]@{}
+    $code = Get-FarmCode $Fm $EngineRef $FarmRef
+    foreach ($r in @(@{ Dir = $Fm.Engine; Code = $code.engine }, @{ Dir = $Fm.Repo; Code = $code.farm })) {
+        $leaf = Split-Path $r.Dir -Leaf
+        $tmp = "botfarm-provision-$PID"
+        git -C $r.Dir branch -f -q $tmp $r.Code.commit
+        $refs = @($tmp, 'HEAD')
+        git -C $r.Dir show-ref -q --verify refs/heads/main
+        if ($LASTEXITCODE -eq 0) { $refs += 'main' }
+        try {
+            git -C $r.Dir bundle create -q (Join-Path $stage "$leaf.bundle") @refs
+            if ($LASTEXITCODE -ne 0) { throw "git bundle of $leaf failed" }
+        } finally { git -C $r.Dir branch -D -q $tmp }
+        $remotes[$leaf] = [ordered]@{ url = (git -C $r.Dir remote get-url origin); code = $r.Code }
+    }
+    Write-Utf8 (Join-Path $stage 'remotes.json') ($remotes | ConvertTo-Json -Depth 5)
+    # (read-only R2 access only: the engine's file, else the stored credential)
+    $ro = Get-R2ReadConfig $Fm.Engine
+    if ($ro) { Write-Utf8 (Join-Path $stage 'assets.local.json') ($ro | ConvertTo-Json -Depth 5) }
+    else { & $Say "no R2 config (none in $($Fm.Engine)\config, none stored as wizard-eyes/r2): none goes in" }
+    $script = Copy-LinuxScript $Vm 'guest-linux-provision.sh'
+    foreach ($f in Get-ChildItem $stage) { Copy-ToGuest $Vm $f.FullName "$drop/$($f.Name)" }
+    Remove-Item $stage -Recurse -Force
+    $out = (Invoke-Guest $Vm "bash '$script' '$drop'" 2400) -join "`n"
+    $out.Trim() -split "`n" | Where-Object { $_ -notmatch 'PROVISION-OK' } | ForEach-Object { & $Say $_ }
+    if ($out -notmatch 'PROVISION-OK') { throw "provisioning failed in $Vm" }
+    $code
 }
 
 # Run code in the VM as its user; returns its output lines. Windows: PowerShell; Linux: bash (stderr joins
@@ -1158,6 +1221,23 @@ $WgDoneFile = "$GuestDrop\vpn-config.sha256"
 
 # The Credential Manager target holding a VM's WireGuard config
 function Get-VpnConfigTarget([string]$Vm) { "wizard-eyes/vpn/$Vm" }
+
+# VPN configs kept after their VM was deleted (vm-delete.ps1 -KeepVpn; user, 2026-12-12: "sometimes we want to
+# reuse, sometimes not"), for a new VM to take over (new-lima-vm.ps1 -VpnFrom). The configs themselves stay in
+# Credential Manager under the deleted VM's name; this file only lists which: %LOCALAPPDATA%\wizard-eyes\vpn-kept.json
+$KeptVpnFile = Join-Path $env:LOCALAPPDATA 'wizard-eyes\vpn-kept.json'
+function Get-KeptVpns {
+    if (-not (Test-Path $KeptVpnFile)) { return @() }
+    @((Get-Content $KeptVpnFile -Raw | ConvertFrom-Json).kept | Where-Object { $_ })
+}
+function Add-KeptVpn([string]$Vm, [string]$Server) {
+    $all = @(Get-KeptVpns | Where-Object { $_.vm -ne $Vm }) + [pscustomobject]@{ vm = $Vm; server = $Server; kept = (Get-Date -Format s) }
+    Write-Utf8 $KeptVpnFile (@{ kept = $all } | ConvertTo-Json -Depth 4)
+}
+function Remove-KeptVpn([string]$Vm) {
+    if (-not (Test-Path $KeptVpnFile)) { return }
+    Write-Utf8 $KeptVpnFile (@{ kept = @(Get-KeptVpns | Where-Object { $_.vm -ne $Vm }) } | ConvertTo-Json -Depth 4)
+}
 
 # The Proton server a WireGuard config is for, by the comment Proton writes in it ("# UK#2", "# CH-UK#1",
 # "# US-FREE#12"); $null if it has none

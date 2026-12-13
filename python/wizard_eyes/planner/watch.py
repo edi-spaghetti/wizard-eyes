@@ -318,6 +318,16 @@ class Watcher:
                     template=False)
                 if old is not None:
                     self.store.event('vm', vm, f'{old} -> {st}')
+            # (taken off the register: deleted there, by script or the page)
+            if lima is not None:
+                for v in self.store.vms():
+                    if v['host'] == name and v['name'] not in mine and \
+                            v['name'] not in lima and v['state'] != 'missing':
+                        old = self.store.save_vm(v['name'], host=name,
+                                                 state='missing')
+                        if old is not None:
+                            self.store.event('vm', v['name'],
+                                             f'{old} -> missing')
 
     # -------------------------------------------------------- the bots
     def vm_of(self, computer_name: Optional[str]) -> Optional[str]:
