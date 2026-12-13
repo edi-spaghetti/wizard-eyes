@@ -47,14 +47,47 @@ const say = t => { $('state').textContent = t; $('band').textContent = `${vm}: $
 $('vm').textContent = vm;
 document.title = desk ? `${vm} - screen` : `${vm}: play by hand`;
 if (desk) document.body.classList.add('desk');
-const back = () => { location.href = '/'; };
+// landscape while playing on a phone (user, 2026-12-13): the app turns itself (its PlannerApp bridge's rotate(),
+// a toggle: only from portrait, and back when leaving); a phone's browser only in full screen, which needs a tap
+const APP = window.PlannerApp;
+const PHONE = !desk && matchMedia('(pointer: coarse)').matches;
+const portrait = () => matchMedia('(orientation: portrait)').matches;
+let turned = false;
+if (PHONE && APP && APP.rotate && portrait()) { APP.rotate(); turned = true; }
+else if (PHONE && !APP && screen.orientation && screen.orientation.lock) {
+  const lock = async () => {
+    try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); turned = true; }
+    catch (_) { /* (this browser can't: the phone turned by hand will do) */ }
+  };
+  document.addEventListener('pointerdown', lock, {once: true, capture: true});
+}
+function unturn() {
+  if (!turned) return;
+  turned = false;
+  if (APP && APP.rotate) { if (!portrait()) APP.rotate(); }
+  else { try { screen.orientation.unlock(); } catch (_) {} if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
+}
+window.addEventListener('pagehide', unturn);
+const back = () => { unturn(); location.href = '/'; };
 $('back').onclick = back;
+
+// a finger dragged on the screen = the MIDDLE mouse button held and dragged (user, 2026-12-13: RuneLite turns the
+// camera with it); a tap is still a left click, a long press a right click, two fingers scroll (zoom). noVNC's
+// one-finger drag presses the left button: inside its drag gesture the left button becomes rfb.touchDragButton.
+const baseGesture = RFB.prototype._handleGesture;
+RFB.prototype._handleGesture = function (ev) {
+  if (ev.detail.type !== 'drag' || this.dragViewport || !this.touchDragButton) return baseGesture.call(this, ev);
+  const press = this._handleMouseButton;
+  this._handleMouseButton = (x, y, mask) => press.call(this, x, y, mask & 0x1 ? (mask & ~0x1) | this.touchDragButton : mask);
+  try { return baseGesture.call(this, ev); } finally { delete this._handleMouseButton; }
+};
 
 let rfb = null, tries = 0;
 function connect() {
   const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/vms/${encodeURIComponent(vm)}/vnc`;
   rfb = new RFB($('screen'), url);
   rfb.scaleViewport = true;
+  rfb.touchDragButton = 0x2;     // (RFB's middle button; see above)
   rfb.background = '#111';
   rfb.addEventListener('connect', () => { tries = 0; say('playing'); if (desk) rfb.focus(); });
   rfb.addEventListener('disconnect', e => {

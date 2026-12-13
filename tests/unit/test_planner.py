@@ -1436,13 +1436,19 @@ class TestWatcher(unittest.TestCase):
         j = jobs.hand('vm14', 'start', 'me', BROWSER)
         self.assertEqual(j['args']['screen_on'], BROWSER)
         self.store._x("update jobs set state = 'done' where id = ?", (j['id'],))
-        # never another host's display, never this PC's VMs in the page (yet)
+        # never another host's display
         with self.assertRaises(Refused):
             jobs.hand('vm14', 'start', 'me', 'robobutler')
         with self.assertRaises(Refused):
             jobs.hand('vm1', 'start', 'me', 'mac')
+        # this PC's own VMs in the page too (user, 2026-12-13: x11vnc in the
+        # VM, hand-play.ps1 sets it up); not a VM on a host not driven here
+        j = jobs.hand('vm1', 'start', 'me', BROWSER)
+        self.assertEqual(j['args']['screen_on'], BROWSER)
+        self.store.save_host('other-pc', 'agent', {})
+        self.store.save_vm('vm2', host='other-pc', state='running')
         with self.assertRaises(Refused):
-            jobs.hand('vm1', 'start', 'me', BROWSER)
+            jobs.hand('vm2', 'start', 'me', BROWSER)
 
     def test_bots_place_and_lock(self):
         self.vbox.on = ['vm1', 'vm2']

@@ -998,6 +998,35 @@ function Close-ScreenOnHost([string]$Vm) {
     $true
 }
 
+# A VirtualBox (this PC's) Linux VM's screen for the planner page ("Play on this phone", user 2026-12-13): x11vnc
+# of its desktop in the VM (vm\linux\guest-linux-vnc.sh, port 5901, the host only, password wizard-eyes/vnc/<vm>)
+# and a NAT port forward "we-vnc" from this PC's 127.0.0.1:<Get-LocalVncPort> to it. The planner finds the port
+# in the VM's forwards (planner/vnc.py local_port). Re-runnable, quick once in place. Inside Use-VmPassword; the
+# VM running and logged in. Returns the port.
+$LocalVncRule = 'we-vnc'
+function Get-LocalVncPort([string]$Vm) {
+    # (15900 + the VM's number: never one of remote-screen.ps1's 59<NN>)
+    if ($Vm -match 'vm(\d{1,3})$') { 15900 + [int]$Matches[1] } else { 16900 + ([Math]::Abs($Vm.GetHashCode()) % 99) }
+}
+function Enable-GuestVnc([string]$Vm) {
+    if (Test-RemoteVm $Vm) { throw "$Vm is a remote VM (its VNC desktop is guest-lima-desktop.sh's)" }
+    if (-not (Test-LinuxVm $Vm)) { throw "$Vm is a Windows VM: its screen can only be played in its window" }
+    $script = Copy-LinuxScript $Vm 'guest-linux-vnc.sh'
+    $in = "$(Get-GuestDrop $Vm)/vnc-in.txt"
+    Set-GuestText $Vm $in (Get-VncPassword $Vm)
+    $out = (Invoke-Guest $Vm "bash '$script' '$in' $(Get-GuestGateway $Vm); rm -f '$in'" 300 -AllowFail) -join ' '
+    if ($out -notmatch 'VNC-OK') { throw "${Vm}'s VNC desktop did not start: $(($out -replace '.*VNC-FAILED: ', '').Trim())" }
+    $port = Get-LocalVncPort $Vm
+    $want = "$LocalVncRule,tcp,127.0.0.1,$port,,5901"
+    $have = (Get-VmInfo $Vm).GetEnumerator() | Where-Object { $_.Key -like 'Forwarding*' -and $_.Value -like "$LocalVncRule,*" } |
+        ForEach-Object { $_.Value } | Select-Object -First 1
+    if ($have -ne $want) {
+        if ($have) { Invoke-VBox @('controlvm', $Vm, 'natpf1', 'delete', $LocalVncRule) -AllowFail | Out-Null }
+        Invoke-VBox @('controlvm', $Vm, 'natpf1', $want) | Out-Null
+    }
+    $port
+}
+
 # Closes a remote VM's screen on this PC (the viewer; the script then closes its tunnel). $true if one was open.
 function Close-RemoteScreen([string]$Vm) {
     $p = Get-RemoteScreenProcess $Vm

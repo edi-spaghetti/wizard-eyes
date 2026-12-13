@@ -1296,7 +1296,10 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
             why = guest_may_play(who, vm)
             if why:
                 return why
-        if jobs_mod.driver_of(store, v.get('host')) != this_host:
+        # (a remote VM this PC drives, or one of this PC's own VirtualBox VMs:
+        # user, 2026-12-13)
+        if jobs_mod.driver_of(store, v.get('host')) != this_host and (
+                (v.get('host') or this_host).lower() != this_host):
             return f'{vm} can only be played in its window'
         if who == 'owner' and here:
             return None
@@ -1325,7 +1328,17 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
         await ws.accept()
 
         def connect():
-            link = vnc_mod.ServerLink(remote_host_of(vm) or {})
+            h = remote_host_of(vm)
+            if h:
+                link = vnc_mod.ServerLink(h)
+            else:
+                # (this PC's VirtualBox VM: its NAT forward to the VM's
+                # x11vnc, made by hand-play.ps1 for a hand play in the page)
+                port = vnc_mod.local_port(vm)
+                if not port:
+                    raise vnc_mod.VncError(f'{vm} has no VNC desktop yet '
+                                           '(Play on this phone sets it up)')
+                link = vnc_mod.LocalLink(port)
             pw = wincred.read(f'wizard-eyes/vnc/{vm}')
             if not pw:
                 raise vnc_mod.VncError(f'no VNC password stored for {vm}')

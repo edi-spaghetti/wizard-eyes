@@ -1,6 +1,8 @@
 """Hand play in the planner page (user, 2026-12-12: "Play by hand on this
-phone"): the browser's VNC viewer (noVNC, ``novnc/``) talks to a remote VM's
-VNC server through the planner.
+phone"): the browser's VNC viewer (noVNC, ``novnc/``) talks to a VM's VNC
+server through the planner. A remote VM (:class:`ServerLink`) or one of this
+PC's VirtualBox VMs (:class:`LocalLink`, user 2026-12-13: x11vnc in the VM,
+reached through its NAT port forward, botfarm lib Enable-GuestVnc).
 
 The planner opens the VNC connection itself (``ssh -W`` to the VM's host,
 Lima forwards the VM's x11vnc to the host's 127.0.0.1:5901), logs in with the
@@ -142,10 +144,13 @@ class ServerLink:
             stderr=subprocess.DEVNULL, bufsize=0,
             creationflags=0x08000000 if os.name == 'nt' else 0)
 
+    def recv(self, n: int) -> bytes:
+        return self.proc.stdout.read(n)
+
     def read(self, n: int) -> bytes:
         out = b''
         while len(out) < n:
-            got = self.proc.stdout.read(n - len(out))
+            got = self.recv(n - len(out))
             if not got:
                 raise VncError('the VM closed the connection')
             out += got
@@ -182,6 +187,51 @@ class ServerLink:
     def close(self):
         try:
             self.proc.kill()
+        except OSError:
+            pass
+
+
+LOCAL_RULE = 'we-vnc'
+
+
+def local_port(vm: str, run: Callable = subprocess.run) -> Optional[int]:
+    """The port on this PC's 127.0.0.1 forwarded to a VirtualBox VM's VNC
+    (its NAT rule ``LOCAL_RULE``, made by Enable-GuestVnc), or None."""
+    import re
+    from .identity import _vboxmanage
+    try:
+        r = run([_vboxmanage(), 'showvminfo', vm, '--machinereadable'],
+                capture_output=True, text=True, timeout=30,
+                creationflags=0x08000000 if os.name == 'nt' else 0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r'^Forwarding\(\d+\)="' + LOCAL_RULE
+                  + r',tcp,127\.0\.0\.1,(\d+),', r.stdout or '', re.M)
+    return int(m.group(1)) if m else None
+
+
+class LocalLink(ServerLink):
+    """A logged-in VNC connection to one of this PC's VirtualBox VMs: a plain
+    socket to its forwarded port (``local_port``)."""
+
+    def __init__(self, port: int, connect: Callable = None):
+        import socket
+        self.sock = (connect or socket.create_connection)(
+            ('127.0.0.1', int(port)), 10)
+        self.sock.settimeout(None)
+
+    def recv(self, n: int) -> bytes:
+        return self.sock.recv(n)
+
+    def read_some(self) -> bytes:
+        return self.sock.recv(65536)
+
+    def write(self, data: bytes):
+        self.sock.sendall(data)
+
+    def close(self):
+        try:
+            self.sock.close()
         except OSError:
             pass
 

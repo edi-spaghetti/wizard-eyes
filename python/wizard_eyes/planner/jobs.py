@@ -539,10 +539,14 @@ class Jobs:
             screen_on = None
         elif screen_on == BROWSER:
             # (played in the page, on the person's phone: VNC through the
-            # planner, so for VMs with a VNC desktop: remote Lima VMs today)
-            if not driver_of(self.store, v.get('host')):
-                raise Refused(f'{vm} can only be played in its window for '
-                              'now (in the page: VMs on a remote host)')
+            # planner: remote Lima VMs, and the planner's own PC's VirtualBox
+            # VMs (user, 2026-12-13: Linux ones; hand-play.ps1 refuses Windows)
+            import socket
+            if not driver_of(self.store, v.get('host')) and (
+                    v.get('host') or '').lower() not in (
+                    '', socket.gethostname().lower()):
+                raise Refused(f"{vm} can't be played in the page (its host "
+                              f"{v.get('host')} isn't driven from here)")
         elif screen_on and (screen_on.lower() != (v.get('host') or '').lower()
                             or not driver_of(self.store, v.get('host'))):
             raise Refused(f"{vm}'s screen can't be shown on {screen_on}: only "

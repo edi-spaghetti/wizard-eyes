@@ -37,7 +37,8 @@ function Get-VmWindowProcess { Get-Process VirtualBoxVM -ErrorAction SilentlyCon
 $remote = Get-VmHost $Vm     # (a VM on another computer: its screen comes through VNC, remote-screen.ps1)
 $onHost = $false             # (its screen on its own host's display, for the person there)
 $inPage = $ScreenOn -eq 'browser'   # (played in the planner page on the person's phone: no window anywhere)
-if ($inPage -and -not $remote) { Say "FAILED $Vm can only be played in its window for now (in the page: VMs on a remote host)"; exit 1 }
+# (in the page: remote Lima VMs, and this PC's Linux VirtualBox VMs since 2026-12-13 (x11vnc in the VM, Enable-GuestVnc))
+if ($inPage -and -not $remote -and -not (Test-LinuxVm $Vm)) { Say "FAILED $Vm is a Windows VM: it can only be played in its window"; exit 1 }
 if ($ScreenOn -and -not $inPage -and $ScreenOn -ne $env:COMPUTERNAME) {
     if (-not $remote -or $remote.Name -ne $ScreenOn) {
         Say "FAILED ${Vm}'s screen can only be shown on this PC$(if ($remote) { " or on $($remote.Name)" }), not on $ScreenOn"
@@ -143,6 +144,11 @@ try {
     if ($locks) { Say 'input lock taken off'; Start-Sleep 1 }    # (its mutex let go before the new one starts)
 
     if ($inPage) {
+        if (-not $remote) {
+            # (this PC's VM: its desktop's VNC for the planner, set up the first time, checked each time after)
+            $port = Use-VmPassword { Enable-GuestVnc $Vm }
+            Say "VNC of $Vm's desktop ready (this PC's port $port, for the planner)"
+        }
         Say "$Vm's screen is played in the planner page ($((Get-VmVideoMode $Vm) -join 'x'))"
     } elseif ($onHost) {
         Show-ScreenOnHost $Vm
