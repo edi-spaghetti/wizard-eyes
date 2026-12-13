@@ -347,18 +347,22 @@ function Stop-GuestBot($Role) {
 
 # The RuneLite profile the VM's RuneLite starts with next (user, 2026-12-04): 'naughty' for a bot, 'good' for a
 # person playing by hand. Nothing while RuneLite is open (it keeps its own; its profile panel switches by hand),
-# nor with an engine older than --activate. 'good' is first put in place (or brought up to date) from the asset
-# store, so a VM provisioned before it existed gets it at its next start. Returns the tool's lines. Inside
+# nor with an engine older than --activate. Both are first brought up to date from the asset store (re-imported
+# only when the published reference changed since the last import: user, 2026-12-13, a fixed reference reaches
+# every bot at its next start, not only new VMs; the old one is kept as .bak-<time>; the account's own rsprofile
+# file is not touched), so a VM provisioned before 'good' existed gets it too. Returns the tool's lines. Inside
 # Use-VmPassword.
 function Set-GuestRuneLiteProfile([string]$Vm, [ValidateSet('naughty', 'good')][string]$Name) {
     $root = Get-GuestRoot $Vm
     $code = if (Test-LinuxVm $Vm) {
         "cd '$root/wizard-eyes' 2>/dev/null && [ -x venv/bin/python ] && { pgrep -f -i 'java.*runelite' >/dev/null || " +
+        "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --import-profile --no-activate; " +
         "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --import-profile --name good --no-activate; " +
         "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --activate $Name; }"
     } else {
         "`$e = '$root\wizard-eyes'; if (Test-Path `"`$e\venv\Scripts\python.exe`") { `$env:PYTHONPATH = `"`$e\python`"; " +
-        "if (-not (Get-Process RuneLite -EA 0)) { & `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --import-profile --name good --no-activate }; " +
+        "if (-not (Get-Process RuneLite -EA 0)) { & `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --import-profile --no-activate; " +
+        "& `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --import-profile --name good --no-activate }; " +
         "& `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --activate $Name }"
     }
     @(Invoke-Guest $Vm $code 90 -AllowFail) | Where-Object { $_ -match '^(Profile|Not switched|Imported)' }
