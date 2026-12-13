@@ -134,18 +134,20 @@ class TestSwitcher(unittest.TestCase):
 
 class TestCommand(unittest.TestCase):
 
-    def frames(self, h, n, servers=None):
+    def frames(self, h, n, boxes=None):
         """``n`` frames (or until the hop ends), no waits between keys or
-        looks; ``servers``: what the connection reads, in turn."""
+        looks; ``boxes``: the loading box at each look, in turn (then
+        none)."""
         typed = []
-        servers = iter(servers or [])
+        boxes = iter(boxes or [])
+        h.loading_box = lambda: next(boxes, None)
         with mock.patch.object(wh, 'pick_world', return_value=305), \
                 mock.patch.object(wh.keyboard, 'write', typed.append), \
                 mock.patch.object(wh.worlds, 'fetch', return_value=[]), \
                 mock.patch.object(wh.worlds, 'world_ip',
                                   side_effect=lambda w, _: self.to_ip), \
                 mock.patch.object(wh.WorldHops, 'server',
-                                  lambda _: next(servers, self.last)), \
+                                  lambda _: self.server), \
                 mock.patch.object(wh.time, 'sleep') as sleep:
             for _ in range(n):
                 h.key_at = h.looked_at = 0.0
@@ -156,18 +158,55 @@ class TestCommand(unittest.TestCase):
         return ''.join(typed)
 
     def setUp(self):
-        self.to_ip, self.last = None, None
+        self.to_ip, self.server = None, None
 
-    def test_types_the_command_and_sees_the_hop(self):
-        h, app = hops(wh.COMMAND)
-        app.login_state.side_effect = ['loading', 'in_game']
-        typed = self.frames(h, 30)
-        self.assertEqual(typed, '::hop 305')
+    def typed(self, h):
+        """Up to the command sent (enter, 9 keys, enter)."""
+        return self.frames(h, 11)
+
+    def assert_done(self, h):
         self.assertEqual(h.current, 305)
         self.assertFalse(h.hopping)
         self.assertGreater(h.next_at - time.time(), 3000)
+
+    def assert_retry_soon(self, h):
+        self.assertFalse(h.hopping)
+        self.assertIsNone(h.current)
+        self.assertLess(h.next_at - time.time(), 1300)
+
+    def test_types_the_command_and_sees_the_loading_box_come_and_go(self):
+        h, app = hops(wh.COMMAND)
+        self.assertEqual(self.typed(h), '::hop 305')
         keys = [c.args[0] for c in app.client.screen.press_key.call_args_list]
         self.assertEqual(keys, ['enter', 'enter'])
+        self.frames(h, 3, boxes=[None, 'waiting', 'waiting'])
+        self.assertTrue(h.hopping)
+        self.frames(h, 5, boxes=['loading'])
+        self.assert_done(h)
+        app.client.logger.info.assert_any_call('World hop complete: world 305')
+
+    def test_the_connection_is_logged_at_the_end(self):
+        h, app = hops(wh.COMMAND)
+        self.to_ip = self.server = '2.2.2.2'
+        self.typed(h)
+        self.frames(h, 5, boxes=['waiting'])
+        self.assert_done(h)
+        app.client.logger.info.assert_any_call(
+            'World hop complete: world 305 (connected to its server)')
+
+    def test_out_of_the_game_screen_counts_as_hopping(self):
+        h, app = hops(wh.COMMAND)
+        self.typed(h)
+        app.login_state.side_effect = ['loading', 'in_game']
+        self.frames(h, 5)
+        self.assert_done(h)
+
+    def test_login_screen_means_it_failed(self):
+        h, app = hops(wh.COMMAND)
+        self.typed(h)
+        app.login_state.return_value = 'login'
+        self.frames(h, 3, boxes=['waiting'])
+        self.assert_retry_soon(h)
 
     def test_one_key_a_frame_on_a_timer(self):
         h, app = hops(wh.COMMAND)
@@ -182,46 +221,30 @@ class TestCommand(unittest.TestCase):
             h.step()
             write.assert_called_once_with(':')
 
-    def test_unseen_hop_counts_as_done(self):
-        # (connection unreadable, and a ::hop needn't leave the game screen:
-        # no quick retry)
+    def test_no_box_waits_then_tries_again_soon(self):
         h, app = hops(wh.COMMAND)
-        self.frames(h, 12)
-        self.assertTrue(h.hopping)
-        h.sent_at -= wh.LEAVE_SECONDS + 1
-        self.frames(h, 1)
-        self.assertEqual(h.current, 305)
-        self.assertFalse(h.hopping)
-        self.assertGreater(h.next_at - time.time(), 3000)
-
-    def test_confirmed_by_the_connection(self):
-        h, app = hops(wh.COMMAND)
-        self.to_ip, self.last = '2.2.2.2', '2.2.2.2'
-        # before the hop on the old server, then (tabs on screen) the new
-        self.frames(h, 30, servers=['1.1.1.1', '1.1.1.1', None])
-        self.assertEqual(h.current, 305)
-        self.assertFalse(h.hopping)
-        app.client.logger.info.assert_any_call(
-            'World hop complete: world 305 (connected to its server)')
-
-    def test_still_on_the_old_server_tries_again_soon(self):
-        h, app = hops(wh.COMMAND)
-        self.to_ip, self.last = '2.2.2.2', '1.1.1.1'
-        self.frames(h, 12)
+        self.to_ip, self.server = '2.2.2.2', '1.1.1.1'
+        self.typed(h)
+        self.frames(h, 10)
         self.assertTrue(h.hopping)          # not yet: give it LEAVE_SECONDS
         h.sent_at -= wh.LEAVE_SECONDS + 1
         self.frames(h, 1)
-        self.assertFalse(h.hopping)
-        self.assertIsNone(h.current)
-        self.assertLess(h.next_at - time.time(), 1300)
+        self.assert_retry_soon(h)
 
-    def test_between_servers_keeps_waiting(self):
+    def test_no_box_and_no_connection_tries_again_soon(self):
         h, app = hops(wh.COMMAND)
-        self.to_ip = '2.2.2.2'
-        self.frames(h, 30, servers=['1.1.1.1'])     # then no connection
+        self.typed(h)
         h.sent_at -= wh.LEAVE_SECONDS + 1
-        self.frames(h, 3)
-        self.assertTrue(h.hopping)
+        self.frames(h, 1)
+        self.assert_retry_soon(h)
+
+    def test_no_box_but_on_the_new_server_is_done(self):
+        h, app = hops(wh.COMMAND)
+        self.to_ip = self.server = '2.2.2.2'
+        self.typed(h)
+        h.sent_at -= wh.LEAVE_SECONDS + 1
+        self.frames(h, 1)
+        self.assert_done(h)
 
 
 class TestServer(unittest.TestCase):

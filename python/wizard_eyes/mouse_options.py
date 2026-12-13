@@ -1,5 +1,5 @@
 import re
-from typing import Dict, Iterable
+from typing import Dict, Iterable, Optional
 
 import cv2
 import numpy
@@ -22,6 +22,13 @@ class MouseOptions(OCRReadable):
     SYSTEM_TEMPLATES = ['loading', 'waiting']
 
     DEFAULT_COLOUR = REDA
+
+    SYSTEM_AREA = (0, 0, 260, 90)
+    """Where :meth:`system_message` looks, in the client image (x1, y1, x2,
+    y2): the game draws its "Please wait..." / "Loading - please wait." box
+    over the mouse options, at about (6, 29) in a RuneLite window (vm10,
+    2026-12-13)."""
+    SYSTEM_THRESHOLD = 0.9
 
     WHITE_LIST = (
         'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-/()'
@@ -110,6 +117,25 @@ class MouseOptions(OCRReadable):
         templates = super().load_templates(self.SYSTEM_TEMPLATES, cache=False)
         self.PATH_TEMPLATE = temp
         return templates
+
+    def system_message(self) -> Optional[str]:
+        """'waiting' while the game shows its "Please wait..." box (a world
+        hop: the connection is being changed), 'loading' for its "Loading -
+        please wait." box, else None. Cheap (two small template matches in
+        the client image's top-left corner), for use every frame or so."""
+        img = self.client.img
+        if img is None:
+            return None
+        x1, y1, x2, y2 = self.SYSTEM_AREA
+        area = img[y1:y2, x1:x2]
+        for message, template in self.system_templates.items():
+            th, tw = template.shape[:2]
+            if area.shape[0] < th or area.shape[1] < tw:
+                continue
+            match = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+            if cv2.minMaxLoc(match)[1] >= self.SYSTEM_THRESHOLD:
+                return message
+        return None
 
     def load_masks(self, names: Iterable = None, cache: bool = True):
         names = names or list()
