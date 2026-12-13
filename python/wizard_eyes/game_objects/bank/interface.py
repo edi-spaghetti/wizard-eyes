@@ -4,7 +4,7 @@ from . import grid
 from ...dynamic_menus.interface import AbstractInterface
 from ..template import Template
 from .icon import BankInterfaceIcon
-from .quantity import TEXT_BOX, read_quantity
+from .quantity import TEXT_BOX, read_quantity, slot_kind
 
 
 class BankInterface(AbstractInterface):
@@ -55,6 +55,27 @@ class BankInterface(AbstractInterface):
         if img is None or not img.size:
             return None
         return read_quantity(img)
+
+    def slot_kind(self, index: int) -> Optional[str]:
+        """'item', 'placeholder', 'ghost', 'empty' or None for slot
+        ``index`` (see :func:`.quantity.slot_kind`)."""
+        icon = self.slots.get(index)
+        if icon is None:
+            return None
+        x, y, x2, y2 = icon.get_bbox()
+        tx1, ty1, tx2, ty2 = TEXT_BOX
+        slot = self.client.get_img_at((x, y, x2, y2), mode=self.client.BGRA)
+        text = self.client.get_img_at((x + tx1, y + ty1, x + tx2, y + ty2),
+                                      mode=self.client.BGRA)
+        if slot is None or text is None or not slot.size or not text.size:
+            return None
+        return slot_kind(slot, text)
+
+    def out_of(self, index: int) -> bool:
+        """None of slot ``index``'s item is in the bank: its placeholder, a
+        layout ghost, or nothing at all (user, 2026-12-13: placeholders are
+        off on new bots, so an item that ran out shows as a ghost)."""
+        return self.slot_kind(index) in ('placeholder', 'ghost', 'empty')
 
     def locate_icons_by_alpha(self):
         """Build the slot icons from the bank's position and the bottom

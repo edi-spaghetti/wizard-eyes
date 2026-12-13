@@ -66,3 +66,30 @@ class TestBankQuantity(TestCase):
     def test_unit_missing(self):
         self.assertIsNone(self.read(draw('561', WHITE)))
         self.assertIsNone(self.read(draw('561', GREEN)))
+
+
+class TestSlotKind(TestCase):
+    """Slots as measured on vm10 (2026-12-13): nothing, a Bank Tag Layouts
+    ghost (faint, no number) and an item that's there (one of it: no
+    number), with a plugin's white label on top."""
+
+    @staticmethod
+    def slot(strength):
+        from wizard_eyes.game_objects.bank.quantity import BACKGROUND
+        img = numpy.zeros((32, 36, 3), numpy.uint8)
+        img[:] = BACKGROUND
+        sprite = img[10:22, 8:28].astype(int) + strength
+        img[10:22, 8:28] = numpy.clip(sprite, 0, 255)
+        img[24:30, 2:10] = 255          # a label, full strength
+        return img
+
+    def kind(self, strength):
+        from wizard_eyes.game_objects.bank.quantity import slot_kind
+        no_text = numpy.zeros((13, 47, 3), numpy.uint8)
+        return slot_kind(self.slot(strength), no_text)
+
+    def test_kinds(self):
+        self.assertEqual(self.kind(0), 'empty')
+        self.assertEqual(self.kind(20), 'ghost')        # ~60 summed
+        self.assertEqual(self.kind(60), 'item')         # ~180 summed
+        self.assertIsNone(self.kind(36))                # ~108: unsure
