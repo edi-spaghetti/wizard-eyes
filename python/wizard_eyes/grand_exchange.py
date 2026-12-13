@@ -294,6 +294,24 @@ def similar(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
+CHARGES = re.compile(r'\((\d+)\)\s*$')
+READ_CHARGES = re.compile(r'\(([\dOoSsIl]+)\)?\s*$')
+DIGIT_LOOKALIKES = str.maketrans('OoSsIl', '005511')
+"""What OCR makes of digits in an item name."""
+
+
+def same_charges(read: str, item: str) -> bool:
+    """An item with charges in its name ("Ring of wealth (5)") is only that
+    item when the name read ends in the same count: names that differ by
+    the count, or have none (the uncharged ring), are near-identical."""
+    want = CHARGES.search(item or '')
+    if want is None:
+        return True
+    got = READ_CHARGES.search(read or '')
+    return got is not None and \
+        got.group(1).translate(DIGIT_LOOKALIKES) == want.group(1)
+
+
 class GrandExchange:
     """Reads the GE interface from the client image (call :meth:`update`
     once per frame while it matters; nothing is read otherwise)."""
@@ -749,7 +767,9 @@ class PlaceOffer:
             prompt = ge.find_prompt('buy', 'search')
             if prompt is not None:
                 scored = sorted(((similar(t, self.item), t, box) for t, box
-                                 in ge.search_results(prompt)), reverse=True)
+                                 in ge.search_results(prompt)
+                                 if same_charges(t, self.item)),
+                                reverse=True)
                 if scored and scored[0][0] >= FOUND and (
                         len(scored) == 1 or
                         scored[0][0] - scored[1][0] >= CLEAR):
@@ -778,7 +798,8 @@ class PlaceOffer:
                 return self._fail('the item search prompt to stay open')
             rows = ge.search_results(prompt)
             scored = sorted(((similar(t, self.item), t, box)
-                             for t, box in rows), reverse=True)
+                             for t, box in rows
+                             if same_charges(t, self.item)), reverse=True)
             # OCR reads K as "Fu"; the set-up screen's name is checked next
             if not scored or scored[0][0] < 0.75:
                 if self._waited() > STEP_SECONDS + TYPE_SETTLE:
@@ -796,7 +817,8 @@ class PlaceOffer:
             name = ge.read_text('name')
             if self.item is None:
                 return self._pick_order(name)
-            if similar(name, self.item) >= 0.85:
+            if similar(name, self.item) >= 0.85 and \
+                    same_charges(name, self.item):
                 self.log.info(f'GE item {name!r}')
                 self._next('quantity')
             elif self._waited() > STEP_SECONDS:

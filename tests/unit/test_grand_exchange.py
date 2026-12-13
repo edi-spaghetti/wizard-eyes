@@ -118,6 +118,15 @@ class TestLayout(unittest.TestCase):
                            0.95)
         self.assertLess(similar('Grimy ranarr weed', 'Grimy toadflax'), 0.85)
 
+    def test_same_charges(self):
+        from wizard_eyes.grand_exchange import same_charges
+        ring = 'Ring of wealth (5)'
+        self.assertTrue(same_charges('Ring of wealth (5)', ring))
+        self.assertTrue(same_charges('Ring of wealth (S)', ring))  # OCR
+        self.assertFalse(same_charges('Ring of wealth (4)', ring))
+        self.assertFalse(same_charges('Ring of wealth', ring))     # uncharged
+        self.assertTrue(same_charges('Grimy guam leaf', 'Grimy guam leaf'))
+
 
 if __name__ == '__main__':
     unittest.main()
