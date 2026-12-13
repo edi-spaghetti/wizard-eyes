@@ -161,6 +161,18 @@ class TestLayout(unittest.TestCase):
         self.assertFalse(same_charges('Ring of wealth', ring))     # uncharged
         self.assertTrue(same_charges('Grimy guam leaf', 'Grimy guam leaf'))
 
+    def test_charges_once_the_whole_name_is_typed(self):
+        """Live 2026-12-13: with 'ring of wealth (5)' typed, the only result
+        read as 'Ringofwealth(3)'; the GE shows nothing else by then."""
+        from wizard_eyes.grand_exchange import PlaceOffer
+        offer = PlaceOffer.__new__(PlaceOffer)
+        offer.item = 'Ring of wealth (5)'
+        offer.typed = len('ring of ')
+        self.assertFalse(offer._charges_ok('Ringofwealth(3)'))
+        self.assertTrue(offer._charges_ok('Ring of wealth (5)'))
+        offer.typed = len(offer.item)
+        self.assertTrue(offer._charges_ok('Ringofwealth(3)'))
+
 
 if __name__ == '__main__':
     unittest.main()

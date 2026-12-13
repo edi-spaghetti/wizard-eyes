@@ -670,6 +670,12 @@ class PlaceOffer:
     def _waited(self) -> float:
         return time.time() - self.since
 
+    def _charges_ok(self, read: str) -> bool:
+        """The name read has the item's charge count, or needn't: once the
+        whole name, count and all, is in the search, nothing else shows."""
+        return self.typed >= len(self.item or '') or \
+            same_charges(read, self.item)
+
     def _try(self, what: str) -> bool:
         """Count an attempt; False once ``MAX_TRIES`` are used up."""
         n = self.tries.get(what, 0) + 1
@@ -784,7 +790,7 @@ class PlaceOffer:
             if prompt is not None:
                 scored = sorted(((similar(t, self.item), t, box) for t, box
                                  in ge.search_results(prompt)
-                                 if same_charges(t, self.item)),
+                                 if self._charges_ok(t)),
                                 reverse=True)
                 if scored and scored[0][0] >= FOUND and (
                         len(scored) == 1 or
@@ -813,9 +819,12 @@ class PlaceOffer:
             if prompt is None:
                 return self._fail('the item search prompt to stay open')
             rows = ge.search_results(prompt)
+            # (the whole name is typed, its count too: the GE shows nothing
+            # else, so a count misread in the small font ('(5)' as '(3)',
+            # live 2026-12-13) doesn't matter)
             scored = sorted(((similar(t, self.item), t, box)
                              for t, box in rows
-                             if same_charges(t, self.item)), reverse=True)
+                             if self._charges_ok(t)), reverse=True)
             # OCR reads K as "Fu"; the set-up screen's name is checked next
             if not scored or scored[0][0] < 0.75:
                 if self._waited() > STEP_SECONDS + TYPE_SETTLE:
@@ -833,8 +842,7 @@ class PlaceOffer:
             name = ge.read_text('name')
             if self.item is None:
                 return self._pick_order(name)
-            if similar(name, self.item) >= 0.85 and \
-                    same_charges(name, self.item):
+            if similar(name, self.item) >= 0.85 and self._charges_ok(name):
                 self.log.info(f'GE item {name!r}')
                 self._next('quantity')
             elif self._waited() > STEP_SECONDS:
