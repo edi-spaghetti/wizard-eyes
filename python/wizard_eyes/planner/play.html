@@ -10,7 +10,13 @@
 <style>
   html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 14px system-ui, sans-serif; overflow: hidden; }
   #bar { display: flex; gap: .4rem; align-items: center; padding: .3rem .5rem; background: #222; flex-wrap: wrap; }
-  #bar b { margin-right: .3rem; } #state { color: #999; flex: 1; min-width: 6rem; }
+  #bar b { margin-right: .3rem; } #state { color: #999; flex: 1; min-width: 6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* the VM strip's news (user, 2026-12-13): what the bot in the VM is doing, its line, its own buttons */
+  #state .mood { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .35rem; background: #777; }
+  #state .working { background: #43a047; } #state .resting, #state .paused { background: #f9a825; }
+  #state .problem { background: #e53935; } #state .hand { background: #1e88e5; }
+  #state .line { color: #bbb; } #state .vpnbad { color: #ff8a65; }
+  #ctrls { display: contents; }
   button { font: inherit; padding: .35rem .7rem; border-radius: 5px; border: 1px solid #555; background: #333; color: #eee; }
   button.on { background: #2e7d32; border-color: #2e7d32; }
   button.done { background: #8a5a00; border-color: #8a5a00; }
@@ -27,7 +33,7 @@
 </style>
 </head>
 <body>
-<div id="bar"><b id="vm"></b><span id="state">connecting...</span>
+<div id="bar"><b id="vm"></b><span id="state">connecting...</span><span id="ctrls"></span>
   <button id="size" title="the whole screen fitted, or its own size (drag with Move on to look about)">Actual size</button>
   <button id="move" style="display:none" title="on: dragging moves about; off: it clicks">Move</button>
   <button id="keys" title="the phone's keyboard">Keyboard</button>
@@ -43,7 +49,23 @@ const q = new URLSearchParams(location.search);
 const guest = q.get('who') === 'guest';
 const desk = q.get('desk') === '1';
 const $ = id => document.getElementById(id);
-const say = t => { $('state').textContent = t; $('band').textContent = `${vm}: ${t}`; };
+let conn = 'connecting...', news = null;
+function show() {
+  // (playing: the strip's news in its place; anything else about the connection comes first)
+  const st = $('state');
+  if (conn !== 'playing' || !news) st.textContent = conn;
+  else {
+    const esc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+    st.innerHTML = `<span class="mood ${esc(news.mood || '')}"></span>${esc(news.headline || 'playing')}`
+      + (news.line ? ` <span class="line">· ${esc(news.line)}</span>` : '')
+      + (news.vpn && news.vpn.level && news.vpn.level !== 'ok' ? ` <span class="vpnbad">· ${esc(news.vpn.text || 'VPN?')}</span>` : '');
+    st.title = st.textContent;
+  }
+  $('band').textContent = `${vm}: ${conn}`;
+}
+const say = t => { conn = t; show(); };
+// (cut short on a phone: a tap reads the whole of it)
+$('state').onclick = () => { if ($('state').title) alert($('state').title); };
 $('vm').textContent = vm;
 document.title = desk ? `${vm} - screen` : `${vm}: play by hand`;
 if (desk) document.body.classList.add('desk');
@@ -131,6 +153,44 @@ kbd.addEventListener('keydown', e => {
   if (special[e.key] && e.key !== 'Backspace') { rfb.sendKey(special[e.key], e.key); e.preventDefault(); }
   if (e.key === 'Backspace' && !kbd.value) { rfb.sendKey(0xff08, 'Backspace'); e.preventDefault(); }
 });
+
+// the VM strip's news and buttons, as on the farm PC's VM windows (vm-lock.ps1): the running bot's headline, its
+// latest line, Pause / Resume and its plugin's own buttons (the route recorder's Sync levels ...). Not in the
+// desk window: the real strip sits on it there. What's drawn IN the VM (the route card, a bot's debug overlay, the
+// log strip) is on the VM's screen itself, so it comes with the picture.
+const newsUrl = guest ? '/api/guest/me' : `/api/vms/${encodeURIComponent(vm)}/overlay`;
+const controlUrl = guest ? `/api/guest/vms/${encodeURIComponent(vm)}/control` : `/api/vms/${encodeURIComponent(vm)}/control`;
+let ctrlKey = '';
+async function lookNews() {
+  try {
+    const r = await fetch(newsUrl, {cache: 'no-store'});
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    news = guest ? (j.bots || []).find(b => b.vm === vm) || null : j;
+  } catch (_) { news = null; }
+  show();
+  const ctrls = (news && news.controls) || [];
+  const key = JSON.stringify(ctrls);
+  if (key === ctrlKey) return;
+  ctrlKey = key;
+  const box = $('ctrls'); box.textContent = '';
+  for (const c of ctrls) {
+    const b = document.createElement('button');
+    b.textContent = c.busy ? c.label + '...' : c.label; b.disabled = !!c.busy;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = c.label + '...';
+      try {
+        const r = await fetch(controlUrl, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({command: c.command})});
+        if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || r.status); }
+      } catch (e) { say('button failed: ' + e.message); setTimeout(() => { if (conn.startsWith('button failed')) say('playing'); }, 4000); }
+      ctrlKey = ''; setTimeout(lookNews, 800);
+    };
+    box.appendChild(b);
+  }
+}
+if (!desk) { lookNews(); setInterval(lookNews, 3000); }
+// (the bar may take two rows on a narrow screen: the picture starts under it)
+if (!desk) new ResizeObserver(() => { $('screen').style.top = $('bar').offsetHeight + 'px'; }).observe($('bar'));
 
 $('done').onclick = async () => {
   if (!confirm(`Done playing ${vm}?`)) return;
