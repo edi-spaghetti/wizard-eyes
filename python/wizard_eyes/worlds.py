@@ -11,10 +11,11 @@ especially busy).
 """
 import logging
 import random
+import socket
 import struct
 import time
 from dataclasses import dataclass
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
@@ -142,3 +143,53 @@ def quiet_world(members: bool = False, avoid: Iterable[int] = (),
     if not fit:
         return None
     return (rng or random).choice(fit)
+
+
+GAME_PORT = 43594
+"""The port a game client talks to its world's server on."""
+
+_ips: Dict[str, Optional[str]] = {}
+
+
+def address_ip(address: str) -> Optional[str]:
+    """A world server's IP address (looked up once, then remembered), or
+    None when it can't be looked up."""
+    if address not in _ips:
+        try:
+            _ips[address] = socket.gethostbyname(address)
+        except (OSError, UnicodeError) as e:
+            logger.info(f'{address} not looked up: {e}')
+            return None
+    return _ips[address]
+
+
+def world_ip(world_id: int, all_worlds: Iterable[World]) -> Optional[str]:
+    """The IP address of a world's server, from the world list."""
+    for w in all_worlds:
+        if w.id == world_id and w.address:
+            return address_ip(w.address)
+    return None
+
+
+def game_server(pid: int) -> Optional[str]:
+    """The IP address of the world server a client (process ``pid``, or one
+    of its children) is connected to now, or None (no connection: logged
+    out, between worlds, or the process can't be read)."""
+    import psutil
+    try:
+        proc = psutil.Process(pid)
+        procs = [proc] + proc.children(recursive=True)
+    except psutil.Error:
+        return None
+    for p in procs:
+        try:
+            conns = (getattr(p, 'net_connections', None) or p.connections)(
+                kind='tcp')
+        except psutil.Error:
+            continue
+        for c in conns:
+            if c.raddr and c.raddr.port == GAME_PORT and \
+                    c.status == psutil.CONN_ESTABLISHED:
+                ip = c.raddr.ip
+                return ip[7:] if ip.startswith('::ffff:') else ip
+    return None

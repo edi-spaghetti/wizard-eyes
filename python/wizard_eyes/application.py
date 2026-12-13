@@ -7,7 +7,8 @@ import re
 import sys
 import time
 from datetime import datetime
-from typing import Any, Union, List, Dict, SupportsIndex, Optional, Tuple, Set
+from collections import deque
+from typing import Any, Union, List, Dict, SupportsIndex, Optional, Tuple, Set, Callable, Deque
 from uuid import uuid4
 
 import cv2
@@ -94,6 +95,8 @@ class Application(ABC):
         self.msg_buffer = list()
         self.frame_number: int = 0
         self.afk_timer: GameObject = GameObject(self.client, self.client)
+        self._later: Deque[list] = deque()
+        """Steps queued by :meth:`later`: [due, pause, step, what]."""
         self.targets: Dict[SupportsIndex, AbstractIcon] = {}
         # to keep track of objects we want to click
         self.consumables: List = []  # keep track of consumable inventory items
@@ -522,6 +525,38 @@ class Application(ABC):
             )
             entity.update(key=key)
 
+    def later(self, pause: float, step: Callable[[], Any], what: str = ''):
+        """Do ``step`` in a later frame, ``pause`` seconds after the step
+        queued before it ran (or from now): for actions that must follow
+        each other with a human gap (click the vial, 0.6-1.1 s, click the
+        herb, close the bank) without a sleep in the frame. Queued steps run
+        in order, one a frame, instead of :meth:`action`; a login or the end
+        of a rest drops them."""
+        due = time.time() + pause if not self._later else None
+        self._later.append([due, pause, step, what])
+
+    @property
+    def later_queued(self) -> bool:
+        return bool(self._later)
+
+    def _later_step(self) -> bool:
+        """Run the next queued step if it's due: True while any is queued
+        (the frame is theirs, not :meth:`action`'s)."""
+        if not self._later:
+            return False
+        due, _, step, what = self._later[0]
+        now = time.time()
+        if now < due:
+            self.msg.append(f'{what or "next step"} in {due - now:.2f}s')
+            return True
+        self._later.popleft()
+        step()
+        if what:
+            self.msg.append(what)
+        if self._later:
+            self._later[0][0] = time.time() + self._later[0][1]
+        return True
+
     def _add_afk_timeout(self, min_, max_):
         self.afk_timer.add_timeout(
             self.client.TICK * min_
@@ -849,6 +884,7 @@ class Application(ABC):
         startup_checks.ensure_camera(self.client, log)
         self.client.activate()
         self.afk_timer.clear_timeout()
+        self._later = deque()
         self.on_relogin()
         log.info('Logged back in, carrying on')
         self._working_again()
@@ -979,6 +1015,7 @@ class Application(ABC):
             self.log_back_in(username, counted=False)
         else:
             self.afk_timer.clear_timeout()
+            self._later = deque()
             self.on_rest_over()
         self._next_login_check = 0.0
 
@@ -1523,6 +1560,8 @@ class Application(ABC):
             # do an action (or not, it's your life)
             if self.afk_timer.time_left:
                 self.msg.append(f'AFK: {self.afk_timer.time_left:.3f}')
+            elif self._later_step():
+                pass
             elif self.close_bank_to_locate_tabs():
                 self.msg.append('closing bank to locate tabs')
             else:

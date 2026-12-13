@@ -134,23 +134,34 @@ class TestSwitcher(unittest.TestCase):
 
 class TestCommand(unittest.TestCase):
 
-    def run_hop(self, states):
-        h, app = hops(wh.COMMAND)
-        app.login_state.side_effect = states
+    def frames(self, h, n, servers=None):
+        """``n`` frames (or until the hop ends), no waits between keys or
+        looks; ``servers``: what the connection reads, in turn."""
         typed = []
+        servers = iter(servers or [])
         with mock.patch.object(wh, 'pick_world', return_value=305), \
                 mock.patch.object(wh.keyboard, 'write', typed.append), \
-                mock.patch.object(wh.time, 'sleep'):
-            for _ in range(10):
-                if not h.step():
+                mock.patch.object(wh.worlds, 'fetch', return_value=[]), \
+                mock.patch.object(wh.worlds, 'world_ip',
+                                  side_effect=lambda w, _: self.to_ip), \
+                mock.patch.object(wh.WorldHops, 'server',
+                                  lambda _: next(servers, self.last)), \
+                mock.patch.object(wh.time, 'sleep') as sleep:
+            for _ in range(n):
+                h.key_at = h.looked_at = 0.0
+                busy = h.step()
+                if not busy or not h.hopping:
                     break
-                h.looked_at = 0.0
-                if not h.hopping:
-                    break
-        return h, app, ''.join(typed)
+        sleep.assert_not_called()
+        return ''.join(typed)
+
+    def setUp(self):
+        self.to_ip, self.last = None, None
 
     def test_types_the_command_and_sees_the_hop(self):
-        h, app, typed = self.run_hop(['loading', 'in_game'])
+        h, app = hops(wh.COMMAND)
+        app.login_state.side_effect = ['loading', 'in_game']
+        typed = self.frames(h, 30)
         self.assertEqual(typed, '::hop 305')
         self.assertEqual(h.current, 305)
         self.assertFalse(h.hopping)
@@ -158,21 +169,86 @@ class TestCommand(unittest.TestCase):
         keys = [c.args[0] for c in app.client.screen.press_key.call_args_list]
         self.assertEqual(keys, ['enter', 'enter'])
 
-    def test_unseen_hop_counts_as_done(self):
-        # (a ::hop needn't leave the game screen: no quick retry)
+    def test_one_key_a_frame_on_a_timer(self):
         h, app = hops(wh.COMMAND)
-        app.login_state.return_value = 'in_game'
         with mock.patch.object(wh, 'pick_world', return_value=305), \
-                mock.patch.object(wh.keyboard, 'write'), \
-                mock.patch.object(wh.time, 'sleep'):
-            for _ in range(5):
-                h.step()
-            h.sent_at -= wh.LEAVE_SECONDS + 1
-            h.looked_at = 0.0
-            self.assertFalse(h.step())
+                mock.patch.object(wh.worlds, 'fetch', return_value=[]), \
+                mock.patch.object(wh.keyboard, 'write') as write:
+            h.step()                        # enter: chat open
+            h.step()                        # too soon for the next key
+            write.assert_not_called()
+            h.key_at = 0.0
+            h.step()
+            h.step()
+            write.assert_called_once_with(':')
+
+    def test_unseen_hop_counts_as_done(self):
+        # (connection unreadable, and a ::hop needn't leave the game screen:
+        # no quick retry)
+        h, app = hops(wh.COMMAND)
+        self.frames(h, 12)
+        self.assertTrue(h.hopping)
+        h.sent_at -= wh.LEAVE_SECONDS + 1
+        self.frames(h, 1)
         self.assertEqual(h.current, 305)
         self.assertFalse(h.hopping)
         self.assertGreater(h.next_at - time.time(), 3000)
+
+    def test_confirmed_by_the_connection(self):
+        h, app = hops(wh.COMMAND)
+        self.to_ip, self.last = '2.2.2.2', '2.2.2.2'
+        # before the hop on the old server, then (tabs on screen) the new
+        self.frames(h, 30, servers=['1.1.1.1', '1.1.1.1', None])
+        self.assertEqual(h.current, 305)
+        self.assertFalse(h.hopping)
+        app.client.logger.info.assert_any_call(
+            'World hop complete: world 305 (connected to its server)')
+
+    def test_still_on_the_old_server_tries_again_soon(self):
+        h, app = hops(wh.COMMAND)
+        self.to_ip, self.last = '2.2.2.2', '1.1.1.1'
+        self.frames(h, 12)
+        self.assertTrue(h.hopping)          # not yet: give it LEAVE_SECONDS
+        h.sent_at -= wh.LEAVE_SECONDS + 1
+        self.frames(h, 1)
+        self.assertFalse(h.hopping)
+        self.assertIsNone(h.current)
+        self.assertLess(h.next_at - time.time(), 1300)
+
+    def test_between_servers_keeps_waiting(self):
+        h, app = hops(wh.COMMAND)
+        self.to_ip = '2.2.2.2'
+        self.frames(h, 30, servers=['1.1.1.1'])     # then no connection
+        h.sent_at -= wh.LEAVE_SECONDS + 1
+        self.frames(h, 3)
+        self.assertTrue(h.hopping)
+
+
+class TestServer(unittest.TestCase):
+
+    def test_game_server_reads_the_game_port(self):
+        from wizard_eyes import worlds
+        conn = lambda ip, port, st='ESTABLISHED': NS(
+            raddr=NS(ip=ip, port=port), status=st)
+        proc = mock.Mock()
+        proc.children.return_value = []
+        proc.net_connections.return_value = [
+            conn('104.26.8.233', 443), conn('::ffff:9.9.9.9', 43594, 'SYN_SENT'),
+            conn('::ffff:81.31.201.168', 43594)]
+        with mock.patch('psutil.Process', return_value=proc):
+            self.assertEqual(worlds.game_server(1), '81.31.201.168')
+            proc.net_connections.return_value = [conn('1.2.3.4', 443)]
+            self.assertIsNone(worlds.game_server(1))
+
+    def test_world_ip_from_the_list(self):
+        from wizard_eyes import worlds
+        ws = [World(504, MEMBERS, 'oldschool204.example', '-', 1, 10)]
+        with mock.patch.object(worlds.socket, 'gethostbyname',
+                               return_value='5.5.5.5') as look:
+            self.assertEqual(worlds.world_ip(504, ws), '5.5.5.5')
+            self.assertEqual(worlds.world_ip(504, ws), '5.5.5.5')
+            self.assertIsNone(worlds.world_ip(999, ws))
+        look.assert_called_once_with('oldschool204.example')
 
 
 if __name__ == '__main__':

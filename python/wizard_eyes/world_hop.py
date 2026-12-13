@@ -22,10 +22,15 @@ is refreshed after :data:`LIST_DAYS`. ``--hop-method`` overrides the draw.
     # on_relogin():
     hops.reset()
 
-Expectations: a ``::hop`` makes the client leave the game screen within
-:data:`LEAVE_SECONDS` and come back within :data:`HOP_SECONDS`; a switcher
-hop shows the clicked world selected. A hop not done in
-:data:`HOP_SECONDS` is given up and tried again in 10-20 minutes.
+Expectations: after a ``::hop`` the client is connected to the asked-for
+world's server (:func:`worlds.game_server`: the game's own connection, read
+from the client process, compared with the world list's address) within
+:data:`HOP_SECONDS`; still on the old server after :data:`LEAVE_SECONDS` =
+RuneLite didn't take the command. The screen alone can't tell: the tabs stay
+on screen through a ``::hop`` (vm10 2026-12-12). When the connection can't
+be read, a hop the screen didn't show counts as done. A switcher hop shows
+the clicked world selected. A hop not done in :data:`HOP_SECONDS` is given
+up and tried again in 10-20 minutes.
 """
 import logging
 import random
@@ -34,6 +39,7 @@ from argparse import BooleanOptionalAction
 from typing import Callable, List, Optional
 
 from . import login, startup_checks, worlds
+from . import desktop
 from .desktop import keyboard
 from .game_objects.template import Template
 
@@ -48,13 +54,14 @@ HOP_SECONDS = 90.0
 """A hop that takes longer is given up: carry on working and try again
 within HOP_RETRY (never 6 hours on one world)."""
 LEAVE_SECONDS = 15.0
-"""After ``::hop``: the game screen goes away within this long, or RuneLite
-didn't take the command."""
+"""After ``::hop``: the client has left the old world's server within this
+long, or RuneLite didn't take the command."""
 LOOK_SECONDS = 0.5
-"""How often the screen is classified while a ``::hop`` is under way."""
-CHARS_PER_FRAME = 3
-"""The command is typed a few characters a frame (the loop keeps going)."""
-KEY_DELAY = (0.06, 0.16)
+"""How often the screen and connection are read while a ``::hop`` is under
+way."""
+KEY_DELAY = (0.08, 0.2)
+"""Seconds between the command's keys: one key a frame at most, never a
+sleep in the frame (the loop keeps going)."""
 
 HOP_LOCATIONS = frozenset({1, 7})
 """The world list's location codes hopped to: UK, Germany (user,
@@ -190,9 +197,21 @@ class WorldHops:
         self.target = None              # switcher: the world star clicked
         self.world: Optional[int] = None    # command: the world asked for
         self.typing = ''
+        self.key_at = 0.0
         self.sent_at: Optional[float] = None
         self.left = False
         self.looked_at = 0.0
+        self.from_ip: Optional[str] = None  # the server before the hop
+        self.to_ip: Optional[str] = None    # the asked-for world's server
+
+    def server(self) -> Optional[str]:
+        """The game server the client is connected to now, or None."""
+        try:
+            pid = desktop.window_pid(self.client._win_handle)
+        except Exception as e:     # window gone / platform call failed
+            logger.debug(f'client pid not read: {e}')
+            return None
+        return worlds.game_server(pid) if pid else None
 
     # ------------------------------------------------------------ set-up
     def setup(self):
@@ -272,21 +291,27 @@ class WorldHops:
             if self.world is None:
                 self.give_up('found no world to hop to')
                 return False
+            try:
+                self.to_ip = worlds.world_ip(self.world, worlds.fetch())
+            except (OSError, ValueError):
+                self.to_ip = None
+            self.from_ip = self.server()
             self.typing = f'::hop {self.world}'
             # Enter first: with Key Remapping the chat must be opened (else
             # the digits are F-key tab hotkeys); without it, an empty line
             self.client.screen.press_key('enter')
+            self.key_at = now + random.uniform(*KEY_DELAY)
             msg.append(f'hopping to world {self.world}')
             return True
-        if self.typing:
-            for ch in self.typing[:CHARS_PER_FRAME]:
-                keyboard.write(ch)
-                time.sleep(random.uniform(*KEY_DELAY))
-            self.typing = self.typing[CHARS_PER_FRAME:]
-            if not self.typing:
-                time.sleep(random.uniform(*KEY_DELAY))
-                self.client.screen.press_key('enter')
-                self.sent_at = now
+        if self.sent_at is None:
+            if now >= self.key_at:
+                if self.typing:
+                    keyboard.write(self.typing[0])
+                    self.typing = self.typing[1:]
+                else:
+                    self.client.screen.press_key('enter')
+                    self.sent_at = now
+                self.key_at = now + random.uniform(*KEY_DELAY)
             msg.append(f'typing ::hop {self.world}')
             return True
         if now - self.looked_at < LOOK_SECONDS:
@@ -294,28 +319,42 @@ class WorldHops:
             return True
         self.looked_at = now
         state = self.app.login_state()
+        ip = self.server()
         if state != 'in_game':
             self.left = True
             msg.append(f'hopping to world {self.world} ({state})')
             return True
-        if self.left:
-            self.client.logger.info(f'World hop complete: world {self.world}')
-            self.current = self.world
-            self.schedule()
+        if ip and self.to_ip and ip == self.to_ip:
+            self.done(f'World hop complete: world {self.world} (connected '
+                      f'to its server)')
             return True
-        if now - self.sent_at > LEAVE_SECONDS:
-            # a ::hop needn't show anything the login check sees (the tabs
-            # stay on screen; vm10 2026-12-12 hopped to 504 unseen), so
-            # trying again soon would hop every few minutes: next hop as
-            # usual
-            self.client.logger.info(
-                f'World hop: ::hop {self.world} sent, the hop not seen on '
-                f'screen; taking it as done')
-            self.current = self.world
-            self.schedule()
+        known = bool(self.to_ip and self.from_ip)
+        if known and ip == self.from_ip and \
+                now - self.sent_at > LEAVE_SECONDS:
+            self.give_up(f'not taken: still on the old server ({ip})')
             return False
+        if known and ip and ip not in (self.from_ip, self.to_ip):
+            # another server than the one looked up (a world moved?)
+            self.done(f'World hop: ::hop {self.world} moved the client to '
+                      f'server {ip}, not {self.to_ip}; taking it as done')
+            return True
+        if not known and now - self.sent_at > LEAVE_SECONDS:
+            # the connection can't be read and a ::hop needn't show on
+            # screen (the tabs stay; vm10 2026-12-12 hopped to 504 unseen):
+            # no quick retry, it would hop every few minutes
+            self.done(f'World hop: ::hop {self.world} sent, the hop not '
+                      f'seen on screen; taking it as done')
+            return False
+        if self.left and not known:
+            self.done(f'World hop complete: world {self.world}')
+            return True
         msg.append(f'waiting for world {self.world}')
         return True
+
+    def done(self, line: str):
+        self.client.logger.info(line)
+        self.current = self.world
+        self.schedule()
 
     def _switcher_step(self) -> bool:
         msg = self.app.msg
