@@ -188,7 +188,7 @@ try {
             # Linux: no auto-hidden dock strip over the game (before the bot: its window settles meanwhile)
             if ((Remove-GuestLinuxDock $n) -eq 'removed') { Say "Xfce's dock (a strip over the game) taken off the desktop" }
             # the bot's RuneLite profile, not the hand-play one a person may have left active
-            foreach ($p in @(Set-GuestRuneLiteProfile $n 'naughty')) { Say "RuneLite: $p" }
+            foreach ($p in @(Set-GuestRuneLiteProfile $n 'naughty' -CloseStale)) { Say "RuneLite: $p" }
         }
 
         # settings sent at every start; the task made if it's missing (Windows; Linux: a systemd user unit per start)

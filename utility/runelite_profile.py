@@ -12,6 +12,10 @@ Usage:
     python utility/runelite_profile.py --import-profile --name good --no-activate
         # put data/runelite/good.properties (the hand-play profile) in place
         # beside it, not active; one made by hand in this VM is left alone
+    python utility/runelite_profile.py --stale [--name N]
+        # says whether profile N (default naughty) was imported from the
+        # published reference as it is now ("STALE" / "CURRENT"); RuneLite may
+        # be running (bot starts close it to re-import a stale one)
     python utility/runelite_profile.py --activate naughty|good
         # what RuneLite starts with next (nothing if RuneLite is running)
     python utility/runelite_profile.py --strip IN OUT
@@ -47,6 +51,9 @@ def main(argv=None) -> int:
                         help='profile name for --import-profile')
     parser.add_argument('--no-activate', action='store_true',
                         help='--import-profile: beside the active one')
+    parser.add_argument('--stale', action='store_true',
+                        help='STALE if profile --name is not the published '
+                             'reference as it is now, else CURRENT')
     parser.add_argument('--activate', metavar='NAME',
                         help='make profile NAME the one RuneLite starts with')
     parser.add_argument('--strip', nargs=2, metavar=('IN', 'OUT'),
@@ -59,6 +66,17 @@ def main(argv=None) -> int:
         with open(args.strip[1], 'w', encoding='latin-1', newline='') as f:
             f.write(text)
         print(f'Taken out: {", ".join(removed) or "nothing"}')
+        return 0
+
+    if args.stale:
+        source = os.path.join(get_root(), 'data', 'runelite',
+                              f'{args.name}.properties')
+        ensure_local(source)
+        if not os.path.isfile(source):
+            print(f'ERROR: reference profile not found: {source}')
+            return 1
+        current = reference_is_current(source, args.name, args.runelite_dir)
+        print(f'Profile {args.name}: {"CURRENT" if current else "STALE"}')
         return 0
 
     if args.activate:

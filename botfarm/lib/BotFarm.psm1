@@ -350,22 +350,34 @@ function Stop-GuestBot($Role) {
 # nor with an engine older than --activate. Both are first brought up to date from the asset store (re-imported
 # only when the published reference changed since the last import: user, 2026-12-13, a fixed reference reaches
 # every bot at its next start, not only new VMs; the old one is kept as .bak-<time>; the account's own rsprofile
-# file is not touched), so a VM provisioned before 'good' existed gets it too. Returns the tool's lines. Inside
-# Use-VmPassword.
-function Set-GuestRuneLiteProfile([string]$Vm, [ValidateSet('naughty', 'good')][string]$Name) {
+# file is not touched), so a VM provisioned before 'good' existed gets it too. -CloseStale (a bot start, user
+# 2026-12-13): an open RuneLite whose naughty profile isn't the published reference as it is now is closed first
+# (the bot logs in again), so the fix reaches it at once. Returns the tool's lines. Inside Use-VmPassword.
+function Set-GuestRuneLiteProfile([string]$Vm, [ValidateSet('naughty', 'good')][string]$Name, [switch]$CloseStale) {
     $root = Get-GuestRoot $Vm
+    $closeLinux = if ($CloseStale) {
+        "if pgrep -f -i 'java.*runelite' >/dev/null && PYTHONPATH=python venv/bin/python utility/runelite_profile.py --stale | grep -q STALE; then " +
+        "echo 'Closed RuneLite: its profile was out of date'; pkill -f -i 'java.*runelite'; " +
+        "for i in `$(seq 30); do pgrep -f -i 'java.*runelite' >/dev/null || break; sleep 1; done; " +
+        "pkill -9 -f -i 'java.*runelite'; sleep 1; fi; "
+    } else { '' }
+    $closeWindows = if ($CloseStale) {
+        "if ((Get-Process RuneLite -EA 0) -and ((& `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --stale) -match 'STALE')) { " +
+        "'Closed RuneLite: its profile was out of date'; Get-Process RuneLite -EA 0 | % { [void]`$_.CloseMainWindow() }; " +
+        "for (`$i = 0; `$i -lt 30 -and (Get-Process RuneLite -EA 0); `$i++) { Start-Sleep 1 }; Get-Process RuneLite -EA 0 | Stop-Process -Force; Start-Sleep 1 }; "
+    } else { '' }
     $code = if (Test-LinuxVm $Vm) {
-        "cd '$root/wizard-eyes' 2>/dev/null && [ -x venv/bin/python ] && { pgrep -f -i 'java.*runelite' >/dev/null || " +
+        "cd '$root/wizard-eyes' 2>/dev/null && [ -x venv/bin/python ] && { $closeLinux" + "pgrep -f -i 'java.*runelite' >/dev/null || " +
         "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --import-profile --no-activate; " +
         "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --import-profile --name good --no-activate; " +
         "PYTHONPATH=python venv/bin/python utility/runelite_profile.py --activate $Name; }"
     } else {
-        "`$e = '$root\wizard-eyes'; if (Test-Path `"`$e\venv\Scripts\python.exe`") { `$env:PYTHONPATH = `"`$e\python`"; " +
+        "`$e = '$root\wizard-eyes'; if (Test-Path `"`$e\venv\Scripts\python.exe`") { `$env:PYTHONPATH = `"`$e\python`"; $closeWindows" +
         "if (-not (Get-Process RuneLite -EA 0)) { & `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --import-profile --no-activate; " +
         "& `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --import-profile --name good --no-activate }; " +
         "& `"`$e\venv\Scripts\python.exe`" `"`$e\utility\runelite_profile.py`" --activate $Name }"
     }
-    @(Invoke-Guest $Vm $code 90 -AllowFail) | Where-Object { $_ -match '^(Profile|Not switched|Imported)' }
+    @(Invoke-Guest $Vm $code 150 -AllowFail) | Where-Object { $_ -match '^(Profile|Not switched|Imported|Closed)' }
 }
 
 # Sends the role's start script (and makes its task, Windows) and starts the bot, its old log deleted.
