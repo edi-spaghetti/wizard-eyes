@@ -83,6 +83,9 @@ def add_args(parser):
         '--first-hop', type=float, metavar='SECONDS',
         help='First world hop this long after starting (to test hops).')
     parser.add_argument(
+        '--hop-every', type=float, metavar='SECONDS',
+        help='Hop this often instead of every 1-3 hours (to test hops).')
+    parser.add_argument(
         '--hop-method', choices=METHODS,
         help='How to hop: "command" (::hop to a chosen quiet world) or '
              '"switcher" (the game\'s World Switcher). Default: drawn at '
@@ -240,7 +243,8 @@ class WorldHops:
 
     def schedule(self, wait: Optional[float] = None):
         if wait is None:
-            wait = random.uniform(*HOP_EVERY)
+            wait = getattr(self.args, 'hop_every', None) or \
+                random.uniform(*HOP_EVERY)
         self._clear()
         if not self.on:
             return
