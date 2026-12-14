@@ -61,9 +61,9 @@ def resolve(repo: Path, ref: Optional[str]) -> dict:
         commit = _git(repo, 'rev-parse', '--verify', '-q', f'{ref}^{{commit}}')
     except CodeError:
         raise CodeError(f'no commit {ref!r} in {Path(repo).name}')
+    from .versions import label as version_label
     return {'repo': Path(repo).name, 'ref': ref, 'commit': commit,
-            'short': commit[:7],
-            'version': _git(repo, 'describe', '--tags', '--always', commit)}
+            'short': commit[:7], 'version': version_label(repo, commit)}
 
 
 def repos(farm_folder: str, engine: Optional[Path] = None,
@@ -101,8 +101,20 @@ def same(a: Optional[dict], b: Optional[dict]) -> bool:
                and commit(a.get(n)) == commit(b.get(n)) for n in b)
 
 
+def pretty(version: Optional[str], short: Optional[str] = None) -> str:
+    """A version as the page shows it (user, 2026-12-14: versions, not
+    hashes): ``v1.2.0``; ``git describe``'s ``v1.2.0-3-gabc1234`` (what a VM
+    records) as ``v1.2.0+3 (abc1234)``; a bare hash as it is."""
+    v = str(version or '')
+    m = re.match(r'^(v\d+\.\d+\.\d+)-(\d+)-g([0-9a-f]{4,})$', v)
+    if m:
+        return m[1] if m[2] == '0' else f'{m[1]}+{m[2]} ({m[3][:7]})'
+    return v or (short or '?')
+
+
 def label(code: Optional[dict]) -> str:
-    """``engine 6c2becb · farm d76a865`` (versions where tagged)."""
+    """``engine v1.2.0 · farm v1.0.0+1 (d76a865)`` (short hashes where
+    nothing is tagged)."""
     if not isinstance(code, dict) or not code:
         return ''
     out = []
@@ -110,5 +122,5 @@ def label(code: Optional[dict]) -> str:
         if not isinstance(c, dict):     # (old "@{...short=abc1234; ...}")
             m = re.search(r'short=(\w+)', str(c))
             c = {'short': m[1] if m else '?'}
-        out.append(f"{n} {c.get('version') or c.get('short')}")
+        out.append(f"{n} {pretty(c.get('version'), c.get('short'))}")
     return ' · '.join(out)

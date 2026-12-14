@@ -333,6 +333,14 @@ def load(folder: Union[str, Path], engine: Optional[Path] = None) -> dict:
     for g, gd in groups.items():
         gd['members'] = sorted(vm for vm, b in bots.items()
                                if b['group'] == g)
+    # (a group versioned by tags, user 2026-12-14: what it runs, for the page;
+    # kept with its definition, as the store keeps that whole)
+    from . import versions as versions_mod
+    vstate = versions_mod.state(folder, local)
+    if vstate:
+        d = {**d, '_version': vstate}
+        if vstate.get('error'):
+            problems.append(f"version: {vstate['error']}")
     return {'name': d.get('name') or folder.name, 'folder': str(folder),
             'state_dir': str(engine / d.get('state_dir', 'data/botfarm')),
             'definition': d, 'roles': roles, 'groups': groups, 'bots': bots,
@@ -345,7 +353,9 @@ def import_farm(store: PlannerStore, folder: Union[str, Path],
                 state_dir: Optional[str] = None) -> dict:
     """Load a farm into the store; its roles' VMs (their bots' homes)
     become their placements until a heartbeat says otherwise."""
+    sig = _signature(folder)
     farm = load(folder, engine)
+    _imported[str(Path(folder).resolve())] = sig
     if state_dir:
         farm['state_dir'] = state_dir
     old = {f['name']: f for f in store.farms()}.get(farm['name'])
@@ -372,6 +382,41 @@ def import_farm(store: PlannerStore, folder: Union[str, Path],
                     f"{len(farm['bots'])} bots, "
                     f"{len(farm['groups'])} groups")
     return farm
+
+
+# what each farm's files were when last imported (:func:`fresh`)
+_imported: Dict[str, tuple] = {}
+
+
+def _signature(folder: Union[str, Path]) -> tuple:
+    """farm.json + farm.local.json as they are now (modified times, sizes)
+    and the checkout's HEAD file: changed when either is edited, pulled or
+    moved to another version."""
+    out = []
+    for name in ('farm.json', 'farm.local.json'):
+        try:
+            st = (Path(folder) / name).stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def fresh(store: PlannerStore, f: dict) -> dict:
+    """The farm as its files say NOW (user, 2026-12-13, from herbs: a `git
+    pull` of a new code pin wasn't seen until the planner's restart, so a
+    restart deployed the old pin): re-imported when farm.json or
+    farm.local.json changed since the last import. Before every deploy /
+    bot start and in GET /api/code."""
+    key = str(Path(f['folder']).resolve())
+    if key in _imported and _imported[key] == _signature(f['folder']):
+        return f
+    try:
+        new = import_farm(store, f['folder'], state_dir=f['state_dir'])
+    except (OSError, ValueError, CoordinationError):
+        return f            # (the import's own problem: the old one stands)
+    store.event('farm', f['name'], 'its files changed: read again')
+    return next((x for x in store.farms() if x['name'] == new['name']), f)
 
 
 def wanted(state_dir: Union[str, Path], role: str) -> Optional[str]:

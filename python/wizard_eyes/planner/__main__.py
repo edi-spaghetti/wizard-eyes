@@ -118,6 +118,26 @@ def main(argv=None):
         else:
             logger.info('Not importing the coordination state: the planner '
                         'already has bots / meetings / shared values')
+    # groups versioned by tags (user, 2026-12-14): each moved to its newest
+    # version (or the one the page locked it to) before it is read; the
+    # engine's tags fetched too (the versions groups pin)
+    from . import versions
+    from .farms import _read as read_json
+    err = versions.fetch(get_root())
+    if err:
+        logger.warning(f'engine: {err}')
+    for f in folders:
+        moved = versions.update(f, read_json(Path(f) / 'farm.local.json'))
+        if moved:
+            name = Path(f).name
+            if moved['moved']:
+                logger.info(f"{name}: version {moved['from']} -> {moved['to']}")
+                store.event('farm', name, f"version {moved['from']} -> "
+                            f"{moved['to']}")
+            else:
+                logger.info(f"{name}: version {moved['to'] or '?'}")
+            if moved['error']:
+                logger.warning(f"{name}: {moved['error']}")
     for f in folders:
         farm = import_farm(store, f)
         logger.info(f"Farm {farm['name']}: roles "

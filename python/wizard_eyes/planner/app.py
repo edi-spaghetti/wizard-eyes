@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..coordination import CoordinationError
+from ..file_path_utils import get_root
 from . import capacity as capacity_mod
 from . import farms as farms_mod
 from . import code as code_mod
@@ -99,6 +100,29 @@ async def _body(request: Request) -> Any:
         return json.loads(raw or b'null')
     except ValueError as e:
         raise BadRequest(f'not JSON: {e}')
+
+
+_engine_labels: dict = {}
+
+
+def engine_label(pin: Optional[str]) -> Optional[str]:
+    """A group's engine pin as a version (user, 2026-12-14: versions, not
+    hashes): a tag as it is, a commit as ``v1.0.0+3 (abc1234)``; looked up
+    at most once a minute."""
+    if not pin:
+        return None
+    from . import versions as versions_mod
+    if versions_mod.key(pin):
+        return pin
+    hit = _engine_labels.get(pin)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        out = versions_mod.label(get_root(), pin)
+    except Exception:
+        out = pin
+    _engine_labels[pin] = (time.time(), out)
+    return out
 
 
 def overview(store: PlannerStore) -> dict:
@@ -185,7 +209,12 @@ def overview(store: PlannerStore) -> dict:
                     'description': (f['definition'] or {}).get('description'),
                     'page': (f['definition'] or {}).get('made_by')
                     == 'planner page',
-                    'holding': nogroup.is_holding(f)} for f in store.farms()]
+                    'holding': nogroup.is_holding(f),
+                    # (versioned by tags, user 2026-12-14: versions.state)
+                    'version': (f['definition'] or {}).get('_version'),
+                    'engine': engine_label(((f['definition'] or {}).get(
+                        'code') or {}).get('engine'))}
+                   for f in store.farms()]
     # (No group last)
     farm_groups.sort(key=lambda g: g['holding'])
     return {'now': now, 'farm': farm_config()['name'],
@@ -618,6 +647,48 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     @app.get('/api/farms')
     async def api_farms():
         return await call(store.farms)
+
+    @app.post('/api/farms/{name}/version')
+    async def api_farm_version(name: str, request: Request):
+        """A tag-versioned group's version (user, 2026-12-14): ``{"to":
+        "v1.2.0"}`` runs that one and LOCKS the group there; ``{"to":
+        "latest"}`` unlocks it, onto the newest (fetched first; also the page's
+        Check now). Bots get it at their next start."""
+        from . import versions as versions_mod
+        b = await _body(request) or {}
+        to = str(b.get('to') or '')
+        if to != 'latest' and not versions_mod.key(to):
+            raise BadRequest('to: "latest" or a version (vX.Y.Z)')
+
+        def go():
+            f = jobs.farm(name)
+            local = farms_mod._read(Path(f['folder']) / 'farm.local.json')
+            if not versions_mod.settings(local):
+                raise farms_mod.FarmEditRefused(
+                    f"{f['name']} isn't versioned by tags")
+            if to != 'latest':
+                found = versions_mod.tags(f['folder'])
+                if to not in found:
+                    versions_mod.fetch(f['folder'])
+                    if to not in versions_mod.tags(f['folder']):
+                        raise farms_mod.FarmEditRefused(
+                            f"{f['name']} has no version {to}")
+
+            def change(loc):
+                v = loc.setdefault('version', {'follow': 'tags'})
+                v['locked'] = None if to == 'latest' else to
+            local = farms_mod._edit_local(f['folder'], change)
+            moved = versions_mod.update(f['folder'], local)
+            farms_mod._reload(store, f)
+            store.event('farm', f['name'], (
+                f"version {moved['from']} -> {moved['to']}"
+                if moved['moved'] else f"version {moved['to'] or '?'}")
+                + (' (locked)' if to != 'latest' else ' (latest)')
+                + (f" by {by(request, b)}"))
+            if moved['error']:
+                raise farms_mod.FarmEditRefused(moved['error'])
+            return moved
+        return await call(go)
 
     @app.get('/api/roles')
     async def api_roles():

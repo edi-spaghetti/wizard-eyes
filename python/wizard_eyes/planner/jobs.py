@@ -170,16 +170,17 @@ class Jobs:
 
     # ------------------------------------------------------------ farms
     def farm(self, name: Optional[str] = None) -> dict:
+        """A farm as its files say now (:func:`farms.fresh`)."""
         farms = self.store.farms()
         if name:
             for f in farms:
                 if f['name'] == name:
-                    return f
+                    return farms_mod.fresh(self.store, f)
             raise Refused(f'no farm {name}')
         if len(farms) != 1:
             raise Refused('say which farm: '
                           + ', '.join(f['name'] for f in farms))
-        return farms[0]
+        return farms_mod.fresh(self.store, farms[0])
 
     def _vm(self, name: str, must_exist: bool = True) -> Optional[dict]:
         check_name('VM', name)
@@ -406,6 +407,9 @@ class Jobs:
         it never sees itself (``--show``; Windows and Linux VMs)."""
         if action not in ('start', 'restart', 'stop'):
             raise Refused(f'no bot action {action}')
+        if action != 'stop':
+            # (its farm as its files say now: a pulled pin, a page edit)
+            self.farm(self._role(role)['farm'])
         if show is not None:
             if isinstance(show, str):
                 show = show.split()
@@ -481,7 +485,7 @@ class Jobs:
                 except LockConflict as e:
                     raise Refused(str(e))
             self.store.place(role, vm, observed=False, planned=True)
-        f = next(f for f in self.store.farms() if f['name'] == r['farm'])
+        f = self.farm(r['farm'])
         args = {'role': role, 'vm': vm, 'farm': f['folder']}
         if auto:
             args['auto'] = True

@@ -827,9 +827,10 @@ function drawFarm(o) {
       b ? esc(b.farm) : '', doing ? doing + breakNote : breakNote ? breakNote.slice(4) : (b ? '<span class="muted">-</span>' : ''), heard];
   });
   if (!busy('farmgroups')) rows('farmgroups', o.farm_groups || [], g => [
-    `<b>${esc(g.name)}</b>${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
+    `<b>${esc(g.name)}</b>${groupVersion(g)}${g.description ? `<br><span class="muted">${esc(g.description)}</span>` : ''}`,
     o.bots.filter(b => b.farm === g.name).map(b => `${esc(b.vm)} <span class="ph-${esc(b.phase)}">${esc(b.phase)}</span>${b.account ? ' · ' + esc(b.account) : ''}`).join('<br>') || '<span class="muted">no bots</span>',
     g.holding ? '<span class="muted">bots wait here until they join a group (Move to group in Bots: settings, or pick their VM in New group)</span>'
+      : g.version ? '<span class="muted">versioned in its own repo</span>'
       : g.page ? `<button data-remove-farm-group="${esc(g.name)}">Remove</button>`
       : `<button data-adopt-group="${esc(g.name)}" title="its folder is in a repo: copy it to the farm's own groups folder and run it from there (its bots carry on as they are)">Move to the planner</button>`]);
 }
@@ -917,6 +918,39 @@ document.getElementById('ngform').addEventListener('submit', async e => {
   document.getElementById('ngdone').innerHTML = `<div><b>Group ${esc(out.group)} made.</b> Its loop only watches until you switch it to act (Group loop, below); set its bots' play hours in the Schedule.</div>` +
     (out.to_build.length ? `<div class="row">VMs to build: ${out.to_build.map(v => `<button data-build-bot="${esc(v)}">Set up ${esc(v)}</button>`).join(' ')} <span class="muted">(the setup page: VM, VPN, the account made by hand)</span></div>` : '') +
     '<div class="row"><button type="button" onclick="document.getElementById(\'newgroup\').style.display=\'none\'">Close</button></div>';
+  load();
+});
+// a group versioned by tags (user, 2026-12-14): the version it runs, the engine version that pins; it follows the
+// newest tag (fetched at the planner's start, or Check now) unless a version is picked here, which locks it there
+// until Latest is picked again. Its bots get a new version at their next start.
+function groupVersion(g) {
+  const v = g.version;
+  if (!v) return g.engine ? ` <span class="muted">engine ${esc(g.engine)}</span>` : '';
+  if (v.error && !v.current) return ` <span class="warn">version: ${esc(v.error)}</span>`;
+  const behind = !v.locked && v.latest && v.current !== v.latest;
+  const pick = `<select data-group-version="${esc(g.name)}" title="the version this group runs: Latest follows new tags; a version locks it there">`
+    + `<option value="latest"${v.locked ? '' : ' selected'}>Latest${v.latest ? ' (' + esc(v.latest) + ')' : ''}</option>`
+    + (v.versions || []).map(t => `<option value="${esc(t)}"${v.locked === t ? ' selected' : ''}>${esc(t)}</option>`).join('') + '</select>';
+  return ` <b>${esc(v.current || '?')}</b>${g.engine ? ` <span class="muted">· engine ${esc(g.engine)}</span>` : ''}`
+    + (v.locked ? ' <span class="warn">locked</span>' : '')
+    + (behind ? ` <span class="warn">${esc(v.latest)} is out: Check now</span>` : '')
+    + `<br>${pick} ${v.locked ? '' : `<button data-group-check="${esc(g.name)}" title="look for a newer version now (it is also looked for at each planner start)">Check now</button>`}`;
+}
+document.addEventListener('change', async e => {
+  const g = e.target.dataset && e.target.dataset.groupVersion;
+  if (!g) return;
+  const to = e.target.value;
+  if (!confirm(to === 'latest' ? `Put ${g} back on its latest version (and keep it following new ones)?`
+      : `Run ${g} at ${to} and lock it there (until you pick Latest again)? Its bots get it at their next start.`)) { load(); return; }
+  e.target.disabled = true;
+  try { const out = await api('POST', `/api/farms/${encodeURIComponent(g)}/version`, {to}); say(`${g}: ${out.to}${out.moved ? ' (was ' + out.from + ')' : ''}`); } catch (_) {}
+  e.target.blur(); load();
+});
+document.addEventListener('click', async e => {
+  const g = e.target.dataset && e.target.dataset.groupCheck;
+  if (!g) return;
+  e.target.disabled = true; e.target.textContent = 'Checking...';
+  try { const out = await api('POST', `/api/farms/${encodeURIComponent(g)}/version`, {to: 'latest'}); say(out.moved ? `${g}: ${out.from} -> ${out.to} (bots get it at their next start)` : `${g}: ${out.to} is the latest`); } catch (_) {}
   load();
 });
 document.addEventListener('click', async e => {
