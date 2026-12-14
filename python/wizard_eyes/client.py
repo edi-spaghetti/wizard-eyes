@@ -4,7 +4,7 @@ from . import desktop
 import argparse
 import time
 from os.path import join, exists
-from typing import Callable, Union, Tuple
+from typing import Callable, Optional, Union, Tuple
 
 import cv2
 import numpy
@@ -89,6 +89,14 @@ class Client(GameObject):
         self.screen: Screen = Screen(self)
 
         super().__init__(self, self)
+        self.profile: Optional[str] = None
+        """The RuneLite profile the client plays with (--profile, else the
+        one RuneLite has active)."""
+        self.stretched: bool = False
+        """That profile scales the interface (Stretched Mode): objects are
+        found by the stretched-mode ways (e.g. the grid info panel by its
+        edge), not the 1:1 templates. Known at start, never guessed."""
+        self.load_profile()
         self.ocr: Union[tesserocr.PyTessBaseAPI, None] = self.init_ocr()
         self.config = get_config('clients')[name]
 
@@ -110,6 +118,22 @@ class Client(GameObject):
             'Client.minimap is deprecated, use Client.guages instead'
         )
         return self.gauges
+
+    def load_profile(self):
+        """Read which RuneLite profile is in use (again when a new client
+        window opens: the profile is switched only while RuneLite is
+        closed). Changing it doesn't change objects made already."""
+        from .runelite_profile import active_profile, is_stretched
+        name = getattr(self.args, 'profile', None)
+        try:
+            prof = None if name else active_profile()
+            self.profile = name or (prof.name if prof else None)
+            self.stretched = is_stretched(prof, name) if (prof or name) else False
+        except Exception as e:      # (unreadable profile files: 1:1, as before)
+            self.logger.warning(f'RuneLite profile not known ({e!r}): taken as not stretched')
+            self.profile, self.stretched = None, False
+        self.logger.info(f'RuneLite profile {self.profile or "?"}'
+                         f'{" (stretched)" if self.stretched else ""}')
 
     def init_ocr(self) -> Union[tesserocr.PyTessBaseAPI, None]:
         # Assume tessdata is cloned relative to this repo
@@ -223,6 +247,12 @@ class Client(GameObject):
             '--tracker', nargs='+', default=[],
             help='Use CSRT object tracker to track entity screen positions.'
         )
+
+        parser.add_argument(
+            '--profile',
+            help="The RuneLite profile the client plays with (e.g. naughty, "
+                 "good); default: the one RuneLite has active. Decides how "
+                 "objects are found (Stretched Mode or not).")
 
         parser.add_argument(
             '--static-img',

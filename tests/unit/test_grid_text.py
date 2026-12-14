@@ -3,6 +3,7 @@
     python -m unittest tests.unit.test_grid_text
 """
 import unittest
+import unittest.mock
 
 import numpy
 
@@ -83,6 +84,46 @@ class TestReader(unittest.TestCase):
         g.read(blank)
         g.read(blank)
         self.assertEqual(len(searched), 1)                   # (not every frame)
+
+
+class TestGaugeByProfile(unittest.TestCase):
+    """The grid info gauge's way of finding is fixed by the client's
+    profile, never guessed."""
+
+    def gauge(self, stretched):
+        from types import SimpleNamespace
+        from wizard_eyes.game_objects.gauges.grid_info import Coordinate, GridInfo
+        g = GridInfo.__new__(GridInfo)
+        client = SimpleNamespace(stretched=stretched, ocr=object(), original_img=scene(wall=True),
+                                 time=0.0)
+        g.client = client
+        g.located, g.elements, g._text = False, [], None
+        g.stretched = stretched
+        tile = Coordinate.__new__(Coordinate)
+        tile.client, tile._state, tile.state_changed_at = client, None, None
+        tile.logger = SimpleNamespace(debug=lambda *a: None)
+        g.tile = tile
+        return g
+
+    def test_stretched_reads_by_the_edge(self):
+        g = self.gauge(True)
+        reader = gt.GridText(ocr=None)
+        reader._vote = lambda crop, h: (3002, 3312, 0)
+        g._text = reader
+        g.update()
+        self.assertTrue(g.located)
+        self.assertEqual(g.tile.coordinates(), (3002, 3312, 0))
+        g.relocate()
+        self.assertFalse(g.located)
+        self.assertIsNone(reader.box)
+
+    def test_one_to_one_never_uses_the_edge_reader(self):
+        from wizard_eyes.game_objects.gauges.grid_info import GridInfo
+        g = self.gauge(False)
+        with unittest.mock.patch.object(GridInfo, '_update_stretched') as st, \
+                unittest.mock.patch('wizard_eyes.dynamic_menus.locatable.Locatable.update'):
+            g.update()
+        st.assert_not_called()
 
 
 if __name__ == '__main__':

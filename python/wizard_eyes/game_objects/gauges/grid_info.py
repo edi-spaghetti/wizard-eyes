@@ -131,6 +131,41 @@ class GridInfo(Locatable):
         self.region: Region = Region(self.client, self)
         """Coordinate: The region coordinate widget."""
         self.elements = []
+        self.stretched: bool = bool(getattr(self.client, 'stretched', False))
+        """Fixed when made, from the client's profile."""
+        self._text = None
+
+    def stretched_reader(self):
+        """The stretched-mode reader (``grid_text.GridText``): the panel
+        found by its closed edge, its first line read with the font's glyphs
+        or tesseract. Made for a client whose profile is stretched."""
+        if self._text is None and self.client.ocr is not None:
+            import os
+            from ...file_path_utils import get_root
+            from ...grid_text import GridText
+            from ...side_panel import LAYOUT
+            glyphs = os.path.join(get_root(), 'data', 'side_panel', LAYOUT, 'glyphs.npz')
+            self._text = GridText(self.client.ocr, glyphs=glyphs if os.path.exists(glyphs) else None)
+        return self._text
+
+    def relocate(self):
+        """The panel may have moved (or a menu covered it): find it again on
+        the next update."""
+        self.located = False
+        self.elements = []
+        if self._text is not None:
+            self._text.line = None
+            self._text.box = None
+
+    def _update_stretched(self):
+        reader = self.stretched_reader()
+        img = self.client.original_img
+        if reader is None or img is None:
+            self.located = False
+            return
+        tile = reader.read(img)
+        self.located = reader.box is not None or reader.line is not None
+        self.tile.set_state('' if tile is None else '%d,%d,%d' % tile)
 
     def update(self):
         """In addition to the usual update, locate and update child elements.
@@ -139,7 +174,14 @@ class GridInfo(Locatable):
         These will be located (if configured to do so) and updated when the
         grid info gauge is updated.
 
+        How it's found is fixed by the client's RuneLite profile (user,
+        2026-12-14): 1:1 ("naughty") by the templates; stretched ("good")
+        by the panel's closed edge and its first line's writing. Only the
+        tile is read when stretched (chunk and region aren't).
         """
+        if self.stretched:
+            self._update_stretched()
+            return
         prev_located = self.located
         super().update()
 

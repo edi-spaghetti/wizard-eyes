@@ -259,6 +259,23 @@ vm9, every VM gets it; data/runelite/good.properties). Bot starts switch to
 :data:`BOT_PROFILE`, hand play to this one (when RuneLite is closed)."""
 
 
+STRETCHED_KEY = 'runelite.stretchedmodeplugin'
+"""The setting that scales the whole interface (RuneLite's Stretched Mode):
+on in the "good" profile, off in "naughty"."""
+
+
+def is_stretched(profile: Optional[Profile] = None, name: Optional[str] = None,
+                 runelite_dir: Optional[str] = None) -> bool:
+    """Whether a profile draws the interface stretched (the engine's 1:1
+    templates don't fit it). From the profile's own settings when its file
+    is there, else from its name (:data:`HAND_PROFILE` is stretched)."""
+    if profile is None and name is None:
+        profile = active_profile(runelite_dir)
+    if profile is not None and os.path.isfile(profile.path):
+        return load_properties(profile.path).get(STRETCHED_KEY, 'false').lower() == 'true'
+    return (name or (profile.name if profile else '')) == HAND_PROFILE
+
+
 def place_profile(properties_path: str, name: str,
                   runelite_dir: Optional[str] = None) -> str:
     """Put a second profile in place without making it the active one:

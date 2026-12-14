@@ -93,6 +93,28 @@ class TestActiveProfile(TestCase):
             json.dump({'required': [{'key': 'x', 'expected': '9'}]}, f)
         self.assertFalse(check_active_profile(self.dir, self.rules).ok)
 
+    def test_stretched_from_the_profile(self):
+        self.assertFalse(runelite_profile.is_stretched(runelite_dir=self.dir))
+        with open(os.path.join(self.dir, 'profiles2', 'bot-42.properties'), 'w') as f:
+            f.write('runelite.stretchedmodeplugin=true\n')
+        self.assertTrue(runelite_profile.is_stretched(runelite_dir=self.dir))
+        # (no file: by name, the hand profile is the stretched one)
+        self.assertTrue(runelite_profile.is_stretched(name='good'))
+        self.assertFalse(runelite_profile.is_stretched(name='naughty'))
+
+    def test_client_knows_its_profile(self):
+        from types import SimpleNamespace
+        from wizard_eyes.client import Client
+        c = Client.__new__(Client)
+        c.logger = mock.Mock()
+        with mock.patch.dict(os.environ, {'WIZARD_RUNELITE_DIR': self.dir}):
+            c.args = SimpleNamespace(profile=None)
+            c.load_profile()
+            self.assertEqual((c.profile, c.stretched), ('bot', False))
+            c.args = SimpleNamespace(profile='good')     # (--profile: as told)
+            c.load_profile()
+            self.assertEqual((c.profile, c.stretched), ('good', True))
+
     def test_no_runelite(self):
         r = check_active_profile(os.path.join(self.dir, 'nope'), self.rules)
         self.assertFalse(r.ok)
