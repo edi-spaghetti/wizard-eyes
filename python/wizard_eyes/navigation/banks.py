@@ -18,6 +18,7 @@ from ..interactions import UseOption
 from ..item_teleport import ItemTeleport
 from ..minigame_teleport import MinigameTeleport
 from ..teleports import Method, Teleports
+from ..worn_teleport import WornTeleport
 from . import map_labels
 from .collision_map import CollisionMap, Tile
 from .object_map import WALL_TYPES, MapObject, ObjectMap
@@ -84,6 +85,8 @@ def make_teleport(app, method: Method
         return HouseTeleport(app, method)
     if method.icon:
         return IconTeleport(app, method)
+    if method.where == ['worn']:
+        return WornTeleport(app, method)
     return ItemTeleport(app, method)
 
 

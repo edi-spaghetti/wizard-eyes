@@ -137,16 +137,17 @@ class Teleports:
 
     def usable(self) -> List[str]:
         """Methods that get a bot somewhere by themselves with what's
-        implemented: inventory items (``icon_teleport``, or ``item_teleport``
-        with a single option, or a dialogue choice picked by its ``hotkey``:
-        jewellery's "Rub"), the house's jewellery box (``house_teleport``) and
-        minigames (``minigame_teleport``), landing on the map."""
+        implemented: inventory items (``icon_teleport``, or ``item_teleport``:
+        a single option, or a ``choice`` in the option's submenu, jewellery's
+        "Rub >"), worn items' own options (``worn_teleport``, worn only),
+        the house's jewellery box (``house_teleport``) and minigames
+        (``minigame_teleport``), landing on the map."""
         return sorted(
             k for k, m in self.methods.items()
             if m.selectable and m.lands.get('tiles') and (
                 m.minigame or m.icon or (m.needs == 'house' and m.hotkey) or (
-                    m.item and 'inventory' in m.where and not m.needs
-                    and (not m.choice or m.hotkey))))
+                    m.item and 'inventory' in m.where and not m.needs) or (
+                    m.worn_option and m.slot and m.where == ['worn'])))
 
     def menu_for(self, method: Method) -> Optional[dict]:
         """The menu a method's object opens, if it's in ``menus``."""

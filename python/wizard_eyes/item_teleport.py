@@ -1,7 +1,7 @@
 """Teleporting with an item in the inventory, e.g. the Strength cape:
 find it by its mouse-over text, use its option, check the landing. Items
-whose option opens a dialogue of destinations (jewellery's "Rub") have the
-method's ``choice`` picked with its ``hotkey`` (the dialogue's number key).
+with destinations (jewellery's "Rub >") have the method's ``choice`` picked
+in the option's right-click submenu (``submenu``).
 
     tele = ItemTeleport(app, method)
     ...  # every frame:
@@ -13,24 +13,21 @@ method's ``choice`` picked with its ``hotkey`` (the dialogue's number key).
 up (``inventory.auto_locate`` and a template group for its slots).
 
 Expectations: the inventory is open and the item found within one pass over
-its slots; the position jumps within ``LAND_SECONDS`` of using the option
-(or of the dialogue key); the landing is near one of the method's landing
-points (a wrong hotkey lands elsewhere and fails). Anything else fails (never
-retried).
+its slots; the position jumps within ``LAND_SECONDS`` of using the option;
+the landing is near one of the method's landing points. Anything else fails
+(never retried).
 """
-import random
 import time
 from typing import List, Optional
 
 from .interactions import UseOption
+from .submenu import SubmenuOption
 from .teleports import Method, name_matches
 
 TAB_SECONDS = 6.0
 HOVER_FRAMES = 4
 """Frames the mouse rests on a slot for its mouse-over text to show."""
 LAND_SECONDS = 10.0
-DIALOGUE_SECONDS = (1.0, 1.6)
-"""Wait after "Rub" for the destinations dialogue before pressing its key."""
 SETTLE_SECONDS = 1.2
 JUMP_TILES = 20
 
@@ -40,8 +37,6 @@ class ItemTeleport:
     def __init__(self, app, method: Method):
         if not method.item or 'inventory' not in method.where:
             raise ValueError(f'{method.key}: not an inventory item')
-        if method.choice and not method.hotkey:
-            raise ValueError(f'{method.key}: a choice needs a hotkey')
         self.app = app
         self.client = app.client
         self.method = method
@@ -52,7 +47,6 @@ class ItemTeleport:
         self.use: Optional[UseOption] = None
         self.start: Optional[tuple] = None
         self.left_at = 0.0
-        self.key_at = 0.0
         self.failed: Optional[str] = None
 
     @property
@@ -99,8 +93,10 @@ class ItemTeleport:
             self.client.screen.mouse_to_object(icon)
         elif name_matches(self.client.mouse_options.state or '',
                           self.method.item):
-            self.use = UseOption(self.app, icon, self.method.option,
-                                 self.method.item)
+            self.use = SubmenuOption(
+                self.app, icon, self.method.option, self.method.item,
+                self.method.choice) if self.method.choice else UseOption(
+                self.app, icon, self.method.option, self.method.item)
             self.start = self._position()
             self.state = 'using'
             return None
@@ -115,20 +111,7 @@ class ItemTeleport:
         if result is False:
             return self._fail(f'could not use {self.method.option!r}')
         if result:
-            if self.method.choice:
-                self.state, self.since = 'choosing', now
-                self.key_at = now + random.uniform(*DIALOGUE_SECONDS)
-            else:
-                self.state, self.since = 'leaving', now
-        return None
-
-    def _choosing(self, now):
-        if now < self.key_at:
-            return None
-        self.log.info(f'Teleport {self.method.key}: {self.method.choice!r} '
-                      f'(key {self.method.hotkey})')
-        self.client.screen.press_key(self.method.hotkey)
-        self.state, self.since = 'leaving', now
+            self.state, self.since = 'leaving', now
         return None
 
     def _leaving(self, now):
