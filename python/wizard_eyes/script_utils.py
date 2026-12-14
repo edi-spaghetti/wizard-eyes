@@ -2,6 +2,7 @@ import sys
 import time
 import random
 import threading
+import warnings
 from time import sleep
 from functools import wraps
 
@@ -25,14 +26,11 @@ def wait_lock(func):
 
 
 def safety_catch(c, msg_length):
-    if not c.screen.on_off_state():
-        msg = f'Sleeping @ {time.time()}'
-        sys.stdout.write(f'{msg:{msg_length}}')
-        sys.stdout.flush()
-        time.sleep(0.1)
-        return True
-    elif keyboard.is_pressed('p'):
-        exit(1)
+    """Deprecated: does nothing (returns None). It paused on the caps / num
+    lock switch and exited on 'p'; the planner pauses and stops bots now."""
+    warnings.warn('safety_catch is deprecated: the planner pauses and stops '
+                  'bots', DeprecationWarning, stacklevel=2)
+    return None
 
 
 def weighted_random(candidates, distances):

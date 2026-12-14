@@ -1,23 +1,20 @@
 """Small desktop jobs for the botfarm's start scripts.
 
-    python -m wizard_eyes.desktop numlock-on    Num Lock on (the bots only run
-                                                while it, or Caps Lock, is on)
+    python -m wizard_eyes.desktop numlock-on    deprecated, does nothing (bots no
+                                                longer use Num / Caps Lock)
     python -m wizard_eyes.desktop look          what this desktop shows: its
                                                 windows, the game clients
 """
 import sys
-import time
 
-from . import lock_keys_on, top_level_windows, window_title
-from .keyboard import press_and_release
+from . import top_level_windows, window_title
 
 
 def numlock_on() -> int:
-    if not lock_keys_on():
-        press_and_release('num lock')
-        time.sleep(0.3)
-    print('num lock on' if lock_keys_on() else 'num lock still off')
-    return 0 if lock_keys_on() else 1
+    # (kept for farm start scripts that still call it: pressing Num Lock in
+    #  the VMs upset the host's lock keys, and nothing reads it any more)
+    print('numlock-on: deprecated, nothing done')
+    return 0
 
 
 def look() -> int:

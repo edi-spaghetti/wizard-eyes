@@ -77,7 +77,9 @@ class Application(ABC):
         self.client: Client = Client(
             *self.client_init_args, **self.client_init_kwargs
         )
-        self.sleeping = not self.client.screen.on_off_state()
+        self.sleeping = False
+        """Paused: set by the planner's pause / resume (the old caps / num
+        lock switch is gone)."""
         # before anything works out positions from the window's size
         startup_checks.ensure_maximised(self.client, self.client.logger)
         # WARNING: do not call any game object's bounding box method before
@@ -115,36 +117,14 @@ class Application(ABC):
             self.create_parser()
             self.parse_args()
 
-        # set up callback for immediate exit of application
-        keyboard.add_hotkey(self.exit_key, self.exit)
-        self.client.logger.warning(f'Exit hotkey: {self.exit_key}')
-
+        # (no keyboard hotkeys: bots are stopped, paused and resumed from
+        #  the planner; the old ctrl+q / ctrl+u / ctrl+p were removed in 2.2)
         self.images = list()
-        keyboard.add_hotkey(self.save_key, self.save_and_exit)
-        self.client.logger.warning(f'Save & exit: {self.save_key}')
-
-        # p for pause
-        keyboard.add_hotkey(self.pause_key, self.toggle_sleep)
-        self.client.logger.warning(
-            f'Pause (with caps/num lock active): {self.pause_key}')
 
     def toggle_sleep(self):
         """Toggling this value will make the application continue or pause."""
-        if not self.client.screen.on_off_state():
-            self.client.logger.warning('Caps lock must be off to toggle sleep')
-            return
-
         self.sleeping = not self.sleeping
         self.client.logger.warning(f'Sleeping state: {self.sleeping}')
-
-    @property
-    def exit_key(self):
-        """
-        Hotkey combination used by the keyboard module to set up a callback.
-        On triggering, the application will immediately call
-        :meth:`Application.exit`
-        """
-        return 'ctrl+q'
 
     @property
     def buffer(self):
@@ -153,24 +133,6 @@ class Application(ABC):
         hold in memory.
         """
         return 100
-
-    @property
-    def pause_key(self):
-        """Hotkey for pausing the application. Must be used in combination
-        with caps or num lock. This allows the user to type without
-        accidentally triggering the pause function."""
-        return 'ctrl+p'
-
-    @property
-    def save_key(self):
-        """
-        Hotkey combination used by the keyboard module to set up a callback.
-        On triggering, the application will immediately call
-        :meth:`Application.save_and_exit`.
-        Note, images will only be saved to disk if they are being buffered,
-        which requires the command line params be set.
-        """
-        return 'ctrl+u'
 
     def stop(self):
         reporter = self.farm_heartbeat

@@ -16,6 +16,16 @@ from .file_path_utils import get_root
 from .constants import WHITE
 from .game_objects.game_objects import GameObject
 
+_warned = set()
+
+
+def _deprecated(name: str, why: str):
+    """Log a deprecation once per process."""
+    if name not in _warned:
+        _warned.add(name)
+        logging.getLogger(__name__).warning(
+            f'{name} is deprecated: {why}')
+
 
 # this actually only needs to be runs once per session, but fixes different
 # monitors screen grabbing the resolution. Solution from here;
@@ -93,11 +103,11 @@ class Screen(object):
         return desktop.grab_screen(x1, y1, x2, y2)
 
     def on_off_state(self):
-        """
-        Uses num lock (or caps lock) as an on/off switch to determine state
-        :return: True if either is active
-        """
-        return desktop.lock_keys_on()
+        """Deprecated: always True. Bots no longer use num lock / caps lock
+        as an on/off switch (the planner pauses and stops them); kept so
+        old scripts still run."""
+        _deprecated('on_off_state', 'the planner pauses and stops bots')
+        return True
 
     def gen_bbox(self):
         xy = []
