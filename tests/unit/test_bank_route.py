@@ -321,3 +321,74 @@ class TestItemTeleport(Base):
     def test_not_in_inventory(self):
         self.assertIs(self.steps(self.tele, 100), False)
         self.use.assert_not_called()
+
+
+class TestJewellery(Base):
+    """Jewellery "Rub": a dialogue of destinations, picked by key."""
+
+    def setUp(self):
+        super().setUp()
+        inv = self.app.client.tabs.inventory
+        inv.state = 'inventory_selected'
+        inv.interface.icons = {'0': mock.MagicMock(state='something')}
+        self.app.client.mouse_options.state = 'Wear | Ring of dueling(3)'
+        self.use = mock.patch.object(item_teleport, 'UseOption').start()
+        self.use.return_value.step.return_value = True
+        self.method = Teleports().methods['ring_of_dueling_castle_wars']
+
+    def test_usable(self):
+        usable = Teleports().usable()
+        for key in ('ring_of_dueling_castle_wars', 'games_necklace_wintertodt',
+                    'games_necklace_barbarian_outpost',
+                    'ring_of_wealth_falador_park'):
+            self.assertIn(key, usable)
+        # (a choice with no key to pick it)
+        self.assertNotIn('ring_of_wealth_ge', usable)
+
+    def test_rub_then_key_then_lands(self):
+        tele = ItemTeleport(self.app, self.method)
+        for _ in range(20):
+            self.steps(tele, 1)
+            if tele.state == 'leaving':
+                break
+        self.assertEqual(self.use.call_args[0][2], 'Rub')
+        self.app.client.screen.press_key.assert_called_once_with('2')
+        self.pos = (2441, 3092, 0)
+        self.assertTrue(self.steps(tele, 10))
+
+    def test_no_key_before_the_dialogue(self):
+        tele = ItemTeleport(self.app, self.method)
+        for _ in range(10):
+            tele.step()     # (no time passes)
+        self.assertEqual(tele.state, 'choosing')
+        self.app.client.screen.press_key.assert_not_called()
+
+    def test_wrong_destination_fails(self):
+        tele = ItemTeleport(self.app, self.method)
+        self.steps(tele, 20)
+        self.pos = (3316, 3236, 0)      # (Emir's Arena: option 1)
+        self.assertIs(self.steps(tele, 10), False)
+
+
+class TestFallback(Base):
+
+    def test_fallback_after_every_teleport(self):
+        om = mock.MagicMock()
+        om.interaction_tiles.return_value = [(90, 90, 0)]
+        om.path_to.return_value = None
+        for seed in range(5):
+            r = BankTrip(self.app, ['strength_cape', 'varrock_tablet'],
+                         om=om, cm=open_field(), rng=random.Random(seed),
+                         fallback=['ring_of_dueling_castle_wars',
+                                   'games_necklace_wintertodt'])
+            keys = [m.key for m in r.methods]
+            self.assertEqual(sorted(keys[:2]),
+                             ['strength_cape', 'varrock_tablet'])
+            self.assertEqual(sorted(keys[2:]),
+                             ['games_necklace_wintertodt',
+                              'ring_of_dueling_castle_wars'])
+
+    def test_fallback_must_be_usable(self):
+        with self.assertRaises(ValueError):
+            BankTrip(self.app, [], om=mock.MagicMock(), cm=open_field(),
+                     fallback=['ring_of_wealth_ge'])
