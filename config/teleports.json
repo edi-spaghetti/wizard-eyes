@@ -142,7 +142,7 @@
         "source": "as the jewellery box: seen in game landing at (2441, 3092, 0)"
       },
       "cost": "charge",
-      "note": "Crumbles on its last charge. Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+      "note": "Crumbles on its last charge. Rub dialogue seen in game 2026-12-14 (LootGoblin50). Order: Emir's Arena, Castle Wars Arena, Ferox Enclave, Fortis Colosseum, Nowhere."
     },
     "games_necklace_barbarian_outpost": {
       "item": [
@@ -176,7 +176,7 @@
         "source": "as the jewellery box: seen in game landing at (2519, 3569, 0)"
       },
       "cost": "charge",
-      "note": "Crumbles on its last charge. Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+      "note": "Crumbles on its last charge. Rub dialogue seen in game 2026-12-14 (LootGoblin50). Order: Burthorpe, Barbarian Outpost, Corporeal Beast, Tears of Guthix, Wintertodt Camp (no Nowhere: Esc closes it)."
     },
     "games_necklace_wintertodt": {
       "item": [
@@ -210,7 +210,7 @@
         "source": "as the jewellery box: seen in game landing at (1624, 3939, 0)"
       },
       "cost": "charge",
-      "note": "Needs Zeah visited once. Crumbles on its last charge. Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+      "note": "Needs Zeah visited once. Crumbles on its last charge. Rub dialogue seen in game 2026-12-14 (LootGoblin50). Order: Burthorpe, Barbarian Outpost, Corporeal Beast, Tears of Guthix, Wintertodt Camp (no Nowhere: Esc closes it)."
     },
     "ring_of_wealth_falador_park": {
       "item": [
@@ -242,7 +242,7 @@
         "source": "as the jewellery box: seen in game landing at (2996, 3377, 0)"
       },
       "cost": "charge",
-      "note": "Uncharged at 0 (not destroyed). Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+      "note": "Uncharged at 0 (not destroyed). Rub dialogue seen in game 2026-12-14: Miscellania, Grand Exchange, Falador Park, Dondakan's Rock, Nowhere."
     },
     "strength_cape": {
       "item": [
