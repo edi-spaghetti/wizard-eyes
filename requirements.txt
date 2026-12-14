@@ -51,5 +51,6 @@ tzlocal==4.3
 uritemplate==4.1.1
 urllib3==1.26.15
 psutil==5.9.8
-# Qt windows (osrs-route planner view). 6.9.x is the last for Python 3.9; Qt >= 6.5 on Linux needs libxcb-cursor0
-PySide6-Essentials==6.9.3
+# Qt windows (osrs-route planner view). 6.7.3: 6.8 / 6.9 on aarch64 (the Mac's VMs) with Python 3.9 drop references
+# to None and crash; Qt >= 6.5 on Linux needs libxcb-cursor0 and the other xcb libraries (setup-linux.sh)
+PySide6-Essentials==6.7.3
