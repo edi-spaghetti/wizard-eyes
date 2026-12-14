@@ -110,6 +110,140 @@
       },
       "cost": "charge"
     },
+    "ring_of_dueling_castle_wars": {
+      "item": [
+        "Ring of dueling(8)",
+        "Ring of dueling(7)",
+        "Ring of dueling(6)",
+        "Ring of dueling(5)",
+        "Ring of dueling(4)",
+        "Ring of dueling(3)",
+        "Ring of dueling(2)",
+        "Ring of dueling(1)"
+      ],
+      "from": [
+        "inventory",
+        "worn"
+      ],
+      "option": "Rub",
+      "choice": "Castle Wars",
+      "hotkey": "2",
+      "worn_option": "Castle Wars",
+      "slot": "ring",
+      "lands": {
+        "tiles": [
+          [
+            2440,
+            3090,
+            0,
+            8
+          ]
+        ],
+        "source": "as the jewellery box: seen in game landing at (2441, 3092, 0)"
+      },
+      "cost": "charge",
+      "note": "Crumbles on its last charge. Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+    },
+    "games_necklace_barbarian_outpost": {
+      "item": [
+        "Games necklace(8)",
+        "Games necklace(7)",
+        "Games necklace(6)",
+        "Games necklace(5)",
+        "Games necklace(4)",
+        "Games necklace(3)",
+        "Games necklace(2)",
+        "Games necklace(1)"
+      ],
+      "from": [
+        "inventory",
+        "worn"
+      ],
+      "option": "Rub",
+      "choice": "Barbarian Outpost",
+      "hotkey": "2",
+      "worn_option": "Barbarian Outpost",
+      "slot": "neck",
+      "lands": {
+        "tiles": [
+          [
+            2520,
+            3571,
+            0,
+            8
+          ]
+        ],
+        "source": "as the jewellery box: seen in game landing at (2519, 3569, 0)"
+      },
+      "cost": "charge",
+      "note": "Crumbles on its last charge. Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+    },
+    "games_necklace_wintertodt": {
+      "item": [
+        "Games necklace(8)",
+        "Games necklace(7)",
+        "Games necklace(6)",
+        "Games necklace(5)",
+        "Games necklace(4)",
+        "Games necklace(3)",
+        "Games necklace(2)",
+        "Games necklace(1)"
+      ],
+      "from": [
+        "inventory",
+        "worn"
+      ],
+      "option": "Rub",
+      "choice": "Wintertodt Camp",
+      "hotkey": "5",
+      "worn_option": "Wintertodt Camp",
+      "slot": "neck",
+      "lands": {
+        "tiles": [
+          [
+            1624,
+            3938,
+            0,
+            8
+          ]
+        ],
+        "source": "as the jewellery box: seen in game landing at (1624, 3939, 0)"
+      },
+      "cost": "charge",
+      "note": "Needs Zeah visited once. Crumbles on its last charge. Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+    },
+    "ring_of_wealth_falador_park": {
+      "item": [
+        "Ring of wealth (1)",
+        "Ring of wealth (2)",
+        "Ring of wealth (3)",
+        "Ring of wealth (4)",
+        "Ring of wealth (5)",
+        "Ring of wealth"
+      ],
+      "from": [
+        "inventory",
+        "worn"
+      ],
+      "option": "Rub",
+      "choice": "Falador Park",
+      "hotkey": "3",
+      "worn_option": "Falador Park",
+      "slot": "ring",
+      "lands": {
+        "tiles": [
+          [
+            2995,
+            3375,
+            0,
+            8
+          ]
+        ],
+        "source": "as the jewellery box: seen in game landing at (2996, 3377, 0)"
+      },
+      "cost": "charge",
+      "note": "Uncharged at 0 (not destroyed). Rub dialogue option order from memory (the wiki only lists the destinations): check the hotkey in game before relying on it."
+    },
     "strength_cape": {
       "item": [
         "Strength cape(t)",

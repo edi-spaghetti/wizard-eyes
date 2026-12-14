@@ -141,25 +141,33 @@ class BankTrip:
 
     :param move: go to ANOTHER bank (a bot that shouldn't stand at the same
         one all day): teleport even with a bank close by (never to where we
-        are); if every teleport fails, walk to the nearest one."""
+        are); if every teleport fails, walk to the nearest one.
+    :param fallback: teleports tried (in random order) only once all of
+        ``teleports`` have failed, e.g. charged jewellery behind the free
+        minigame teleports (which fail at once on their cooldown)."""
 
     def __init__(self, app, teleports: Sequence[str] = (),
                  om: Optional[ObjectMap] = None,
                  cm: Optional[CollisionMap] = None,
                  catalogue: Optional[Teleports] = None,
                  rng: Optional[random.Random] = None, walls: bool = False,
-                 move: bool = False):
+                 move: bool = False, fallback: Sequence[str] = ()):
         self.app = app
         self.client = app.client
         self.move = move
         catalogue = catalogue or Teleports()
         usable = catalogue.usable()
-        unknown = [t for t in teleports if t not in usable]
+        unknown = [t for t in [*teleports, *fallback] if t not in usable]
         if unknown:
             raise ValueError(f'Unknown or unsupported teleports {unknown}; '
                              f'usable: {usable}')
+        rng = rng or random.Random()
         self.methods = [catalogue.methods[t] for t in teleports]
-        (rng or random.Random()).shuffle(self.methods)
+        rng.shuffle(self.methods)
+        later = [catalogue.methods[t] for t in fallback
+                 if t not in teleports]
+        rng.shuffle(later)
+        self.methods += later
         self.om = om or map_labels.object_map()
         self.cm = cm or CollisionMap()
         self.walls = walls
