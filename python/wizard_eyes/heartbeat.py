@@ -1,7 +1,7 @@
 """A heartbeat every bot sends without any code of its own.
 
 ``Application.run`` starts it when the bot was started by a farm
-(``botfarm/bot-control.ps1`` sets the variables below in the VM), so a farm's
+(wizard-eyes-farm's ``botfarm/bot-control.ps1`` sets the variables below in the VM), so a farm's
 page and watchdog know every bot is alive, whatever the script:
 
 - ``WIZARD_EYES_COORDINATOR``: the coordination service's URL (in a VM:

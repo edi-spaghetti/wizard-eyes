@@ -1,6 +1,6 @@
 """Windows Credential Manager: generic credentials, as the botfarm's
 PowerShell keeps them (``Set-StoredSecret`` / ``Get-StoredSecret`` in
-``botfarm\\lib\\BotFarm.psm1``): the secret is UTF-16 text in the
+wizard-eyes-farm's ``botfarm\\lib\\BotFarm.psm1``): the secret is UTF-16 text in the
 credential's blob, kept for this Windows user on this PC.
 
 On Linux (the Linux bot VMs) the same calls keep the secrets in a file only

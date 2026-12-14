@@ -1,5 +1,6 @@
-"""Rests in a bot's day (wizard_eyes.rest) and how the application and the
-farm's watchdog treat them, plus a banned account."""
+"""Rests in a bot's day (wizard_eyes.rest) and how the application treats
+them, plus a banned account (the farm's watchdog side: wizard-eyes-farm's
+test_watchdog_rests)."""
 import random
 import re
 import tempfile
@@ -10,7 +11,6 @@ from unittest import mock
 
 from wizard_eyes import login, rest
 from wizard_eyes.application import Application
-from wizard_eyes.botfarm import watchdog as w
 
 
 def at(text: str) -> float:
@@ -208,64 +208,6 @@ class TestApplicationRests(unittest.TestCase):
         self.assertTrue(self.app.banned)
         self.assertFalse(self.app.continue_)
         self.ensure.assert_not_called()
-
-
-class TestWatchdog(unittest.TestCase):
-
-    def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.folder = Path(d.name)
-        (self.folder / 'wanted-bot.local').write_text('run')
-        self.now = 1_000_000.0
-        self.reports = {}
-        self.control = mock.MagicMock()
-        self.control.busy.return_value = False
-        self.said = []
-        watch = mock.MagicMock()
-        watch.bot.side_effect = lambda *a: self.said.append(a)
-        self.dog = w.Watchdog(self.control, self.folder, ['bot'],
-                              lambda: self.reports,
-                              lambda r, s: {'vm': True, 'running': True,
-                                            'log_age': 5, 'lines': ['x']},
-                              clock=lambda: self.now, watch=watch)
-
-    def minutes(self, n, beat):
-        for _ in range(n):
-            self.now += 60
-            self.reports['bot'] = {'alive': self.now, 'heartbeat': beat()}
-            self.dog.tick()
-
-    def test_resting_all_night_is_fine(self):
-        self.minutes(5, lambda: {'progress': self.now})
-        until = self.now + 9 * 3600
-        self.minutes(8 * 60, lambda: {'progress': 1, 'resting': {
-            'kind': 'sleep', 'until': until}})
-        self.assertEqual(self.dog.status()['bot']['state'], w.OK)
-        self.assertIn('resting (sleep)', self.dog.status()['bot']['text'])
-        self.control.run.assert_not_called()
-        self.minutes(20, lambda: {'progress': self.now})
-        self.assertEqual(self.dog.status()['bot']['text'], 'working')
-        self.control.run.assert_not_called()
-
-    def test_banned_alerts_at_once(self):
-        self.minutes(1, lambda: {'banned': True})
-        self.assertEqual(self.dog.status()['bot']['state'], w.ALERT)
-        self.assertEqual(self.said, [('bot', w.ALERT, w.BANNED)])
-        self.minutes(30, lambda: {'banned': True})
-        self.control.run.assert_not_called()
-        self.assertEqual(len(self.said), 1)        # one message
-
-    def test_banned_in_the_log(self):
-        lines = ['Traceback (most recent call last):',
-                 'wizard_eyes.login.AccountBanned: the account is banned '
-                 '(login screen: ...)']
-        self.assertEqual(w.judge({'vm': True, 'running': False,
-                                  'log_age': 60, 'lines': lines}, 600),
-                         (w.ALERT, w.BANNED))
-        self.assertEqual(w.judge({'vm': True, 'running': True, 'log_age': 60,
-                                  'lines': ['Time 1h - Resting (break) 3 min '
-                                            'to go']}, 3000)[0], w.WAIT)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,0 @@
-# The planner's own venv (botfarm\planner-venv.ps1), on the latest Python.
-# The bots' venv (3.9) doesn't need these.
-fastapi>=0.115
-uvicorn>=0.32
-segno>=1.6        # QR codes (the setup page's phone link)
-pillow>=11        # the VMs' live screens (JPEGs for the page / app)
-websockets>=13     # in-page play: the browser's VNC (noVNC) through the planner

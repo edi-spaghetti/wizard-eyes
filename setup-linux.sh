@@ -1,6 +1,6 @@
 #!/bin/bash
 # Set up this engine to run Wizard Eyes scripts on Linux (X11): the Linux side of setup.ps1, for the Linux bot
-# VMs (botfarm/vm/linux/guest-linux-provision.sh runs it). Runs as the user; safe to re-run.
+# VMs (wizard-eyes-farm's botfarm/vm/linux/guest-linux-provision.sh runs it). Runs as the user; safe to re-run.
 #   1. System packages it builds against (tesseract, leptonica) or loads (Qt's xcb libraries); sudo -n, only if missing
 #   2. uv + Python 3.9 (the pins in requirements.txt are 3.9's; Debian's own Python is newer)
 #   3. venv (<repo>/venv), the pinned requirements and the engine (editable)
