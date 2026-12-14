@@ -25,7 +25,7 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy
 
-from .screen_text import colour_mask, lines, menu_line, pick, read
+from .screen_text import colour_mask, menu_line, pick, read
 from .teleports import name_matches
 
 BG_BGR = (71, 84, 93)
@@ -38,6 +38,8 @@ MAX_TRIES = 2
 SEARCH = (320, 40, 160)
 """Where a submenu is looked for: this far left / right of the menu, above
 the option line, below it (pixels)."""
+LINE_PITCH = 15
+"""Pixels from one menu line to the next."""
 MIN_AREA = 1500
 """Fewest background pixels a submenu has (4 lines of ~110 x 15)."""
 
@@ -69,15 +71,26 @@ def option_mask(img: numpy.ndarray) -> numpy.ndarray:
 
 
 def option_text(ocr, img: numpy.ndarray) -> str:
-    """A menu line's option, without a submenu's trailing ">"."""
-    return re.sub(r'\s*[>»]\s*$', '', read(ocr, option_mask(img)))
+    """A menu line's option, without a submenu's trailing ">" (which OCR
+    can read as a digit or letter: "Rub 5", vm10 2026-12-14)."""
+    return re.sub(r'(\s*[>»]|\s+\S)\s*$', '', read(ocr, option_mask(img)))
 
 
 def submenu_lines(img: numpy.ndarray, box: Box) -> List[Box]:
-    """Boxes of the text lines in a submenu (top to bottom)."""
+    """Boxes of the text lines in a submenu (top to bottom). Menu lines
+    are LINE_PITCH apart; letters with tails touch the next line's caps
+    ("Barbarian Outpost" over "Corporeal Beast"), so the box is cut at
+    that pitch rather than at blank rows. Lines with no text are left
+    out."""
     x1, y1, x2, y2 = box
-    mask = option_mask(img[y1:y2 + 1, x1:x2 + 1])
-    return [(x1, y1 + a, x2, y1 + b - 1) for a, b in lines(mask, least=4)]
+    n = max(1, round((y2 - y1 + 1) / LINE_PITCH))
+    pitch = (y2 - y1 + 1) / n
+    rows = []
+    for k in range(n):
+        a, b = y1 + round(k * pitch), y1 + round((k + 1) * pitch) - 1
+        if option_mask(img[a:b + 1, x1:x2 + 1]).any():
+            rows.append((x1, a, x2, b))
+    return rows
 
 
 class SubmenuOption:
@@ -111,7 +124,9 @@ class SubmenuOption:
         box = self.menu
         if box is not None:
             x1, y1, x2, y2 = box
-            self.client.screen.mouse_to(x2 + 40, y1 - 40)
+            cx1, cy1, cx2, cy2 = self.client.get_bbox()
+            x = x2 + 40 if x2 + 40 < cx2 else x1 - 40
+            self.client.screen.mouse_to(x, max(cy1 + 5, y1 - 40))
         if self.tries < MAX_TRIES:
             self.log.warning(f'Submenu {self.option!r} > {self.choice!r}: '
                              f'{message}; trying again')
@@ -144,6 +159,8 @@ class SubmenuOption:
         self.target.update_context_menu()
         menu = self.target.context_menu
         if menu is not None and menu.located and menu.items:
+            # (known from now on: a failure moves the mouse off it)
+            self.menu = tuple(menu.get_bbox())
             imgs = [self.client.get_img_at(i.get_bbox(),
                                            mode=self.client.BGRA)
                     for i in menu.items]
@@ -152,7 +169,6 @@ class SubmenuOption:
             if k is not None:
                 name = read(self.client.ocr, colour_mask(imgs[k], 'orange'))
                 if name_matches(name, self.names):
-                    self.menu = tuple(menu.get_bbox())
                     self.line = tuple(menu.items[k].get_bbox())
                     self.client.screen.mouse_to_object(menu.items[k])
                     self._go('submenu', now)
@@ -198,8 +214,9 @@ class SubmenuOption:
         time.sleep(random.uniform(.1, .25))
         self.client.screen.click_aoi(x1 + 6, y1 + 1, x2 - 6, y2 - 1,
                                      pause_before_click=True)
-        self.log.info(f'Submenu {self.option!r} > {texts[k]!r} on '
-                      f'{self.names[0]!r}')
+        self.log.info(f'Submenu {self.option!r} > {texts[k]!r} at '
+                      f'{(x1, y1, x2, y2)} (submenu {texts}, menu '
+                      f'{self.menu}, option line {self.line})')
         self.state = 'done'
         return True
 

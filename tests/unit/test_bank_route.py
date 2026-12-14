@@ -388,6 +388,20 @@ class TestSubmenu(TestCase):
         self.assertEqual(len(rows), 4)
         self.assertTrue(rows[1][1] <= 90 <= rows[1][3])     # Castle Wars
 
+    def test_games_necklace_lines_cut_at_the_pitch(self):
+        # Games necklace(2) (Castle Wars, 2026-12-14): a title bar above,
+        # five lines whose tails touch ("Barbarian Outpost" / "Corporeal")
+        import os
+        import cv2
+        path = os.path.join(os.path.dirname(__file__), '..', 'fixtures',
+                            'submenu_rub_games.png')
+        img = cv2.cvtColor(cv2.imread(path), cv2.COLOR_BGR2BGRA)
+        box = self.submenu.find_submenu(img, (178, 22, 362, 134))
+        self.assertEqual(box, (47, 71, 173, 146))
+        rows = self.submenu.submenu_lines(img, box)
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(rows[1][1] <= 92 <= rows[1][3])   # Barbarian Outpost
+
     def test_sideways_then_clicks_the_choice(self):
         app = mock.MagicMock()
         client = app.client
@@ -405,7 +419,7 @@ class TestSubmenu(TestCase):
         x, y = client.screen.mouse_to.call_args[0]
         self.assertTrue(49 < x < 169 and 70 <= y <= 84)     # (sideways)
         x1, y1, x2, y2 = client.screen.click_aoi.call_args[0]
-        self.assertTrue(85 <= y1 and y2 <= 96, (y1, y2))
+        self.assertTrue(84 <= y1 and y2 <= 99, (y1, y2))
 
     def test_no_submenu_tries_again_then_fails(self):
         app = mock.MagicMock()

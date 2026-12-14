@@ -25,6 +25,7 @@ from .submenu import SubmenuOption
 from .teleports import Method, name_matches
 
 TAB_SECONDS = 6.0
+READ_FRAMES = 15  # frames for the open inventory's items to be read
 HOVER_FRAMES = 4
 """Frames the mouse rests on a slot for its mouse-over text to show."""
 LAND_SECONDS = 10.0
@@ -44,6 +45,8 @@ class ItemTeleport:
         self.since = time.time()
         self.slots: Optional[List] = None
         self.hover_frames = 0
+        self.read_frames = 0
+        self.unsure = False
         self.use: Optional[UseOption] = None
         self.start: Optional[tuple] = None
         self.left_at = 0.0
@@ -76,7 +79,11 @@ class ItemTeleport:
         if (inv.state or '').endswith('selected') and inv.interface.located:
             self.slots = [i for i in inv.interface.icons.values()
                           if i.state not in (None, 'nothing')]
-            self.state = 'find'
+            # an inventory open from the start may not be read yet on the
+            # first frame (vm10 2026-12-14): wait a little for its items
+            self.read_frames += 1
+            if self.slots or self.read_frames > READ_FRAMES:
+                self.state = 'find'
             return None
         if now - self.since > TAB_SECONDS:
             return self._fail('the inventory did not open')
@@ -98,16 +105,36 @@ class ItemTeleport:
                 self.method.choice) if self.method.choice else UseOption(
                 self.app, icon, self.method.option, self.method.item)
             self.start = self._position()
+            self.unsure = False
             self.state = 'using'
             return None
         self.hover_frames += 1
         if self.hover_frames > HOVER_FRAMES:
-            self.slots.pop(0)
+            self.log.info(f'Teleport {self.method.key}: {icon} reads '
+                          f'{self.client.mouse_options.state!r}, not '
+                          f'{self.method.item[0]!r}')
             self.hover_frames = 0
+            if self.method.choice:
+                # mouse text OCR fails over some ground (Castle Wars,
+                # 2026-12-14); the right-click menu names the item on its
+                # own dark background, so let the submenu check it
+                self.use = SubmenuOption(
+                    self.app, icon, self.method.option, self.method.item,
+                    self.method.choice)
+                self.start = self._position()
+                self.unsure = True
+                self.state = 'using'
+                return None
+            self.slots.pop(0)
         return None
 
     def _using(self, now):
         result = self.use.step()
+        if result is False and self.unsure and len(self.slots) > 1:
+            self.slots.pop(0)
+            self.unsure = False
+            self.state = 'find'
+            return None
         if result is False:
             return self._fail(f'could not use {self.method.option!r}')
         if result:
