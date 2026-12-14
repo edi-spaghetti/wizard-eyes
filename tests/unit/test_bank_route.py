@@ -324,7 +324,7 @@ class TestItemTeleport(Base):
 
 
 class TestJewellery(Base):
-    """Jewellery "Rub": a dialogue of destinations, picked by key."""
+    """Jewellery: "Rub >" opens a submenu of destinations."""
 
     def setUp(self):
         super().setUp()
@@ -332,8 +332,8 @@ class TestJewellery(Base):
         inv.state = 'inventory_selected'
         inv.interface.icons = {'0': mock.MagicMock(state='something')}
         self.app.client.mouse_options.state = 'Wear | Ring of dueling(3)'
-        self.use = mock.patch.object(item_teleport, 'UseOption').start()
-        self.use.return_value.step.return_value = True
+        self.sub = mock.patch.object(item_teleport, 'SubmenuOption').start()
+        self.sub.return_value.step.return_value = True
         self.method = Teleports().methods['ring_of_dueling_castle_wars']
 
     def test_usable(self):
@@ -342,32 +342,86 @@ class TestJewellery(Base):
                     'games_necklace_barbarian_outpost',
                     'ring_of_wealth_falador_park'):
             self.assertIn(key, usable)
-        # (a choice with no key to pick it)
-        self.assertNotIn('ring_of_wealth_ge', usable)
 
-    def test_rub_then_key_then_lands(self):
+    def test_worn_ring_of_wealth(self):
+        from wizard_eyes.navigation.banks import make_teleport
+        from wizard_eyes.worn_teleport import WornTeleport
+        tele = make_teleport(
+            self.app, Teleports().methods['ring_of_wealth_falador_park'])
+        self.assertIsInstance(tele, WornTeleport)
+
+    def test_submenu_then_lands(self):
         tele = ItemTeleport(self.app, self.method)
         for _ in range(20):
             self.steps(tele, 1)
             if tele.state == 'leaving':
                 break
-        self.assertEqual(self.use.call_args[0][2], 'Rub')
-        self.app.client.screen.press_key.assert_called_once_with('2')
+        args = self.sub.call_args[0]
+        self.assertEqual((args[2], args[4]), ('Rub', 'Castle Wars'))
         self.pos = (2441, 3092, 0)
         self.assertTrue(self.steps(tele, 10))
-
-    def test_no_key_before_the_dialogue(self):
-        tele = ItemTeleport(self.app, self.method)
-        for _ in range(10):
-            tele.step()     # (no time passes)
-        self.assertEqual(tele.state, 'choosing')
-        self.app.client.screen.press_key.assert_not_called()
 
     def test_wrong_destination_fails(self):
         tele = ItemTeleport(self.app, self.method)
         self.steps(tele, 20)
-        self.pos = (3316, 3236, 0)      # (Emir's Arena: option 1)
+        self.pos = (3316, 3236, 0)      # (Emir's Arena)
         self.assertIs(self.steps(tele, 10), False)
+
+
+class TestSubmenu(TestCase):
+    """On a screenshot of LootGoblin50's "Rub >" on a Ring of dueling(3)
+    (2026-12-14): menu at x 173-353, the submenu to its left."""
+
+    def setUp(self):
+        import os
+        import cv2
+        from wizard_eyes import submenu
+        self.submenu = submenu
+        path = os.path.join(os.path.dirname(__file__), '..', 'fixtures',
+                            'submenu_rub.png')
+        self.img = cv2.cvtColor(cv2.imread(path), cv2.COLOR_BGR2BGRA)
+
+    def test_found_with_its_lines(self):
+        box = self.submenu.find_submenu(self.img, (173, 20, 353, 131))
+        self.assertEqual(box, (49, 69, 169, 129))
+        rows = self.submenu.submenu_lines(self.img, box)
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(rows[1][1] <= 90 <= rows[1][3])     # Castle Wars
+
+    def test_sideways_then_clicks_the_choice(self):
+        app = mock.MagicMock()
+        client = app.client
+        client.get_bbox.return_value = (0, 0, 369, 159)
+        client.get_img_at.side_effect = lambda b, mode=None: \
+            self.img[b[1]:b[3] + 1, b[0]:b[2] + 1]
+        use = self.submenu.SubmenuOption(app, mock.MagicMock(), 'Rub',
+                                         ['Ring of dueling(3)'], 'Castle Wars')
+        use.state, use.menu, use.line = 'submenu', (173, 20, 353, 131), \
+            (176, 70, 352, 84)
+        with mock.patch.object(self.submenu, 'option_text', side_effect=[
+                "Emir's Arena", 'Castle Wars', 'Ferox Enclave',
+                'Fortis Colosseum']):
+            self.assertTrue(use.step())
+        x, y = client.screen.mouse_to.call_args[0]
+        self.assertTrue(49 < x < 169 and 70 <= y <= 84)     # (sideways)
+        x1, y1, x2, y2 = client.screen.click_aoi.call_args[0]
+        self.assertTrue(85 <= y1 and y2 <= 96, (y1, y2))
+
+    def test_no_submenu_tries_again_then_fails(self):
+        app = mock.MagicMock()
+        app.client.get_bbox.return_value = (0, 0, 369, 159)
+        blank = self.img.copy()
+        blank[:, :170] = 0
+        app.client.get_img_at.side_effect = lambda b, mode=None: \
+            blank[b[1]:b[3] + 1, b[0]:b[2] + 1]
+        use = self.submenu.SubmenuOption(app, mock.MagicMock(), 'Rub',
+                                         ['Ring of dueling(3)'], 'Castle Wars')
+        use.state, use.menu, use.line = 'submenu', (173, 20, 353, 131), \
+            (176, 70, 352, 84)
+        use.tries = self.submenu.MAX_TRIES
+        use.since -= 10
+        self.assertIs(use.step(), False)
+        app.client.screen.click_aoi.assert_not_called()
 
 
 class TestFallback(Base):
@@ -391,4 +445,4 @@ class TestFallback(Base):
     def test_fallback_must_be_usable(self):
         with self.assertRaises(ValueError):
             BankTrip(self.app, [], om=mock.MagicMock(), cm=open_field(),
-                     fallback=['ring_of_wealth_ge'])
+                     fallback=['construction_cape_house'])

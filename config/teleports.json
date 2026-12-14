@@ -127,7 +127,6 @@
       ],
       "option": "Rub",
       "choice": "Castle Wars",
-      "hotkey": "2",
       "worn_option": "Castle Wars",
       "slot": "ring",
       "lands": {
@@ -142,7 +141,7 @@
         "source": "as the jewellery box: seen in game landing at (2441, 3092, 0)"
       },
       "cost": "charge",
-      "note": "Crumbles on its last charge. Rub dialogue seen in game 2026-12-14 (LootGoblin50). Order: Emir's Arena, Castle Wars Arena, Ferox Enclave, Fortis Colosseum, Nowhere."
+      "note": "Crumbles on its last charge. Used through the inventory right-click submenu \"Rub >\" (seen 2026-12-14: Emir's Arena, Castle Wars, Ferox Enclave, Fortis Colosseum)."
     },
     "games_necklace_barbarian_outpost": {
       "item": [
@@ -161,7 +160,6 @@
       ],
       "option": "Rub",
       "choice": "Barbarian Outpost",
-      "hotkey": "2",
       "worn_option": "Barbarian Outpost",
       "slot": "neck",
       "lands": {
@@ -176,7 +174,7 @@
         "source": "as the jewellery box: seen in game landing at (2519, 3569, 0)"
       },
       "cost": "charge",
-      "note": "Crumbles on its last charge. Rub dialogue seen in game 2026-12-14 (LootGoblin50). Order: Burthorpe, Barbarian Outpost, Corporeal Beast, Tears of Guthix, Wintertodt Camp (no Nowhere: Esc closes it)."
+      "note": "Crumbles on its last charge. Used through the inventory right-click submenu \"Rub >\" (the Rub dialogue, seen 2026-12-14, lists Burthorpe, Barbarian Outpost, Corporeal Beast, Tears of Guthix, Wintertodt Camp)."
     },
     "games_necklace_wintertodt": {
       "item": [
@@ -195,7 +193,6 @@
       ],
       "option": "Rub",
       "choice": "Wintertodt Camp",
-      "hotkey": "5",
       "worn_option": "Wintertodt Camp",
       "slot": "neck",
       "lands": {
@@ -210,7 +207,7 @@
         "source": "as the jewellery box: seen in game landing at (1624, 3939, 0)"
       },
       "cost": "charge",
-      "note": "Needs Zeah visited once. Crumbles on its last charge. Rub dialogue seen in game 2026-12-14 (LootGoblin50). Order: Burthorpe, Barbarian Outpost, Corporeal Beast, Tears of Guthix, Wintertodt Camp (no Nowhere: Esc closes it)."
+      "note": "Needs Zeah visited once. Crumbles on its last charge. Used through the inventory right-click submenu \"Rub >\" (the Rub dialogue, seen 2026-12-14, lists Burthorpe, Barbarian Outpost, Corporeal Beast, Tears of Guthix, Wintertodt Camp)."
     },
     "ring_of_wealth_falador_park": {
       "item": [
@@ -222,12 +219,10 @@
         "Ring of wealth"
       ],
       "from": [
-        "inventory",
         "worn"
       ],
       "option": "Rub",
       "choice": "Falador Park",
-      "hotkey": "3",
       "worn_option": "Falador Park",
       "slot": "ring",
       "lands": {
@@ -242,7 +237,7 @@
         "source": "as the jewellery box: seen in game landing at (2996, 3377, 0)"
       },
       "cost": "charge",
-      "note": "Uncharged at 0 (not destroyed). Rub dialogue seen in game 2026-12-14: Miscellania, Grand Exchange, Falador Park, Dondakan's Rock, Nowhere."
+      "note": "Worn: the equipment slot's right-click option (like ring_of_wealth_ge). Uncharged at 0 (not destroyed)."
     },
     "strength_cape": {
       "item": [
