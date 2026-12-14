@@ -189,13 +189,14 @@
 <div id="topbar">
   <button class="ico" id="tohome" aria-label="All sections" title="All sections"></button>
   <span id="secico" class="ico plain"></span><span id="sectitle"></span>
+  <span id="topver" class="muted" style="font-size:.75em;margin-left:.4rem"></span>
   <span style="flex:1"></span>
   <button class="ico" id="rotate" aria-label="Rotate" title="Landscape / portrait" style="display:none"></button>
   <button class="ico upd" id="pageupd" aria-label="Update the page" title="A new version of this page: tap to load it" style="display:none"></button>
   <button class="ico upd" id="appupd" aria-label="Update the app" title="A new version of the app: tap to get it" style="display:none"></button>
 </div>
 <nav id="panel" aria-label="Sections"></nav>
-<h1><span id="farmname">Farm</span> <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
+<h1><span id="farmname">Farm</span> <span id="plannerver" class="muted" style="font-size:.45em;font-weight:normal" title="the planner's version"></span> <a id="setuplink" href="/setup" style="font-size:.5em;font-weight:normal;display:none">setup</a></h1>
 <div class="sub">Every VM, the bot living in each and the group it plays in. <span id="updated"></span></div>
 <div id="phonebar" class="card" style="display:none">You're on the planner from your phone.
   <a href="/app/planner.apk">Get the Android app</a> (allow installs from your browser when asked), then
@@ -750,6 +751,9 @@ function drawFarm(o) {
   const now = o.now;
   window.lastO = o;
   document.getElementById('farmname').textContent = o.farm || 'Farm';
+  // (the planner's own version, user 2026-12-14: which planner this is)
+  document.getElementById('plannerver').textContent = o.planner_version ? 'planner ' + o.planner_version : '';
+  document.getElementById('topver').textContent = o.planner_version || '';
   document.title = o.farm || 'Farm';
   const botOf = Object.fromEntries(o.bots.map(b => [b.vm, b]));
   const roleBy = Object.fromEntries(o.roles.map(r => [r.name, r]));

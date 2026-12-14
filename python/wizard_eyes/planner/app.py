@@ -105,6 +105,25 @@ async def _body(request: Request) -> Any:
 _engine_labels: dict = {}
 
 
+def planner_version() -> str:
+    """The planner's own version (user, 2026-12-14: shown on the page and in
+    the app): its repo's version tag at the commit it runs (the farm repo's,
+    wizard-eyes-farm, once the planner lives there), read once."""
+    global _planner_version
+    if _planner_version is None:
+        from . import versions as versions_mod
+        try:
+            repo = Path(__file__).resolve().parent
+            head = versions_mod._git(repo, 'rev-parse', 'HEAD')
+            _planner_version = versions_mod.label(repo, head)
+        except Exception:
+            _planner_version = '?'
+    return _planner_version
+
+
+_planner_version = None
+
+
 def engine_label(pin: Optional[str]) -> Optional[str]:
     """A group's engine pin as a version (user, 2026-12-14: versions, not
     hashes): a tag as it is, a commit as ``v1.0.0+3 (abc1234)``; looked up
@@ -628,7 +647,8 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     @app.get('/api/health')
     async def health():
         w = app.state.watcher
-        return {'ok': True, 'version': VERSION, 'started': started,
+        return {'ok': True, 'version': VERSION,
+                'planner_version': planner_version(), 'started': started,
                 'farms': [f['name'] for f in await call(store.farms)],
                 'db': store.db_path, 'watching': bool(w),
                 'watch_errors': dict(w.errors) if w else {}}
@@ -637,6 +657,7 @@ def create_app(store: PlannerStore, token: Optional[str] = None,
     async def api_overview():
         o = await call(overview, store)
         o['setup'] = getattr(app.state, 'wizard', None) is not None
+        o['planner_version'] = planner_version()
         lp = app.state.loop
         o['loop'] = None if not lp else {'running': True, 'farms': lp.last}
         o['planner'] = None if not claims else {
