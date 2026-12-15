@@ -30,6 +30,7 @@ from .debug_overlay import DebugOverlay
 from .log_overlay import LogOverlay
 from .script_utils import int_or_str
 from . import login, planner_client, rest, startup_checks
+from . import results as results_mod
 
 import wizard_eyes.consumables
 
@@ -1352,6 +1353,20 @@ class Application(ABC):
     # states the engine sets and leaves itself (a bot's own 'waiting' or
     # 'stuck' stays until the bot changes it)
     ENGINE_PASSING_STATES = ('starting', 'logging_in', 'resting', 'paused')
+
+    def report_results(self, money: Optional[Dict[str, Any]] = None,
+                       skills: Optional[Dict[str, Any]] = None,
+                       targets: Optional[Dict[str, Any]] = None):
+        """What the bot has achieved so far, for the farm's group summary
+        (:mod:`wizard_eyes.results`): any of money, skills, targets; a kind
+        left out keeps what was last reported. Sent with the next
+        heartbeat. A bad shape is logged, not raised."""
+        try:
+            new = results_mod.clean(money, skills, targets)
+        except ValueError as e:
+            self.client.logger.warning(f'Results not reported: {e}')
+            return
+        self.results = {**(getattr(self, 'results', None) or {}), **new}
 
     def report_state(self, state: str, reason: str = '', **numbers) -> bool:
         """Tell the planner what the bot is doing: a state from

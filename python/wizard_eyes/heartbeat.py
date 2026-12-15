@@ -15,7 +15,8 @@ line, a rest it's taking (``resting``: kind and until, see
 :mod:`wizard_eyes.rest`), the next scheduled one (``next_rest``: kind,
 start, until; a farm doesn't plan work with the bot into it), ``banned`` once the login screen said so, and
 ``Application.progress`` (a bot may count whatever it gets done in
-it: the farm's watchdog then also notices one that's alive but stuck), and
+it: the farm's watchdog then also notices one that's alive but stuck),
+``results`` (money, skills, targets: :mod:`wizard_eyes.results`), and
 ``code``: which commit of the engine and of the bot's repo it runs (the
 ``code.local.json`` a deploy leaves in each repo; see :func:`running_code`).
 
@@ -119,6 +120,10 @@ def snapshot(app) -> Dict[str, Any]:
     progress = getattr(app, 'progress', None)
     if progress is not None:
         beat['progress'] = progress
+    results = getattr(app, 'results', None)
+    if results:
+        # money / skills / targets (wizard_eyes.results)
+        beat['results'] = results
     chores = getattr(app, 'chores', None)
     if chores is not None and getattr(chores, 'every', None):
         # (the planner answers with when each is due: wizard_eyes.chores)
