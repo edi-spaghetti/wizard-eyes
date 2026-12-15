@@ -22,12 +22,19 @@ that follows must already be answered "No, don't ask again" (done by hand,
 once per account; LootGoblin50 on 2026-11-26). Otherwise the question waits
 unanswered, nothing lands, and the cast fails after ``LAND_SECONDS``.
 
-Expectations: the menu opens after the spell is clicked; scrolling shows the
-emblem before the list ends; the position jumps within ``LAND_SECONDS`` (of
-the click, or of the last continue), to near the method's landing point.
-Anything else fails (never retried).
+The menu's layout is known (``config/minigames.json``: every minigame's place
+in the list, the row pitch, the scroll bar): the list isn't scrolled through
+looking for the emblem. The scroll bar's thumb is read to know how far down
+the list is, then dragged straight to where the minigame's row sits in the
+middle of the view (user, 2026-12-15).
+
+Expectations: the menu opens after the spell is clicked; the emblem is where
+the layout and the thumb say (after at most ``MAX_DRAGS`` drags); the position
+jumps within ``LAND_SECONDS`` (of the click, or of the last continue), to near
+the method's landing point. Anything else fails (never retried).
 """
 import json
+import random
 import time
 from pathlib import Path
 from typing import Optional, Tuple
@@ -47,8 +54,12 @@ MAGIC_TAB = 3
 """Tabs to the right of the inventory tab."""
 MENU_SECONDS = 4.0
 SCROLL_SECONDS = 0.7
-MAX_SCROLLS = 25
-SCROLL = -120
+"""For the menu to settle (opening / a drag)."""
+MAX_DRAGS = 2
+THUMB_GREY = 50
+"""The scroll bar's thumb is lighter than this, its track darker."""
+SLACK = 6
+"""Pixels either way the emblem may be from where the layout says."""
 LAND_SECONDS = 25.0
 """The cast takes 11-15s."""
 SETTLE_SECONDS = 1.5
@@ -58,13 +69,98 @@ CONTINUE_SECONDS = 2.0
 """Between presses, for the dialogue to go."""
 
 # relative to the menu title's top left
-LIST = (-208, 25, 268, 314)
+LIST = (-208, 25, 268, 317)
 """The scrolling part of the menu (x1, y1, x2, y2)."""
+LAYOUT_PATH = Path('config') / 'minigames.json'
 TILE = (-7, -4, 218, 68)
 """A minigame's tile, relative to its emblem's top left."""
 LOCKED_PIXELS = 15
 
 _templates = {}
+
+
+class MenuLayout:
+    """Where each minigame is in the menu (``config/minigames.json``).
+    Positions are relative to the title's top left, the list at the top."""
+
+    def __init__(self, data: dict):
+        self.order = list(data['order'])
+        self.columns = int(data['columns'])
+        self.pitch = int(data['row_pitch'])
+        self.emblem_x = list(data['emblem_x'])
+        self.emblem_y = int(data['emblem_y'])
+        self.view_top = int(data['view_top'])
+        self.view_height = int(data['view_height'])
+        self.pad = int(data['content_pad'])
+        self.bar_x = int(data['scrollbar_x'])
+        self.track_top = int(data['track_top'])
+        self.track_height = int(data['track_height'])
+
+    @classmethod
+    def load(cls, path=None) -> 'MenuLayout':
+        path = Path(path) if path else Path(get_root()) / LAYOUT_PATH
+        return cls(json.loads(path.read_text(encoding='utf8')))
+
+    def place(self, name: str) -> Tuple[int, int]:
+        """(row, column) of a minigame."""
+        i = self.order.index(name)
+        return i // self.columns, i % self.columns
+
+    @property
+    def rows(self) -> int:
+        return -(-len(self.order) // self.columns)
+
+    @property
+    def max_scroll(self) -> int:
+        return max(0, self.rows * self.pitch + self.pad - self.view_height)
+
+    def emblem_at(self, name: str, scroll: int) -> Tuple[int, int]:
+        """The emblem's top left (relative to the title) at ``scroll``."""
+        row, col = self.place(name)
+        return (self.emblem_x[col],
+                self.emblem_y + row * self.pitch - scroll)
+
+    def target(self, name: str) -> int:
+        """The scroll that puts the minigame's row in the middle of the
+        view."""
+        row, _ = self.place(name)
+        middle = self.pad + row * self.pitch + (self.pitch - 10) // 2
+        return min(self.max_scroll, max(0, middle - self.view_height // 2))
+
+    def thumb(self, img, tx: int, ty: int) -> Optional[Tuple[int, int]]:
+        """(top, height) of the scroll bar's thumb in a grey image, or None
+        (no thumb: the whole list shows)."""
+        x, y1 = tx + self.bar_x, ty + self.track_top
+        y2 = y1 + self.track_height
+        if img is None or x + 2 > img.shape[1] or y2 > img.shape[0] or \
+                x < 2 or y1 < 0:
+            return None
+        light = numpy.median(img[y1:y2, x - 2:x + 3], axis=1) > THUMB_GREY
+        best, run = None, None
+        for i, on in enumerate(light):
+            if on and run is None:
+                run = i
+            if run is not None and (not on or i == len(light) - 1):
+                end = i + 1 if on else i
+                if best is None or end - run > best[1]:
+                    best = (run, end - run)
+                run = None
+        if best is None or best[1] < 10:
+            return None
+        return y1 + best[0], best[1]
+
+    def scroll_of(self, top: int, height: int, ty: int) -> int:
+        """How far down the list is, from the thumb's top."""
+        travel = self.track_height - height
+        if travel <= 0:
+            return 0
+        return round((top - ty - self.track_top) * self.max_scroll / travel)
+
+    def thumb_move(self, height: int, by: int) -> int:
+        """Pixels to drag the thumb to scroll ``by`` more."""
+        if not self.max_scroll:
+            return 0
+        return round(by * (self.track_height - height) / self.max_scroll)
 
 
 def load_template(name: str) -> numpy.ndarray:
@@ -119,9 +215,14 @@ class Cooldowns:
 class MinigameTeleport:
 
     def __init__(self, app, method: Method,
-                 cooldowns: Optional[Cooldowns] = None):
+                 cooldowns: Optional[Cooldowns] = None,
+                 layout: Optional[MenuLayout] = None):
         if not method.minigame:
             raise ValueError(f'{method.key}: not a minigame teleport')
+        self.layout = layout or MenuLayout.load()
+        if method.minigame not in self.layout.order:
+            raise ValueError(f'{method.key}: {method.minigame} is not in '
+                             f'{LAYOUT_PATH}')
         self.app = app
         self.client = app.client
         self.method = method
@@ -129,11 +230,8 @@ class MinigameTeleport:
             getattr(self.client, 'title', '')))
         self.state = 'tab'
         self.since = time.time()
-        self.scrolls = 0
+        self.drags = 0
         self.tab_clicks = 0
-        self.over_list = False
-        self.unchanged = 0
-        self.last_list: Optional[numpy.ndarray] = None
         self.start: Optional[tuple] = None
         self.left_at = 0.0
         self.continues = 0
@@ -227,9 +325,20 @@ class MinigameTeleport:
         x1, y1, x2, y2 = (tx + LIST[0], ty + LIST[1],
                           tx + LIST[2], ty + LIST[3])
         listing = img[y1:y2, x1:x2]
-        at = locate(listing, self.method.minigame)
+        lay, name = self.layout, self.method.minigame
+        thumb = lay.thumb(img, tx, ty)
+        scroll = 0 if thumb is None else lay.scroll_of(*thumb, ty)
+        dx, dy = lay.emblem_at(name, scroll)
+        tpl = load_template(name)
+        th, tw = tpl.shape[:2]
+        # where the layout says, give or take a few pixels, inside the view
+        wx1, wy1 = max(x1, tx + dx - SLACK), max(y1, ty + dy - SLACK)
+        wx2 = min(x2, tx + dx + tw + SLACK)
+        wy2 = min(y2, ty + dy + th + SLACK)
+        at = locate(img[wy1:wy2, wx1:wx2], name) \
+            if wy2 - wy1 >= th and wx2 - wx1 >= tw else None
         if at is not None:
-            ex, ey = at[0] + x1, at[1] + y1
+            ex, ey = at[0] + wx1, at[1] + wy1
             tile = self.client.original_img[
                 max(y1, ey + TILE[1]):min(y2, ey + TILE[3]),
                 ex + TILE[0]:ex + TILE[2]]
@@ -237,32 +346,44 @@ class MinigameTeleport:
                 self.client.screen.press_key('esc')
                 return self._fail('not unlocked on this account')
             self.start = self._position()
-            self._click(ex + 6, ey + 6, ex + TILE[2] - 12, ey + 56)
+            self._click(ex + 6, ey + 6, ex + TILE[2] - 12,
+                        min(ey + 56, y2 - 2))
             self.log.info(f'Teleport {self.method.key}: casting from '
                           f'{self.start}')
             self._go('leaving')
             return None
-        if not self.over_list:
-            # the gap between the two columns: nothing highlights there. The
-            # game needs a moment to notice the mouse before it'll scroll
-            ox, oy = self.client.get_bbox()[:2]
-            self.client.screen.mouse_to(ox + tx + 31, oy + ty + 150)
-            self.over_list = True
-            self.since = now
-            return None
-        same = self.last_list is not None and \
-            self.last_list.shape == listing.shape and \
-            numpy.array_equal(self.last_list, listing)
-        self.unchanged = self.unchanged + 1 if same else 0
-        if self.scrolls >= MAX_SCROLLS or self.unchanged >= 2:
+        target = lay.target(name)
+        if thumb is None or self.drags >= MAX_DRAGS:
             self._save_debug(listing)
             self.client.screen.press_key('esc')
-            return self._fail(f'not in the menu ({self.scrolls} scrolls)')
-        self.last_list = listing.copy()
-        pyautogui.scroll(SCROLL)
-        self.scrolls += 1
+            return self._fail(
+                f'not where the layout says (scroll {scroll}, wanted '
+                f'{target}, {self.drags} drags' + (
+                    ', no scroll bar)' if thumb is None else ')'))
+        top, height = thumb
+        move = lay.thumb_move(height, target - scroll)
+        x = tx + lay.bar_x
+        y = top + height // 2
+        self.log.info(f'Teleport {self.method.key}: dragging the scroll bar '
+                      f'{move:+d} px (scroll {scroll} -> {target})')
+        self._drag(x, y, y + move)
+        self.drags += 1
         self.since = now
         return None
+
+    def _drag(self, x: int, y1: int, y2: int):
+        """Drag (client image coordinates) from (x, y1) to (x, y2)."""
+        ox, oy = self.client.get_bbox()[:2]
+        screen = self.client.screen
+        screen.mouse_to(ox + x + random.randint(-1, 1),
+                        oy + y1 + random.randint(-3, 3))
+        time.sleep(random.uniform(0.08, 0.15))
+        pyautogui.mouseDown()
+        time.sleep(random.uniform(0.08, 0.15))
+        pyautogui.moveTo(ox + x + random.randint(-2, 2), oy + y2,
+                         duration=random.uniform(0.2, 0.35))
+        time.sleep(random.uniform(0.05, 0.1))
+        pyautogui.mouseUp()
 
     def _save_debug(self, listing):
         """What the menu showed when the minigame wasn't found (the client's
