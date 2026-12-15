@@ -1,0 +1,26 @@
+{
+  "_comment": "The Minigame Teleport menu (wizard_eyes.minigame_teleport). order: every minigame in the menu, left to right, top to bottom (template names, data/minigames/<name>.npy); 2 to a row. Positions are client image pixels from the top left of the menu's title template, with the list scrolled to the top; measured on vm10 2026-12-15 (fixed-size client).",
+  "order": [
+    "barbarian_assault", "blast_furnace",
+    "bounty_hunter", "burthorpe_games_room",
+    "castle_wars", "clan_wars",
+    "fishing_trawler", "giants_foundry",
+    "guardians_of_the_rift", "last_man_standing",
+    "mage_training_arena", "mastering_mixology",
+    "nightmare_zone", "pest_control",
+    "rat_pits", "shades_of_mortton",
+    "sorceresss_garden", "soul_wars",
+    "tithe_farm", "trouble_brewing",
+    "tzhaar_fight_pit"
+  ],
+  "columns": 2,
+  "row_pitch": 82,
+  "emblem_x": [-193, 43],
+  "emblem_y": 40,
+  "view_top": 25,
+  "view_height": 292,
+  "content_pad": 11,
+  "scrollbar_x": 279,
+  "track_top": 43,
+  "track_height": 257
+}
