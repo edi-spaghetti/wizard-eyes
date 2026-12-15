@@ -60,6 +60,9 @@ THUMB_GREY = 50
 """The scroll bar's thumb is lighter than this, its track darker."""
 SLACK = 6
 """Pixels either way the emblem may be from where the layout says."""
+DRAG_JITTER = 14
+"""List pixels either way a drag ends from the exact spot (about 4 pixels of
+thumb), so it isn't the same every time; never so far the row is cut off."""
 LAND_SECONDS = 25.0
 """The cast takes 11-15s."""
 SETTLE_SECONDS = 1.5
@@ -126,6 +129,14 @@ class MenuLayout:
         row, _ = self.place(name)
         middle = self.pad + row * self.pitch + (self.pitch - 10) // 2
         return min(self.max_scroll, max(0, middle - self.view_height // 2))
+
+    def showing(self, name: str, tile: int = 72) -> Tuple[int, int]:
+        """The scrolls (lowest, highest) with the minigame's whole row in the
+        view."""
+        row, _ = self.place(name)
+        top = self.pad + row * self.pitch
+        lo = max(0, top + tile - self.view_height)
+        return lo, min(self.max_scroll, top)
 
     def thumb(self, img, tx: int, ty: int) -> Optional[Tuple[int, int]]:
         """(top, height) of the scroll bar's thumb in a grey image, or None
@@ -361,7 +372,10 @@ class MinigameTeleport:
                 f'{target}, {self.drags} drags' + (
                     ', no scroll bar)' if thumb is None else ')'))
         top, height = thumb
-        move = lay.thumb_move(height, target - scroll)
+        lo, hi = lay.showing(name)
+        aim = min(hi, max(lo, target + random.randint(-DRAG_JITTER,
+                                                      DRAG_JITTER)))
+        move = lay.thumb_move(height, aim - scroll)
         x = tx + lay.bar_x
         y = top + height // 2
         self.log.info(f'Teleport {self.method.key}: dragging the scroll bar '

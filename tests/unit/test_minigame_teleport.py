@@ -156,7 +156,7 @@ class TestMinigameTeleport(TestCase):
                                delta=3)
         self.assertAlmostEqual(end[1] - self.TITLE[1] - lay.track_top - 40,
                                lay.thumb_move(80, lay.target('soul_wars')),
-                               delta=1)
+                               delta=5)
         self.draw_menu(lay.target('soul_wars'))
         self.steps(3)
         self.assertEqual(self.tele.state, 'leaving')
@@ -238,8 +238,13 @@ class TestMenuLayout(TestCase):
         for name in lay.order:
             t = lay.target(name)
             self.assertTrue(0 <= t <= lay.max_scroll)
-            _, y = lay.emblem_at(name, t)
-            self.assertGreaterEqual(y, lay.view_top, name)
-            self.assertLessEqual(y + 72, lay.view_top + lay.view_height, name)
+            # (and anywhere a drag's jitter may end)
+            lo, hi = lay.showing(name)
+            self.assertTrue(lo <= t <= hi, name)
+            for s in (t, lo, hi):
+                _, y = lay.emblem_at(name, s)       # (the tile: 4 above)
+                self.assertGreaterEqual(y - 4, lay.view_top, name)
+                self.assertLessEqual(y - 4 + 72,
+                                     lay.view_top + lay.view_height, name)
         self.assertEqual(lay.place('nightmare_zone'), (6, 0))
         self.assertEqual(lay.place('pest_control'), (6, 1))
