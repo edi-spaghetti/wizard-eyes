@@ -255,6 +255,7 @@ class MinigameTeleport:
             numpy.array_equal(self.last_list, listing)
         self.unchanged = self.unchanged + 1 if same else 0
         if self.scrolls >= MAX_SCROLLS or self.unchanged >= 2:
+            self._save_debug(listing)
             self.client.screen.press_key('esc')
             return self._fail(f'not in the menu ({self.scrolls} scrolls)')
         self.last_list = listing.copy()
@@ -262,6 +263,21 @@ class MinigameTeleport:
         self.scrolls += 1
         self.since = now
         return None
+
+    def _save_debug(self, listing):
+        """What the menu showed when the minigame wasn't found (the client's
+        own image), for a look afterwards: ``data/debug/``."""
+        try:
+            d = Path(get_root()) / 'data' / 'debug'
+            d.mkdir(parents=True, exist_ok=True)
+            stem = (f'minigame_{self.method.minigame}_'
+                    f'{time.strftime("%Y%m%d-%H%M%S")}')
+            cv2.imwrite(str(d / f'{stem}_list.png'), listing)
+            cv2.imwrite(str(d / f'{stem}_client.png'),
+                        self.client.original_img)
+            self.log.info(f'Teleport {self.method.key}: saved {d / stem}_*.png')
+        except Exception as e:     # (never in the way of the teleport)
+            self.log.warning(f'Teleport {self.method.key}: no debug image: {e}')
 
     def _continue_showing(self) -> bool:
         """"Click here to continue" in the chat box (bottom left)."""
