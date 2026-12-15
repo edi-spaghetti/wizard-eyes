@@ -57,6 +57,16 @@ class TestBoxes(unittest.TestCase):
         img[40:152, 268:270] = (40, 90, 30)         # no right edge
         self.assertEqual(gt.find_boxes(img, AREA), [])
 
+    def test_edge_colour_everywhere_stops_in_time(self):
+        # (vm12, 2026-12-15: the Grand Exchange's floor, a 17 minute search)
+        import time
+        mask = numpy.zeros((700, 860), bool)
+        mask[:, ::7] = True                          # 120 column runs
+        mask[::5, :] = True
+        t = time.monotonic()
+        gt.boxes_in(mask, 0.3)
+        self.assertLess(time.monotonic() - t, 2.0)
+
     def test_still_there(self):
         img = scene(wall=True)
         self.assertTrue(gt.box_still_there(img, (12, 40, 270, 152)))
@@ -84,6 +94,34 @@ class TestReader(unittest.TestCase):
         g.read(blank)
         g.read(blank)
         self.assertEqual(len(searched), 1)                   # (not every frame)
+
+    def test_found_by_the_word_read_there_first(self):
+        # (no panel edge search while the line found by the word still reads)
+        g = gt.GridText(ocr=None)
+        g.line = (10, 10, 200, 40)
+        g._read_line = lambda im: (3164, 3486, 0)
+        with unittest.mock.patch.object(gt, 'find_boxes') as fb:
+            self.assertEqual(g.read(scene()), (3164, 3486, 0))
+        fb.assert_not_called()
+
+    def test_a_search_out_of_time_waits_and_the_word_is_tried(self):
+        g = gt.GridText(ocr=None)
+        tried = []
+        g._read_by_word = lambda im: tried.append(1) or (3164, 3486, 0)
+
+        def slow(img, area):
+            import time
+            time.sleep(gt.SEARCH_BUDGET + 0.05)
+            return [(0, 0, 100, 50)]                 # (a wrong box)
+        g._vote = lambda crop, h: None
+        with unittest.mock.patch.object(gt, 'SEARCH_BUDGET', 0.05), \
+                unittest.mock.patch.object(gt, 'find_boxes', side_effect=slow) as fb:
+            self.assertEqual(g.read(scene()), (3164, 3486, 0))
+            g.line = None
+            g.word_search_at = 0.0
+            g.read(scene())
+        self.assertEqual(fb.call_count, 1)           # (not again straight away)
+        self.assertEqual(len(tried), 2)
 
 
 class TestGaugeByProfile(unittest.TestCase):

@@ -66,6 +66,12 @@ BORDER_TOLERANCE = 14
 62-78) on vm12 and vm15 (2026-12-14)."""
 MIN_BOX_HEIGHT = 30
 MIN_BOX_WIDTH = 60
+SEARCH_BUDGET = 1.0
+"""Seconds a search for panels may take at most: where the game itself is
+the edge colour all over (vm12, 2026-12-15: the Grand Exchange's floor,
+1,725 column runs) pairing every run with every other took over 17 minutes;
+past this the search stops with what it found (left to right, so the panels
+at the left first)."""
 EDGE_SHARE = 0.85
 """Share of an edge's pixels that must be edge-coloured (the game seen
 through a panel can look like its edge in places: only a closed rectangle
@@ -179,7 +185,7 @@ def _thin(mask, lx, top, rx, bottom) -> bool:
             and mask[t:t + 3, l_:r].mean() <= INSIDE_SHARE and mask[b - 2:b + 1, l_:r].mean() <= INSIDE_SHARE)
 
 
-def _close(mask, full, o1, lx, rx):
+def _close(mask, full, o1, lx, rx, stop=None):
     """(top, bottom) rows closing the left / right edges into a panel: a
     full row where the edges start, and the first full row under it with
     see-through between (rows of the game's own edge colour under the
@@ -187,6 +193,8 @@ def _close(mask, full, o1, lx, rx):
     full = [int(y) for y in full]
     for top in (y for y in full if y <= o1 + SLACK):
         for bottom in (y for y in full if y - top >= MIN_BOX_HEIGHT):
+            if stop is not None and time.monotonic() > stop:
+                return None
             if _thin(mask, lx, top, rx, bottom):
                 return top, bottom
     return None
@@ -209,7 +217,7 @@ def _exact(mask, lx, top, rx, bottom) -> BBox:
     return x1, y1, x2, y2
 
 
-def boxes_in(mask: numpy.ndarray) -> List[BBox]:
+def boxes_in(mask: numpy.ndarray, budget: float = SEARCH_BUDGET) -> List[BBox]:
     """Closed rectangles of edge colour in a mask, top to bottom: a left
     and a right edge (long vertical runs) joined by a top and a bottom edge
     (rows edge-coloured from one to the other). The game seen through a
@@ -220,10 +228,15 @@ def boxes_in(mask: numpy.ndarray) -> List[BBox]:
     cum = numpy.hstack([numpy.zeros((h, 1), numpy.int32), rows.cumsum(axis=1, dtype=numpy.int32)])
     cols = _col_runs(_thick(mask, 1), MIN_BOX_HEIGHT)
     found = []
+    stop = time.monotonic() + budget
     for i, (lx, ly1, ly2) in enumerate(cols):
+        if time.monotonic() > stop:
+            break
         for rx, ry1, ry2 in cols[i + 1:]:
             if rx - lx < MIN_BOX_WIDTH:
                 continue
+            if time.monotonic() > stop:
+                break
             o1, o2 = max(ly1, ry1), min(ly2, ry2)
             if o2 - o1 < MIN_BOX_HEIGHT:
                 continue
@@ -232,7 +245,7 @@ def boxes_in(mask: numpy.ndarray) -> List[BBox]:
             full = ys[(cum[ys, b] - cum[ys, a]) >= EDGE_SHARE * (b - a)]
             if len(full) < 2:
                 continue
-            box = _close(mask, full, o1, lx, rx)
+            box = _close(mask, full, o1, lx, rx, stop)
             if box is None:
                 continue
             top, bottom = box
@@ -318,6 +331,9 @@ class GridText:
         self.box: Optional[BBox] = None
         """That panel, while its edges are still there (no search)."""
         self.word_search_at = 0.0
+        # (no new search for panel edges before then: the last one ran out
+        # of time, the game behind being the edge colour all over)
+        self.box_search_after = 0.0
 
     def _ocr(self, img: numpy.ndarray, psm: int, whitelist: str = ''):
         from PIL import Image
@@ -378,10 +394,22 @@ class GridText:
             if tile is not None:
                 return tile
         self.box = None
+        if self.line is not None:
+            # (found by the word last time: cheap to read there again)
+            tile = self._read_line(img)
+            if tile is not None:
+                return tile
         h, w = img.shape[:2]
         area = (int(self.search[0] * w), int(self.search[1] * h),
                 int(self.search[2] * w), int(self.search[3] * h))
-        boxes = find_boxes(img, area)
+        boxes = []
+        now = time.monotonic()
+        if now >= self.box_search_after:
+            boxes = find_boxes(img, area)
+            if time.monotonic() - now >= SEARCH_BUDGET:
+                # (vm12, 2026-12-15, the Grand Exchange: the floor and the
+                # panel's inside both the edge colour; the word finds it)
+                self.box_search_after = time.monotonic() + WORD_SEARCH_EVERY
         if boxes:
             # the panel it was in last time first
             if self.box_top is not None:
@@ -396,7 +424,6 @@ class GridText:
                     self.box = box
                     self.line = None
                     return tile
-            return None
         if self.line is None:
             # (no panel edges: the slow search for the word, now and then)
             now = time.monotonic()
