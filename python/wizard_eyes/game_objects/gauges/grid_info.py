@@ -136,9 +136,9 @@ class GridInfo(Locatable):
         self._text = None
 
     def stretched_reader(self):
-        """The stretched-mode reader (``grid_text.GridText``): the panel
-        found by its closed edge, its first line read with the font's glyphs
-        or tesseract. Made for a client whose profile is stretched."""
+        """The stretched-mode reader (``grid_text.GridText``): the panel's
+        first line found by its writing ("Tile ..."), read with the font's
+        glyphs or tesseract. Made for a client whose profile is stretched."""
         if self._text is None and self.client.ocr is not None:
             import os
             from ...file_path_utils import get_root
@@ -155,7 +155,7 @@ class GridInfo(Locatable):
         self.elements = []
         if self._text is not None:
             self._text.line = None
-            self._text.box = None
+            self._text.word_search_at = 0.0
 
     def _update_stretched(self):
         reader = self.stretched_reader()
@@ -164,7 +164,7 @@ class GridInfo(Locatable):
             self.located = False
             return
         tile = reader.read(img)
-        self.located = reader.box is not None or reader.line is not None
+        self.located = reader.line is not None
         self.tile.set_state('' if tile is None else '%d,%d,%d' % tile)
 
     def update(self):

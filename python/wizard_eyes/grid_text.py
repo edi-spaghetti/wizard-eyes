@@ -8,7 +8,7 @@ client once, then reads just that line with tesseract every time.
 """
 import re
 import time
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 import cv2
 import numpy
@@ -58,252 +58,9 @@ GLYPH_DISTANCE = 5.0
 """A glyph read whose worst character is farther than this from every
 reference falls back to tesseract (left-one-out tests: right reads <= 2.7,
 wrong ones >= 8)."""
-BORDER_BGR = (51, 63, 73)
-"""RuneLite's overlay panels have an opaque edge in this colour (as drawn
-in vm9's stretched client); the inside is see-through."""
-BORDER_TOLERANCE = 14
-"""Stretched Mode smooths the 2 px edge into a few shades: (43-55, 54-67,
-62-78) on vm12 and vm15 (2026-12-14)."""
-MIN_BOX_HEIGHT = 30
-MIN_BOX_WIDTH = 60
-SEARCH_BUDGET = 1.0
-"""Seconds a search for panels may take at most: where the game itself is
-the edge colour all over (vm12, 2026-12-15: the Grand Exchange's floor,
-1,725 column runs) pairing every run with every other took over 17 minutes;
-past this the search stops with what it found (left to right, so the panels
-at the left first)."""
-EDGE_SHARE = 0.85
-"""Share of an edge's pixels that must be edge-coloured (the game seen
-through a panel can look like its edge in places: only a closed rectangle
-counts)."""
-SLACK = 3
-MAX_EDGE = 9
-"""Thickest a smoothed 2 px edge is drawn (vm15: 6 rows)."""
-INSIDE_SHARE = 0.9
-"""Most share of edge colour just inside an edge (vm12: about 0.3, vm15 up
-to 0.84 where the game behind the panel is dark grey)."""
-"""Pixels the ends of the top / bottom edges may differ by (smoothing)."""
-TEXT_SPREAD = 30
-"""The writing is grey-white (vm12: 198, 203, 204); the game seen through
-the panel's dark fill is never that bright and grey at once."""
-WORD_SEARCH_EVERY = 30.0
-"""Seconds between searches of the whole area for the word "Tile" (slow:
-10-16 s on vm12) when no panel edges are found."""
-EDGE = 5
-"""Pixels to step inside the outer edge (2 px, stretched and smoothed)."""
-
-
-def border_mask(img: numpy.ndarray) -> numpy.ndarray:
-    diff = numpy.abs(img[..., :3].astype(numpy.int16)
-                     - numpy.array(BORDER_BGR, dtype=numpy.int16))
-    return (diff <= BORDER_TOLERANCE).all(axis=2)
-
-
-def runs(flags: numpy.ndarray, min_length: int):
-    """(start, end) of each run of True at least ``min_length`` long."""
-    out, start = [], None
-    for i, f in enumerate(list(flags) + [False]):
-        if f and start is None:
-            start = i
-        elif not f and start is not None:
-            if i - start >= min_length:
-                out.append((start, i))
-            start = None
-    return out
-
-
-def _thick(mask: numpy.ndarray, axis: int) -> numpy.ndarray:
-    """mask OR'd with itself moved 1 and 2 px along ``axis``: a smoothed
-    2 px edge is a few rows / columns that are each only partly edge
-    coloured."""
-    out = mask.copy()
-    for k in (1, 2):
-        if axis == 0:
-            out[:-k] |= mask[k:]
-        else:
-            out[:, :-k] |= mask[:, k:]
-    return out
-
-
-def _col_runs(mask: numpy.ndarray, min_length: int):
-    """(x, y1, y2) of each vertical run of True at least ``min_length``; of
-    neighbouring columns with about the same run only the leftmost."""
-    m = mask.astype(numpy.int8)
-    pad = numpy.zeros((1, m.shape[1]), numpy.int8)
-    d = numpy.diff(numpy.vstack([pad, m, pad]), axis=0)
-    out = []
-    for x in numpy.flatnonzero((d != 0).any(axis=0)):
-        starts = numpy.flatnonzero(d[:, x] == 1)
-        ends = numpy.flatnonzero(d[:, x] == -1)
-        for y1, y2 in zip(starts, ends):
-            if y2 - y1 >= min_length:
-                out.append((int(x), int(y1), int(y2)))
-    kept = []
-    for r in sorted(out):
-        if any(r[0] - k[0] <= SLACK and abs(r[1] - k[1]) <= SLACK and abs(r[2] - k[2]) <= SLACK
-               for k in kept[-6:]):
-            continue
-        kept.append(r)
-    return kept
-
-
-def _edge(mask: numpy.ndarray, y1: int, y2: int, x1: int, x2: int) -> bool:
-    """Some row (or column) of the band [y1:y2, x1:x2] is edge-coloured
-    along its length."""
-    band = mask[max(0, y1):y2, max(0, x1):x2]
-    if band.size == 0:
-        return False
-    tall = band.shape[0] >= band.shape[1]
-    share = band.mean(axis=0 if tall else 1)
-    return bool(share.max() >= EDGE_SHARE)
-
-
-def _thin(mask, lx, top, rx, bottom) -> bool:
-    """An edge is thin: past its few rows / columns (smoothing makes it 2-6
-    px) the panel is see-through, never solidly the edge colour (a wall
-    beside the panel isn't its edge). The game seen through can match in
-    patches (vm15: up to 0.84), so only nearly solid counts."""
-    if bottom - top < 16 or rx - lx < 20:
-        return False
-
-    def inner(share, start, step):
-        k = start
-        while share(k) >= EDGE_SHARE:
-            k += step
-            if abs(k - start) >= MAX_EDGE:
-                return None         # (too thick for an edge)
-        return k + 2 * step
-    ys = slice(top + 8, bottom - 4)
-    xs = slice(lx + 8, rx - 4)
-    t = inner(lambda y: mask[y, xs].mean(), top, 1)
-    b = inner(lambda y: mask[y, xs].mean(), bottom, -1)
-    l_ = inner(lambda x: mask[ys, x].mean(), lx, 1)
-    r = inner(lambda x: mask[ys, x].mean(), min(rx + 2, mask.shape[1] - 1), -1)
-    if None in (t, b, l_, r) or b - t < 6 or r - l_ < 6:
-        return False
-    return (mask[t:b, l_:l_ + 3].mean() <= INSIDE_SHARE and mask[t:b, r - 2:r + 1].mean() <= INSIDE_SHARE
-            and mask[t:t + 3, l_:r].mean() <= INSIDE_SHARE and mask[b - 2:b + 1, l_:r].mean() <= INSIDE_SHARE)
-
-
-def _close(mask, full, o1, lx, rx, stop=None):
-    """(top, bottom) rows closing the left / right edges into a panel: a
-    full row where the edges start, and the first full row under it with
-    see-through between (rows of the game's own edge colour under the
-    panel don't stretch it)."""
-    full = [int(y) for y in full]
-    for top in (y for y in full if y <= o1 + SLACK):
-        for bottom in (y for y in full if y - top >= MIN_BOX_HEIGHT):
-            if stop is not None and time.monotonic() > stop:
-                return None
-            if _thin(mask, lx, top, rx, bottom):
-                return top, bottom
-    return None
-
-
-def _exact(mask, lx, top, rx, bottom) -> BBox:
-    """The outer corners of a panel found on the thickened mask (which
-    reaches 2 px up / left of the real edge): the outermost rows / columns
-    at least half edge-coloured."""
-    h, w = mask.shape
-    ys = slice(top + 4, max(top + 5, bottom - 2))
-    xs = slice(lx + 4, max(lx + 5, rx))
-
-    def first(cands, share):
-        return next((c for c in cands if share(c) >= 0.5), cands[0])
-    x1 = first(range(lx, min(w, lx + 5)), lambda x: mask[ys, x].mean())
-    x2 = first(range(min(w - 1, rx + 4), rx - 1, -1), lambda x: mask[ys, x].mean()) + 1
-    y1 = first(range(top, min(h, top + 5)), lambda y: mask[y, xs].mean())
-    y2 = first(range(min(h - 1, bottom + 4), bottom - 1, -1), lambda y: mask[y, xs].mean()) + 1
-    return x1, y1, x2, y2
-
-
-def boxes_in(mask: numpy.ndarray, budget: float = SEARCH_BUDGET) -> List[BBox]:
-    """Closed rectangles of edge colour in a mask, top to bottom: a left
-    and a right edge (long vertical runs) joined by a top and a bottom edge
-    (rows edge-coloured from one to the other). The game seen through a
-    panel may match the colour in patches and runs may go on past a
-    corner; a whole rectangle it doesn't make."""
-    h, w = mask.shape
-    rows = _thick(mask, 0)
-    cum = numpy.hstack([numpy.zeros((h, 1), numpy.int32), rows.cumsum(axis=1, dtype=numpy.int32)])
-    cols = _col_runs(_thick(mask, 1), MIN_BOX_HEIGHT)
-    found = []
-    stop = time.monotonic() + budget
-    for i, (lx, ly1, ly2) in enumerate(cols):
-        if time.monotonic() > stop:
-            break
-        for rx, ry1, ry2 in cols[i + 1:]:
-            if rx - lx < MIN_BOX_WIDTH:
-                continue
-            if time.monotonic() > stop:
-                break
-            o1, o2 = max(ly1, ry1), min(ly2, ry2)
-            if o2 - o1 < MIN_BOX_HEIGHT:
-                continue
-            a, b = lx, min(w, rx + 3)
-            ys = numpy.arange(max(0, o1 - SLACK), min(h, o2 + 1))
-            full = ys[(cum[ys, b] - cum[ys, a]) >= EDGE_SHARE * (b - a)]
-            if len(full) < 2:
-                continue
-            box = _close(mask, full, o1, lx, rx, stop)
-            if box is None:
-                continue
-            top, bottom = box
-            found.append(_exact(mask, lx, top, rx, bottom))
-    found.sort(key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), reverse=True)
-    out = []
-    for r in found:
-        # (a rectangle inside or across one already kept: the inner side of
-        # a thick edge, or a patch of the game)
-        if any(r[0] < o[2] and o[0] < r[2] and r[1] < o[3] and o[1] < r[3] for o in out):
-            continue
-        out.append(r)
-    out.sort(key=lambda r: (r[1], r[0]))
-    return out
-
-
-def find_boxes(img: numpy.ndarray, area: BBox):
-    """The overlay panels in ``area`` (client coordinates), as (x1, y1, x2,
-    y2) of their opaque edges, top to bottom.
-
-    A panel is a closed rectangle of its edge colour (user, 2026-12-14: the
-    2 px edge is solid, the inside see-through, so the game behind it can
-    look like the edge in places, but never as a whole rectangle). Only the
-    closed ones count: on vm12 a wall behind the panel made the old
-    left-column search take a 57 x 220 box for the 255 x 110 one."""
-    x1, y1, x2, y2 = area
-    mask = border_mask(img[y1:y2, x1:x2])
-    if not mask.any():
-        return []
-    return [(x1 + a, y1 + b, x1 + c, y1 + d) for a, b, c, d in boxes_in(mask)]
-
-
-def box_still_there(img: numpy.ndarray, box: BBox) -> bool:
-    """The four edges of a panel found before are still where they were
-    (cheap: checked every frame instead of a search)."""
-    x1, y1, x2, y2 = box
-    h, w = img.shape[:2]
-    if x1 < 0 or y1 < 0 or x2 > w or y2 > h:
-        return False
-    mask = border_mask(img[y1:y2, x1:x2])
-    bw, bh = x2 - x1, y2 - y1
-    return (_edge(mask, 0, SLACK + 2, 2, bw - 2) and _edge(mask, bh - SLACK - 2, bh, 2, bw - 2)
-            and _edge(mask, 2, bh - 2, 0, SLACK + 2) and _edge(mask, 2, bh - 2, bw - SLACK - 2, bw))
-
-
-def first_line(img: numpy.ndarray, box: BBox, lowest: int = 120):
-    """(crop, line height) of the first line of writing inside a panel."""
-    x1, y1, x2, y2 = box
-    inner = img[y1 + EDGE:y2 - EDGE, x1 + EDGE:x2 - EDGE]
-    if inner.size == 0:
-        return None, 0
-    rows = white_text(inner, lowest, TEXT_SPREAD).any(axis=1)
-    bands = runs(rows, 6)
-    if not bands:
-        return None, 0
-    top, bottom = bands[0]
-    pad = max(3, (bottom - top) // 3)
-    return inner[max(0, top - pad):bottom + pad], bottom - top + 2 * pad
+WORD_SEARCH_EVERY = 3.0
+"""Seconds between searches of the whole area for the word "Tile" while it
+isn't found (0.25 s each on vm12, 2026-12-16)."""
 
 
 def parse(text: str) -> Optional[Tile]:
@@ -324,16 +81,8 @@ class GridText:
             from .glyphs import GlyphReader
             self.glyphs = GlyphReader(glyphs)
         self.line: Optional[BBox] = None
-        """The "Tile ..." line in client image coordinates, once found
-        (the fallback without panel edges)."""
-        self.box_top: Optional[int] = None
-        """Top of the panel the tile was last read from."""
-        self.box: Optional[BBox] = None
-        """That panel, while its edges are still there (no search)."""
+        """The "Tile ..." line in client image coordinates, once found."""
         self.word_search_at = 0.0
-        # (no new search for panel edges before then: the last one ran out
-        # of time, the game behind being the edge colour all over)
-        self.box_search_after = 0.0
 
     def _ocr(self, img: numpy.ndarray, psm: int, whitelist: str = ''):
         from PIL import Image
@@ -382,67 +131,31 @@ class GridText:
         return False
 
     def read(self, img: numpy.ndarray) -> Optional[Tile]:
-        """Find the panels by their opaque edges (every frame: the grid
-        info panel moves when the ones above it change size) and read the
-        first line of the one that says "Tile". Only the first line: the
-        lines below can wrap (in some regions the Region numbers are
-        listed one under the other). Without panel edges, falls back to
-        searching for the word "Tile"."""
-        if self.box is not None and box_still_there(img, self.box):
-            crop, height = first_line(img, self.box)
-            tile = None if crop is None else self._vote(crop, height)
-            if tile is not None:
-                return tile
-        self.box = None
+        """The tile in the grid info panel's first line, found by its
+        writing: the word "Tile" and the numbers after it (user, 2026-12-16).
+        The white writing stands out on any ground; the panel's edge doesn't
+        (the Grand Exchange's floor is its colour, so is the panel's inside).
+        The line is read where it was found until that fails (the panel moves
+        when the ones above it change size), then looked for again, now and
+        then while it isn't there. A tile is only taken when it reads as one
+        (the pattern, a plausible place), so nothing else confirms it. Only
+        the first line: the lines below can wrap."""
         if self.line is not None:
-            # (found by the word last time: cheap to read there again)
-            tile = self._read_line(img)
-            if tile is not None:
-                return tile
-        h, w = img.shape[:2]
-        area = (int(self.search[0] * w), int(self.search[1] * h),
-                int(self.search[2] * w), int(self.search[3] * h))
-        boxes = []
-        now = time.monotonic()
-        if now >= self.box_search_after:
-            boxes = find_boxes(img, area)
-            if time.monotonic() - now >= SEARCH_BUDGET:
-                # (vm12, 2026-12-15, the Grand Exchange: the floor and the
-                # panel's inside both the edge colour; the word finds it)
-                self.box_search_after = time.monotonic() + WORD_SEARCH_EVERY
-        if boxes:
-            # the panel it was in last time first
-            if self.box_top is not None:
-                boxes.sort(key=lambda b: abs(b[1] - self.box_top))
-            for box in boxes:
-                crop, height = first_line(img, box)
-                if crop is None:
-                    continue
-                tile = self._vote(crop, height)
-                if tile is not None:
-                    self.box_top = box[1]
-                    self.box = box
-                    self.line = None
-                    return tile
-        if self.line is None:
-            # (no panel edges: the slow search for the word, now and then)
-            now = time.monotonic()
-            if now - self.word_search_at < WORD_SEARCH_EVERY:
-                return None
-            self.word_search_at = now
-        return self._read_by_word(img)
-
-    def _read_by_word(self, img: numpy.ndarray) -> Optional[Tile]:
-        """Read the remembered line; if that fails, find the line again
-        and read it once more."""
-        for _ in range(2):
-            if self.line is None and not self.locate(img):
-                return None
             tile = self._read_line(img)
             if tile is not None:
                 return tile
             self.line = None
-        return None
+            self.word_search_at = 0.0       # (moved: look again now)
+        now = time.monotonic()
+        if now - self.word_search_at < WORD_SEARCH_EVERY:
+            return None
+        self.word_search_at = now
+        if not self.locate(img):
+            return None
+        tile = self._read_line(img)
+        if tile is None:
+            self.line = None
+        return tile
 
     def _read_line(self, img: numpy.ndarray) -> Optional[Tile]:
         lx1, ly1, lx2, ly2 = self.line

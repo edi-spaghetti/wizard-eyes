@@ -1,4 +1,4 @@
-"""The grid info panel found by its closed edge (grid_text.find_boxes).
+"""The grid info panel's line found by its writing (grid_text.GridText).
 
     python -m unittest tests.unit.test_grid_text
 """
@@ -33,95 +33,49 @@ def scene(wall=False):
     return img
 
 
-AREA = (0, 0, 405, 560)
-PANEL = (12, 40, 270, 152)
-
-
-def near(case, box, want=PANEL, px=4):
-    """(edge-coloured game right against an edge blurs where it starts)"""
-    case.assertIsNotNone(box)
-    case.assertTrue(all(abs(a - b) <= px for a, b in zip(box, want)), f'{box} is not {want}')
-
-
-class TestBoxes(unittest.TestCase):
-    def test_panel(self):
-        self.assertEqual(gt.find_boxes(scene(), AREA), [(12, 40, 270, 152)])
-
-    def test_edge_coloured_game_around_it(self):
-        boxes = gt.find_boxes(scene(wall=True), AREA)
-        self.assertEqual(len(boxes), 1)
-        near(self, boxes[0])
-
-    def test_no_closed_rectangle(self):
-        img = scene()
-        img[40:152, 268:270] = (40, 90, 30)         # no right edge
-        self.assertEqual(gt.find_boxes(img, AREA), [])
-
-    def test_edge_colour_everywhere_stops_in_time(self):
-        # (vm12, 2026-12-15: the Grand Exchange's floor, a 17 minute search)
-        import time
-        mask = numpy.zeros((700, 860), bool)
-        mask[:, ::7] = True                          # 120 column runs
-        mask[::5, :] = True
-        t = time.monotonic()
-        gt.boxes_in(mask, 0.3)
-        self.assertLess(time.monotonic() - t, 2.0)
-
-    def test_still_there(self):
-        img = scene(wall=True)
-        self.assertTrue(gt.box_still_there(img, (12, 40, 270, 152)))
-        img[30:200, 100:300] = (40, 90, 30)         # a menu over it
-        self.assertFalse(gt.box_still_there(img, (12, 40, 270, 152)))
-
-    def test_first_line_is_the_writing(self):
-        crop, height = gt.first_line(scene(wall=True), (12, 40, 270, 152))
-        self.assertIsNotNone(crop)
-        self.assertLess(height, 40)
-
-
 class TestReader(unittest.TestCase):
-    def test_remembered_panel_and_slow_search_now_and_then(self):
-        g = gt.GridText(ocr=None)
-        g._vote = lambda crop, h: (3002, 3312, 0)
-        img = scene(wall=True)
-        self.assertEqual(g.read(img), (3002, 3312, 0))
-        near(self, g.box)
-        g.find = None
-        self.assertEqual(g.read(img), (3002, 3312, 0))      # (no search)
-        searched = []
-        g._read_by_word = lambda im: searched.append(1)
-        blank = numpy.full_like(img, (40, 90, 30))
-        g.read(blank)
-        g.read(blank)
-        self.assertEqual(len(searched), 1)                   # (not every frame)
+    """The panel's first line found by its writing (user, 2026-12-16), read
+    there until that fails, looked for again now and then."""
 
-    def test_found_by_the_word_read_there_first(self):
-        # (no panel edge search while the line found by the word still reads)
+    def reader(self, reads):
         g = gt.GridText(ocr=None)
-        g.line = (10, 10, 200, 40)
-        g._read_line = lambda im: (3164, 3486, 0)
-        with unittest.mock.patch.object(gt, 'find_boxes') as fb:
-            self.assertEqual(g.read(scene()), (3164, 3486, 0))
-        fb.assert_not_called()
+        found = []
 
-    def test_a_search_out_of_time_waits_and_the_word_is_tried(self):
+        def locate(img):
+            found.append(1)
+            g.line = (13, 101, 298, 131)
+            return True
+        g.locate = locate
+        g._read_line = lambda img: reads.pop(0) if reads else None
+        return g, found
+
+    def test_found_once_then_read_there(self):
+        g, found = self.reader([(3164, 3486, 0), (3165, 3486, 0)])
+        self.assertEqual(g.read(scene()), (3164, 3486, 0))
+        self.assertEqual(g.read(scene()), (3165, 3486, 0))
+        self.assertEqual(len(found), 1)
+
+    def test_moved_looked_for_at_once(self):
+        g, found = self.reader([(3164, 3486, 0), None, (3164, 3487, 0)])
+        g.read(scene())
+        self.assertEqual(g.read(scene()), (3164, 3487, 0))  # (the line moved)
+        self.assertEqual(len(found), 2)
+
+    def test_not_there_looked_for_now_and_then(self):
         g = gt.GridText(ocr=None)
-        tried = []
-        g._read_by_word = lambda im: tried.append(1) or (3164, 3486, 0)
+        looked = []
+        g.locate = lambda img: looked.append(1) and False
+        for _ in range(5):
+            self.assertIsNone(g.read(scene()))
+        self.assertEqual(len(looked), 1)
+        g.word_search_at -= gt.WORD_SEARCH_EVERY
+        g.read(scene())
+        self.assertEqual(len(looked), 2)
 
-        def slow(img, area):
-            import time
-            time.sleep(gt.SEARCH_BUDGET + 0.05)
-            return [(0, 0, 100, 50)]                 # (a wrong box)
-        g._vote = lambda crop, h: None
-        with unittest.mock.patch.object(gt, 'SEARCH_BUDGET', 0.05), \
-                unittest.mock.patch.object(gt, 'find_boxes', side_effect=slow) as fb:
-            self.assertEqual(g.read(scene()), (3164, 3486, 0))
-            g.line = None
-            g.word_search_at = 0.0
-            g.read(scene())
-        self.assertEqual(fb.call_count, 1)           # (not again straight away)
-        self.assertEqual(len(tried), 2)
+    def test_a_line_that_reads_as_no_tile_is_dropped(self):
+        g, found = self.reader([None])
+        self.assertIsNone(g.read(scene()))
+        self.assertIsNone(g.line)
 
 
 class TestGaugeByProfile(unittest.TestCase):
@@ -143,17 +97,18 @@ class TestGaugeByProfile(unittest.TestCase):
         g.tile = tile
         return g
 
-    def test_stretched_reads_by_the_edge(self):
+    def test_stretched_reads_by_the_writing(self):
         g = self.gauge(True)
         reader = gt.GridText(ocr=None)
-        reader._vote = lambda crop, h: (3002, 3312, 0)
+        reader.locate = lambda img: setattr(reader, 'line', (13, 41, 260, 70)) or True
+        reader._read_line = lambda img: (3002, 3312, 0)
         g._text = reader
         g.update()
         self.assertTrue(g.located)
         self.assertEqual(g.tile.coordinates(), (3002, 3312, 0))
         g.relocate()
         self.assertFalse(g.located)
-        self.assertIsNone(reader.box)
+        self.assertIsNone(reader.line)
 
     def test_one_to_one_never_uses_the_edge_reader(self):
         from wizard_eyes.game_objects.gauges.grid_info import GridInfo
