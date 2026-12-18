@@ -30,14 +30,14 @@ class TestResults(unittest.TestCase):
         r = results.clean(targets={'route': {'steps': [
             {'name': "Cook's Assistant", 'estimate': 900, 'done': True},
             {'name': 'Sheep Shearer', 'estimate': 600.0},
-            {'estimate': 30},
+            {'estimate': 30, 'label': 'Magic 20'},
             {'name': 'Rune Mysteries', 'done': True, 'done_at': 1.7e9,
              'took': 1200}]}})['targets']['route']
         self.assertEqual((r['done'], r['total']), (2, 4))
         self.assertEqual(r['steps'], [
             {'name': "Cook's Assistant", 'estimate': 900, 'done': True},
             {'name': 'Sheep Shearer', 'estimate': 600, 'done': False},
-            {'estimate': 30, 'done': False},
+            {'label': 'Magic 20', 'estimate': 30, 'done': False},
             {'name': 'Rune Mysteries', 'done': True, 'done_at': 1_700_000_000,
              'took': 1200}])
         for bad in ({'steps': 5}, {'steps': [5]},

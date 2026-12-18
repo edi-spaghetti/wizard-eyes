@@ -23,7 +23,10 @@ The shapes (any kind left out is kept as last reported):
   names are how the planner knows a step again (none: by its place). A
   bot with its own record of a done step may add ``done_at`` (epoch s)
   and ``took`` (its working time, s): the planner keeps those over its
-  own timing, so steps done before can be filled in.
+  own timing, so steps done before can be filled in. Steps done in one
+  go: the same ``done_at`` on each and the stretch's ``took`` on the
+  first only (kept together, not split). ``label``: a readable title to
+  show (``name`` stays the key).
 """
 from typing import Any, Dict, Optional
 
@@ -92,6 +95,8 @@ def _steps(steps: Any, target: str) -> list:
         step: Dict[str, Any] = {'done': bool(x.get('done'))}
         if x.get('name') is not None:
             step['name'] = _name(x['name'], f'target {target} step')
+        if x.get('label') is not None:
+            step['label'] = _name(x['label'], f'target {target} step label')
         if x.get('estimate') is not None:
             e = _number(x['estimate'], f'target {target} step {i + 1} '
                                        'estimate')
