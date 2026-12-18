@@ -25,6 +25,24 @@ class TestResults(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(bad)):
                 results.clean(**bad)
 
+    def test_steps_with_estimates(self):
+        # (user, 2026-12-18: not all steps take the same time)
+        r = results.clean(targets={'route': {'steps': [
+            {'name': "Cook's Assistant", 'estimate': 900, 'done': True},
+            {'name': 'Sheep Shearer', 'estimate': 600.0},
+            {'estimate': 30}]}})['targets']['route']
+        self.assertEqual((r['done'], r['total']), (1, 3))
+        self.assertEqual(r['steps'], [
+            {'name': "Cook's Assistant", 'estimate': 900, 'done': True},
+            {'name': 'Sheep Shearer', 'estimate': 600, 'done': False},
+            {'estimate': 30, 'done': False}])
+        for bad in ({'steps': 5}, {'steps': [5]},
+                    {'steps': [{'estimate': -1}]},
+                    {'steps': [{'estimate': 'long'}]},
+                    {'steps': [{}] * (results.MAX_STEPS + 1)}):
+            with self.assertRaises(ValueError, msg=str(bad)[:60]):
+                results.clean(targets={'t': bad})
+
     def test_reported_and_sent(self):
         warned = []
         app = NS(client=NS(logger=NS(warning=warned.append)))
