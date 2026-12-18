@@ -1,3 +1,4 @@
+import time
 from typing import Dict, List, Optional
 
 from . import grid
@@ -396,7 +397,42 @@ class Bank(AbstractContainer):
             widget.interface.located = False
             widget.interface.icons = dict()
 
+    STRETCHED_FIND_EVERY = 1.0
+    """Stretched: while closed, look for the bank this often (40 ms a look)."""
+
+    def _update_stretched(self):
+        """A stretched profile: only where the bank is and whether it's
+        open (:mod:`.stretched`), checked at its corner while open."""
+        from . import stretched
+        img = self.client.img
+        if img is None:
+            return
+        x0, y0 = self.client.get_bbox()[:2]
+        s = self.client.ui_scale
+        br, brm = self.templates['bottom_right'], self.masks['bottom_right']
+        if self.located:
+            x1, y1, x2, y2 = self.get_bbox()
+            if stretched.still_there(img, (x1 - x0, y1 - y0, x2 - x0, y2 - y0),
+                                     br, brm, s):
+                self.open = True
+                return
+            self.located = self.open = False
+            self._relocate_at = 0.0         # (closed or moved: look now)
+        now = time.monotonic()
+        if now - self._relocate_at < self.STRETCHED_FIND_EVERY:
+            return
+        self._relocate_at = now
+        box = stretched.find_bank(img, self.templates['top_left'],
+                                  self.masks['top_left'], br, brm, s)
+        if box is not None:
+            bx1, by1, bx2, by2 = box
+            self.set_aoi(x0 + bx1, y0 + by1, x0 + bx2, y0 + by2)
+            self.located = self.open = True
+
     def update(self):
+        if self.client.stretched:
+            self._update_stretched()
+            return
 
         prev_located = self.located
         prev_bbox = self.get_bbox() if self.located else None

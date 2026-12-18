@@ -276,6 +276,29 @@ def is_stretched(profile: Optional[Profile] = None, name: Optional[str] = None,
     return (name or (profile.name if profile else '')) == HAND_PROFILE
 
 
+SCALE_KEY = 'stretchedmode.scalingFactor'
+"""Stretched Mode's "Resizable scaling" (percent): the interface is drawn
+1 + it/100 times its size (50 by default; "good" has 100: twice, vm12)."""
+
+
+def stretch_scale(profile: Optional[Profile] = None, name: Optional[str] = None,
+                  runelite_dir: Optional[str] = None) -> float:
+    """How many times its size a profile draws the interface: 1.0 when not
+    stretched. From the profile's file when it's there, else by name (the
+    hand profile's 2.0)."""
+    if not is_stretched(profile, name, runelite_dir):
+        return 1.0
+    if profile is None and name is None:
+        profile = active_profile(runelite_dir)
+    if profile is not None and os.path.isfile(profile.path):
+        try:
+            factor = float(load_properties(profile.path).get(SCALE_KEY, '50'))
+        except ValueError:
+            factor = 50.0
+        return 1.0 + factor / 100.0
+    return 2.0
+
+
 def place_profile(properties_path: str, name: str,
                   runelite_dir: Optional[str] = None) -> str:
     """Put a second profile in place without making it the active one:

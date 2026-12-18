@@ -102,6 +102,19 @@ class TestActiveProfile(TestCase):
         self.assertTrue(runelite_profile.is_stretched(name='good'))
         self.assertFalse(runelite_profile.is_stretched(name='naughty'))
 
+    def test_stretch_scale(self):
+        # (user, 2026-12-18: "good" at 100 % draws the interface twice its size)
+        self.assertEqual(runelite_profile.stretch_scale(runelite_dir=self.dir), 1.0)
+        path = os.path.join(self.dir, 'profiles2', 'bot-42.properties')
+        with open(path, 'w') as f:
+            f.write('runelite.stretchedmodeplugin=true\n')
+        self.assertEqual(runelite_profile.stretch_scale(runelite_dir=self.dir), 1.5)
+        with open(path, 'a') as f:
+            f.write('stretchedmode.scalingFactor=100\n')
+        self.assertEqual(runelite_profile.stretch_scale(runelite_dir=self.dir), 2.0)
+        self.assertEqual(runelite_profile.stretch_scale(name='good'), 2.0)
+        self.assertEqual(runelite_profile.stretch_scale(name='naughty'), 1.0)
+
     def test_client_knows_its_profile(self):
         from types import SimpleNamespace
         from wizard_eyes.client import Client
