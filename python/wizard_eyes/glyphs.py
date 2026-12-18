@@ -51,8 +51,9 @@ class GlyphReader:
         self.features = data['features']
         self.labels = [str(c) for c in data['labels']]
 
-    def read(self, mask: numpy.ndarray) -> Tuple[str, float]:
-        """(text, worst match distance) of a binary line mask."""
+    def read(self, mask: numpy.ndarray, allowed: str = '') -> Tuple[str, float]:
+        """(text, worst match distance) of a binary line mask; ``allowed``:
+        only these characters (e.g. digits: a 9 isn't taken for a g)."""
         rows = numpy.where(mask.any(axis=1))[0]
         if not len(rows):
             return '', 0.0
@@ -62,6 +63,8 @@ class GlyphReader:
         for box in components(line):
             f = features(line, box, bottom - top)
             d = numpy.linalg.norm(self.features - f, axis=1)
+            if allowed:
+                d = numpy.where([c in allowed for c in self.labels], d, numpy.inf)
             i = int(d.argmin())
             text.append(self.labels[i])
             worst = max(worst, float(d[i]))
