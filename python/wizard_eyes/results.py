@@ -20,7 +20,10 @@ The shapes (any kind left out is kept as last reported):
   it's done (the bot's working time since the step before) and says when
   the target should be reached and how each step went against its
   estimate. A step with no ``estimate`` counts as the others' average;
-  names are how the planner knows a step again (none: by its place).
+  names are how the planner knows a step again (none: by its place). A
+  bot with its own record of a done step may add ``done_at`` (epoch s)
+  and ``took`` (its working time, s): the planner keeps those over its
+  own timing, so steps done before can be filled in.
 """
 from typing import Any, Dict, Optional
 
@@ -96,5 +99,12 @@ def _steps(steps: Any, target: str) -> list:
                 raise ValueError(f'target {target} step {i + 1}: a '
                                  'negative estimate')
             step['estimate'] = e
+        for k in ('done_at', 'took'):
+            if x.get(k) is not None:
+                v = _number(x[k], f'target {target} step {i + 1} {k}')
+                if v < 0:
+                    raise ValueError(f'target {target} step {i + 1}: a '
+                                     f'negative {k}')
+                step[k] = v
         out.append(step)
     return out

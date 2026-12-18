@@ -30,15 +30,20 @@ class TestResults(unittest.TestCase):
         r = results.clean(targets={'route': {'steps': [
             {'name': "Cook's Assistant", 'estimate': 900, 'done': True},
             {'name': 'Sheep Shearer', 'estimate': 600.0},
-            {'estimate': 30}]}})['targets']['route']
-        self.assertEqual((r['done'], r['total']), (1, 3))
+            {'estimate': 30},
+            {'name': 'Rune Mysteries', 'done': True, 'done_at': 1.7e9,
+             'took': 1200}]}})['targets']['route']
+        self.assertEqual((r['done'], r['total']), (2, 4))
         self.assertEqual(r['steps'], [
             {'name': "Cook's Assistant", 'estimate': 900, 'done': True},
             {'name': 'Sheep Shearer', 'estimate': 600, 'done': False},
-            {'estimate': 30, 'done': False}])
+            {'estimate': 30, 'done': False},
+            {'name': 'Rune Mysteries', 'done': True, 'done_at': 1_700_000_000,
+             'took': 1200}])
         for bad in ({'steps': 5}, {'steps': [5]},
                     {'steps': [{'estimate': -1}]},
                     {'steps': [{'estimate': 'long'}]},
+                    {'steps': [{'took': -5}]},
                     {'steps': [{}] * (results.MAX_STEPS + 1)}):
             with self.assertRaises(ValueError, msg=str(bad)[:60]):
                 results.clean(targets={'t': bad})
