@@ -3,8 +3,10 @@
 The template reader (``game_objects/gauges/grid_info.py``) needs the overlay
 drawn 1:1 in RuneLite's default font, as in the "naughty" profile. This one
 works at any size, e.g. with the Stretched Mode plugin on (the "good"
-profile): it finds the line starting "Tile" in the top-left part of the
-client once, then reads just that line with tesseract every time.
+profile): it finds the line starting "Tile" anywhere on the client once
+(RuneLite overlays can be dragged almost anywhere), then reads just that line
+every time; if the line is lost it looks again near where it was first (the
+box shifts a little as the overlays above it change), then everywhere.
 """
 import re
 import time
@@ -19,9 +21,15 @@ Tile = Tuple[int, int, int]
 BBox = Tuple[int, int, int, int]
 
 TILE = re.compile(r'(\d{3,5})\s*[,.]\s*(\d{3,5})\s*[,.]\s*(\d)\b')
-SEARCH = (0.0, 0.0, 0.45, 0.8)
+SEARCH = (0.0, 0.0, 1.0, 1.0)
 """Where the grid info box can be, as shares of the client (x1, y1, x2, y2):
-RuneLite draws it top left, under any other top-left overlays."""
+anywhere (user, 2026-12-21: the overlay can be moved almost anywhere; vm10
+has its own bottom right)."""
+NEAR = 4
+"""Once found: the local area looked in first is the line grown by this many
+line heights each way (the box moves a little, not across the screen)."""
+NEAR_SEARCH_EVERY = 0.5
+"""Seconds between looks in the local area while the line is lost."""
 TEXT_HEIGHT = 30
 """Line height the crop is scaled to before reading (tesseract likes
 capitals about 20-30 px tall)."""
@@ -63,6 +71,11 @@ WORD_SEARCH_EVERY = 3.0
 isn't found (0.25 s each on vm12, 2026-12-16)."""
 
 
+def grown(box: BBox, by: int) -> BBox:
+    x1, y1, x2, y2 = box
+    return x1 - by, y1 - by, x2 + by, y2 + by
+
+
 def parse(text: str) -> Optional[Tile]:
     m = TILE.search(text.replace(' ', ' '))
     if not m:
@@ -82,7 +95,10 @@ class GridText:
             self.glyphs = GlyphReader(glyphs)
         self.line: Optional[BBox] = None
         """The "Tile ..." line in client image coordinates, once found."""
+        self.near: Optional[BBox] = None
+        """The local area around where the line was first found."""
         self.word_search_at = 0.0
+        self.near_search_at = 0.0
 
     def _ocr(self, img: numpy.ndarray, psm: int, whitelist: str = ''):
         from PIL import Image
@@ -91,11 +107,21 @@ class GridText:
         self.ocr.SetVariable('tessedit_char_whitelist', whitelist)
         self.ocr.SetImage(Image.fromarray(img))
 
-    def locate(self, img: numpy.ndarray) -> bool:
+    def locate(self, img: numpy.ndarray,
+               area: Optional[BBox] = None) -> bool:
+        """Find the "Tile ..." line in ``area`` (client pixels; default the
+        whole search area); sets :attr:`line`, and :attr:`near` the first
+        time."""
         from tesserocr import PSM, RIL, iterate_level
         h, w = img.shape[:2]
-        x1, y1 = int(self.search[0] * w), int(self.search[1] * h)
-        x2, y2 = int(self.search[2] * w), int(self.search[3] * h)
+        if area is None:
+            x1, y1 = int(self.search[0] * w), int(self.search[1] * h)
+            x2, y2 = int(self.search[2] * w), int(self.search[3] * h)
+        else:
+            x1, y1 = max(0, area[0]), max(0, area[1])
+            x2, y2 = min(w, area[2]), min(h, area[3])
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            return False
         mask = white_text(img[y1:y2, x1:x2])
         # (no scaling: the box's lines may be any size; tesseract copes
         # with the big ones and tiny ones aren't this reader's job)
@@ -127,6 +153,8 @@ class GridText:
             self.line = (x1 + bx1 - 10 - pad, y1 + by1 - 10 - pad,
                          min(x2, x1 + right - 10 + 2 * height),
                          y1 + by2 - 10 + pad)
+            if self.near is None:
+                self.near = grown(self.line, NEAR * (2 * pad + height))
             return True
         return False
 
@@ -145,12 +173,20 @@ class GridText:
             if tile is not None:
                 return tile
             self.line = None
-            self.word_search_at = 0.0       # (moved: look again now)
+            # (moved: look near it now, then everywhere if not there)
+            self.near_search_at = self.word_search_at = 0.0
         now = time.monotonic()
-        if now - self.word_search_at < WORD_SEARCH_EVERY:
-            return None
-        self.word_search_at = now
-        if not self.locate(img):
+        found = False
+        if self.near is not None and \
+                now - self.near_search_at >= NEAR_SEARCH_EVERY:
+            self.near_search_at = now
+            found = self.locate(img, self.near)
+        if not found:
+            if now - self.word_search_at < WORD_SEARCH_EVERY:
+                return None
+            self.word_search_at = now
+            found = self.locate(img)
+        if not found:
             return None
         tile = self._read_line(img)
         if tile is None:

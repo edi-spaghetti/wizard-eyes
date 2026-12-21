@@ -155,7 +155,7 @@ class GridInfo(Locatable):
         self.elements = []
         if self._text is not None:
             self._text.line = None
-            self._text.word_search_at = 0.0
+            self._text.near_search_at = self._text.word_search_at = 0.0
 
     def _update_stretched(self):
         reader = self.stretched_reader()

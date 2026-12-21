@@ -41,8 +41,8 @@ class TestReader(unittest.TestCase):
         g = gt.GridText(ocr=None)
         found = []
 
-        def locate(img):
-            found.append(1)
+        def locate(img, area=None):
+            found.append(area)
             g.line = (13, 101, 298, 131)
             return True
         g.locate = locate
@@ -64,13 +64,41 @@ class TestReader(unittest.TestCase):
     def test_not_there_looked_for_now_and_then(self):
         g = gt.GridText(ocr=None)
         looked = []
-        g.locate = lambda img: looked.append(1) and False
+        g.locate = lambda img, area=None: looked.append(1) and False
         for _ in range(5):
             self.assertIsNone(g.read(scene()))
         self.assertEqual(len(looked), 1)
         g.word_search_at -= gt.WORD_SEARCH_EVERY
         g.read(scene())
         self.assertEqual(len(looked), 2)
+
+    def test_lost_line_looked_for_near_first_then_everywhere(self):
+        g = gt.GridText(ocr=None)
+        areas = []
+
+        def locate(img, area=None):
+            areas.append(area)
+            if len(areas) == 1:         # found once, at the bottom right
+                g.line = (700, 600, 880, 620)
+                g.near = gt.grown(g.line, 80)
+                return True
+            return False
+        g.locate = locate
+        reads = [(3164, 3486, 0), None]
+        g._read_line = lambda img: reads.pop(0) if reads else None
+        self.assertEqual(g.read(scene()), (3164, 3486, 0))
+        self.assertIsNone(g.read(scene()))      # lost: near, then everywhere
+        self.assertEqual(areas[1], (620, 520, 960, 700))
+        self.assertIsNone(areas[2])
+        self.assertIsNone(g.read(scene()))      # both too soon to look again
+        self.assertEqual(len(areas), 3)
+        g.near_search_at -= gt.NEAR_SEARCH_EVERY
+        g.read(scene())                          # near again, not everywhere
+        self.assertEqual(areas[3], g.near)
+        self.assertEqual(len(areas), 4)
+
+    def test_searches_the_whole_client_by_default(self):
+        self.assertEqual(gt.SEARCH, (0.0, 0.0, 1.0, 1.0))
 
     def test_a_line_that_reads_as_no_tile_is_dropped(self):
         g, found = self.reader([None])
@@ -100,7 +128,7 @@ class TestGaugeByProfile(unittest.TestCase):
     def test_stretched_reads_by_the_writing(self):
         g = self.gauge(True)
         reader = gt.GridText(ocr=None)
-        reader.locate = lambda img: setattr(reader, 'line', (13, 41, 260, 70)) or True
+        reader.locate = lambda img, area=None: setattr(reader, 'line', (13, 41, 260, 70)) or True
         reader._read_line = lambda img: (3002, 3312, 0)
         g._text = reader
         g.update()
