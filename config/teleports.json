@@ -80,28 +80,6 @@
       "note": "The tablet's right-click menu has Break (default destination), Varrock and Grand Exchange (medium Varrock Diary done on this account); the bot uses Grand Exchange directly.",
       "icon": "varrock_teleport"
     },
-    "falador_tablet": {
-      "item": [
-        "Falador teleport"
-      ],
-      "from": [
-        "inventory"
-      ],
-      "option": "Break",
-      "lands": {
-        "tiles": [
-          [
-            2965,
-            3379,
-            0,
-            5
-          ]
-        ],
-        "source": "wiki: Falador Teleport (the town square); not yet seen in game"
-      },
-      "cost": "consumable",
-      "note": "The tablet's left-click is Break. Used by the herb mixer's vial shop trip to Taverley (Jatix)."
-    },
     "ring_of_wealth_ge": {
       "item": [
         "Ring of wealth (1)",
@@ -1014,11 +992,6 @@
       [
         "construction_cape_house",
         "house_jewellery_box_warriors_guild"
-      ]
-    ],
-    "taverley": [
-      [
-        "falador_tablet"
       ]
     ]
   }
