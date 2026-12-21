@@ -69,7 +69,14 @@ class WikiPrices:
         return self._mapping
 
     def item(self, name: str) -> dict:
-        return self.mapping()[name.lower()]
+        """The mapping entry by the game's name. The wiki names a teleport
+        tablet "<name> (tablet)" ("Falador teleport (tablet)"), the game
+        and its GE search just "<name>": that's tried second."""
+        mapping = self.mapping()
+        key = name.lower()
+        if key not in mapping and f'{key} (tablet)' in mapping:
+            return mapping[f'{key} (tablet)']
+        return mapping[key]
 
     def limit(self, name: str) -> Optional[int]:
         return self.item(name).get('limit')

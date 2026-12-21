@@ -122,3 +122,17 @@ class TestOfferBook(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestTabletNames(unittest.TestCase):
+    """The wiki names tablets "<name> (tablet)"; the game just "<name>"."""
+
+    def test_game_name_of_a_tablet(self):
+        from wizard_eyes.market import WikiPrices
+        w = WikiPrices.__new__(WikiPrices)
+        w._mapping = {'falador teleport (tablet)': {'id': 8009},
+                      'vial of water': {'id': 227}}
+        self.assertEqual(w.item('Falador teleport')['id'], 8009)
+        self.assertEqual(w.item('Vial of water')['id'], 227)
+        with self.assertRaises(KeyError):
+            w.item('Nothing')
