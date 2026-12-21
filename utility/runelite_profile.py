@@ -16,6 +16,12 @@ Usage:
         # says whether profile N (default naughty) was imported from the
         # published reference as it is now ("STALE" / "CURRENT"); RuneLite may
         # be running (bot starts close it to re-import a stale one)
+    ... --import-profile / --stale [--overlay FILE]...
+        # the reference with each overlay file laid on top, key by key (an
+        # overlay wins; later overlays over earlier ones): a standard base
+        # profile for every bot plus one bot's own settings (e.g. a herb
+        # mixer's bank tags). "Current" means imported from this same
+        # composite, so a changed overlay is imported again too
     python utility/runelite_profile.py --activate naughty|good
         # what RuneLite starts with next (nothing if RuneLite is running)
     python utility/runelite_profile.py --strip IN OUT
@@ -27,11 +33,13 @@ Exit code is 0 if all required settings match, 1 otherwise.
 import argparse
 import os
 import sys
+import tempfile
 
 from wizard_eyes.file_path_utils import ensure_local, get_root
 from wizard_eyes.runelite_profile import (
     CheckResult, Profile, RuneLiteRunning, activate_profile, active_profile,
-    check_active_profile, check_properties, fix_profile, import_profile,
+    check_active_profile, check_properties, compose_profile, fix_profile,
+    import_profile,
     load_properties, load_rules, place_profile, reference_is_current,
     runelite_running, strip_personal,
 )
@@ -54,12 +62,30 @@ def main(argv=None) -> int:
     parser.add_argument('--stale', action='store_true',
                         help='STALE if profile --name is not the published '
                              'reference as it is now, else CURRENT')
+    parser.add_argument('--overlay', action='append', default=[],
+                        metavar='FILE',
+                        help='--import-profile / --stale: lay FILE over the '
+                             'reference, key by key (repeatable)')
     parser.add_argument('--activate', metavar='NAME',
                         help='make profile NAME the one RuneLite starts with')
     parser.add_argument('--strip', nargs=2, metavar=('IN', 'OUT'),
                         help='write IN without personal keys to OUT')
     args = parser.parse_args(argv)
+    with tempfile.TemporaryDirectory() as tmp:
+        return run(args, tmp)
 
+
+def composite(source: str, args, tmp: str) -> str:
+    """The reference ``source`` with --overlay files on top (a file in
+    ``tmp``), or ``source`` itself with none."""
+    for path in args.overlay:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f'overlay not found: {path}')
+    return compose_profile(source, args.overlay,
+                           os.path.join(tmp, os.path.basename(source)))
+
+
+def run(args, tmp: str) -> int:
     if args.strip:
         with open(args.strip[0], 'r', encoding='latin-1') as f:
             text, removed = strip_personal(f.read())
@@ -74,6 +100,11 @@ def main(argv=None) -> int:
         ensure_local(source)
         if not os.path.isfile(source):
             print(f'ERROR: reference profile not found: {source}')
+            return 1
+        try:
+            source = composite(source, args, tmp)
+        except FileNotFoundError as e:
+            print(f'ERROR: {e}')
             return 1
         current = reference_is_current(source, args.name, args.runelite_dir)
         print(f'Profile {args.name}: {"CURRENT" if current else "STALE"}')
@@ -99,6 +130,11 @@ def main(argv=None) -> int:
         ensure_local(source)
         if not os.path.isfile(source):
             print(f'ERROR: reference profile not found: {source}')
+            return 1
+        try:
+            source = composite(source, args, tmp)
+        except FileNotFoundError as e:
+            print(f'ERROR: {e}')
             return 1
         if args.no_activate:
             try:

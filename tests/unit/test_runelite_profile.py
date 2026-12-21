@@ -340,3 +340,113 @@ class TestHandProfile(TestCase):
         self.assertEqual(out, '# made by hand\ndiscordlootlogger.sendScreenshot=true\n'
                               'banktags.tagtabs=x\r\n')
         self.assertEqual(removed, ['discordlootlogger.webhook', 'rsprofile.loginSalt'])
+
+
+class TestCompose(TestCase):
+    """A standard base profile + one bot's own overlay (e.g. the herb mixer's
+    bank tags), laid on key by key."""
+
+    def test_overlay_wins_in_place_and_new_keys_go_last(self):
+        overlay = ('# the mixer\n'
+                   'banktaglayouts.layout_potion\\ maker=1\\:0\n'
+                   'banktags.tagtabs=potion maker\n')
+        text = runelite_profile.compose_text(PROPS, [overlay])
+        props = parse_properties(text)
+        self.assertEqual(props['banktaglayouts.layout_potion maker'], '1:0')
+        self.assertEqual(props['banktags.tagtabs'], 'potion maker')
+        self.assertEqual(props['multi'], 'first second')
+        self.assertEqual(props['unicode'], 'café')
+        lines = text.splitlines()
+        self.assertEqual(lines[4], 'banktaglayouts.layout_potion\\ maker=1\\:0')
+        self.assertEqual(lines[-1], 'banktags.tagtabs=potion maker')
+        self.assertNotIn('# the mixer', text)
+
+    def test_later_overlay_wins_and_a_multi_line_value_is_replaced_whole(self):
+        text = runelite_profile.compose_text(
+            PROPS, ['multi=a\nnew=1', 'multi=b \\\n  c\r\nnew=2\n'])
+        props = parse_properties(text)
+        self.assertEqual(props['multi'], 'b c')
+        self.assertEqual(props['new'], '2')
+        self.assertEqual(text.count('second'), 0)
+        self.assertEqual(text.count('new='), 1)
+
+    def test_a_key_twice_in_the_base(self):
+        text = runelite_profile.compose_text('a=1\nb=2\na=3\n', ['a=9'])
+        self.assertEqual(text, 'b=2\na=9\n')
+
+    def test_no_overlays_is_the_base_itself(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        base = os.path.join(d, 'naughty.properties')
+        with open(base, 'w') as f:
+            f.write('a=1')
+        out = os.path.join(d, 'out.properties')
+        self.assertEqual(runelite_profile.compose_profile(base, [], out), base)
+        self.assertFalse(os.path.exists(out))
+        over = os.path.join(d, 'mixer.properties')
+        with open(over, 'w') as f:
+            f.write('b=2\n')
+        self.assertEqual(runelite_profile.compose_profile(base, [over], out), out)
+        with open(out) as f:
+            self.assertEqual(f.read(), 'a=1\nb=2\n')
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+class TestOverlayCli(TestCase):
+    """utility/runelite_profile.py --overlay: a changed overlay is imported
+    again, an unchanged composite is not."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'runelite_profile_cli', os.path.join(
+                os.path.dirname(__file__), '..', '..', 'utility',
+                'runelite_profile.py'))
+        self.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cli)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.rl = os.path.join(self.dir, '.runelite')
+        self.base = os.path.join(self.dir, 'naughty.properties')
+        self.over = os.path.join(self.dir, 'mixer.properties')
+        with open(self.base, 'w') as f:
+            f.write('a=1\nb=2\n')
+        with open(self.over, 'w') as f:
+            f.write('b=3\n')
+        for name in ('runelite_running',):
+            p = mock.patch.object(runelite_profile, name, return_value=False)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def place(self, *overlays):
+        args = ['--runelite-dir', self.rl, '--import-profile', self.base,
+                '--no-activate']
+        for o in overlays:
+            args += ['--overlay', o]
+        with mock.patch('builtins.print') as out:
+            code = self.cli.main(args)
+        return code, out.call_args[0][0]
+
+    def test_overlay_change_imports_again(self):
+        self.assertEqual(self.place(self.over), (0, 'Imported naughty (not active)'))
+        path = next(os.path.join(self.rl, 'profiles2', f)
+                    for f in os.listdir(os.path.join(self.rl, 'profiles2'))
+                    if f.startswith('naughty-'))
+        self.assertEqual(read(path), 'a=1\nb=3\n')
+        self.assertEqual(self.place(self.over), (0, 'Profile naughty is up to date'))
+        with open(self.over, 'w') as f:
+            f.write('b=4\n')
+        self.assertEqual(self.place(self.over), (0, 'Imported naughty (not active)'))
+        self.assertEqual(read(path), 'a=1\nb=4\n')
+        # the overlay dropped: the base alone is a change too
+        self.assertEqual(self.place(), (0, 'Imported naughty (not active)'))
+        self.assertEqual(read(path), 'a=1\nb=2\n')
+
+    def test_missing_overlay_fails(self):
+        code, said = self.place(os.path.join(self.dir, 'nope.properties'))
+        self.assertEqual(code, 1)
+        self.assertIn('overlay not found', said)

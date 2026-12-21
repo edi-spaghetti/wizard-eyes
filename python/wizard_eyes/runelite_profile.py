@@ -324,6 +324,74 @@ def place_profile(properties_path: str, name: str,
     return 'imported'
 
 
+def _logical_lines(text: str):
+    """(key, raw text) for each logical line of a properties file, the raw
+    text with its continuation lines and line ends; key None for blank lines
+    and comments."""
+    lines = text.splitlines(keepends=True)
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        line = raw.rstrip('\r\n').lstrip()
+        i += 1
+        if not line or line[0] in '#!':
+            yield None, raw
+            continue
+        while ((len(line) - len(line.rstrip('\\'))) % 2 == 1
+               and i < len(lines)):
+            raw += lines[i]
+            line = line[:-1] + lines[i].rstrip('\r\n').lstrip()
+            i += 1
+        yield _unescape(_split_key(line)[0].strip()), raw
+
+
+def compose_text(base: str, overlays: List[str]) -> str:
+    """``base`` with each overlay laid on top, key by key: an overlay's line
+    replaces the base's line of that key where it stands, keys new to the
+    base are added at the end (in overlay order); a later overlay wins over
+    an earlier one. Comments in overlays are left out."""
+    lines = []  # [key, raw]
+    where = {}
+    for key, raw in _logical_lines(base):
+        if key is not None:
+            if key in where:  # a key twice: the last one counts, as in Java
+                lines[where[key]][1] = ''
+            where[key] = len(lines)
+        lines.append([key, raw])
+    for overlay in overlays:
+        for key, raw in _logical_lines(overlay):
+            if key is None:
+                continue
+            if not raw.endswith(('\n', '\r')):
+                raw += '\n'
+            if key in where:
+                lines[where[key]][1] = raw
+            else:
+                where[key] = len(lines)
+                lines.append([key, raw])
+    return ''.join(raw for _, raw in lines)
+
+
+def compose_profile(base_path: str, overlay_paths: List[str],
+                    out_path: str) -> str:
+    """Write ``base_path`` with the overlay files laid on top (compose_text)
+    to ``out_path`` and return it; with no overlays, ``base_path`` itself
+    (nothing written, so its hash, the reference marker's, is unchanged)."""
+    if not overlay_paths:
+        return base_path
+
+    def read(path):
+        with open(path, 'r', encoding='latin-1', newline='') as f:
+            return f.read()
+    base = read(base_path)
+    if base and not base.endswith(('\n', '\r')):
+        base += '\n'
+    text = compose_text(base, [read(p) for p in overlay_paths])
+    with open(out_path, 'w', encoding='latin-1', newline='') as f:
+        f.write(text)
+    return out_path
+
+
 PERSONAL_KEYS = ('webhook',)
 """Keys holding a person's own endpoints (Discord webhooks: a bot account's
 loot posted to the person's Discord would tie the accounts together)."""
