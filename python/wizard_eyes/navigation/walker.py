@@ -13,14 +13,20 @@ game walk the rest. ``spread`` varies which tile is clicked at the end.
 Plans a path with ``CollisionMap.find_path`` and follows it by clicking the
 furthest path tile that's safely inside the minimap, re-clicking shortly
 before reaching it. At a closed door it stops on the tile before, hovers the
-door's game entity on the game screen and clicks only if the mouse text says
-"Open"; it walks on only once the door shows "Close" (open).
+door itself (top-down it's a thin line along the edge between the two tiles,
+see :meth:`Walker.door_edge_bbox`) and clicks only if the mouse text says
+"Open"; it walks on once the door shows "Close" (open), or, when the
+"Open" has gone from the edge after a few hovers (a gate swings out of the
+way), walks through as a check: a missing "Open" alone is no proof.
 
 Every click comes with an expectation of what happens next (see
 :class:`Expectation`): the player reaches the clicked tile in time, without
 straying from a shortest route there. When that fails the walker stops,
 re-checks the situation (e.g. hovers the door again) before doing anything
 else, and gives up after a couple of failures instead of retrying blindly.
+Stopping short on the route where the map knows no door is put down to a door
+or gate the map doesn't know about: the edge to the next path tile is probed
+for an "Open" like a known door before anything else.
 
 Needs the camera north / top-down (start-up checks do this), the grid info
 overlay for coordinates and ``mouse_options.add_colours('white', 'cyan')``.
@@ -143,6 +149,27 @@ class Walker:
     """Wait after clicking "Open" before checking the door again (the
     player may have to step next to it, then it takes a tick to swing)."""
 
+    DOOR_GONE_HOVERS = 3
+    """After clicking "Open": hovers on the door's edge showing neither
+    "Open" nor "Close" before taking it as probably open (a gate swings
+    out of the way) and walking through to check."""
+
+    DOOR_EDGE_BANDS = ((0.04, 0.20), (0.04, 0.20), (-0.20, -0.04))
+    """Where door hovers are aimed, in turn: strips along the edge between
+    the two tiles, in tiles across it from the edge (+ toward the far tile,
+    - toward ours). Top-down a door is a thin line just beyond that edge:
+    the Taverley gate 0.09-0.14 of a tile, the Castle Wars large door
+    0.04-0.22 (2026-12-21); hovering the tiles beside them said "Walk here".
+    Our side only every third try: there the Castle Wars door said "Open"
+    but clicks didn't open it."""
+
+    DOOR_EDGE_ENDS = 0.15
+    """Part of the edge's length left out at each end (posts, walls)."""
+
+    DOOR_HOVER_SETTLE = 0.3
+    """Seconds after moving the mouse before its text is believed (the
+    frame must be grabbed after the game updated it)."""
+
     MINIMAP_MARGIN = 8
     """Pixels kept clear of the minimap's safe radius."""
 
@@ -206,6 +233,13 @@ class Walker:
         """Door we couldn't find on screen and are trying to walk through
         anyway (once)."""
         self.door_failures: Dict[DoorKey, int] = {}
+        self.door_moved_at = 0.0
+        self.door_logged = False
+        self.door_far: Optional[GameEntity] = None
+        self.probe: Optional[DoorKey] = None
+        """Edge to look for an unknown door / gate on: we stopped short
+        there with no door known on the way."""
+        self.probe_pending = False
 
     @property
     def log(self):
@@ -309,7 +343,9 @@ class Walker:
         self.clicks += 1
         self.expect = Expectation(
             what, pos, tile, cost,
-            deadline=time.time() + 2 + cost * self.SECONDS_PER_TILE,
+            # a final click only counts once we've stopped on the tile
+            deadline=time.time() + 2 + cost * self.SECONDS_PER_TILE +
+            (self.MOVING_SECONDS if final else 0),
             final=final, door=door)
         self.detour_cache = {}
         if door is not None and self.obstacle != door:
@@ -411,10 +447,16 @@ class Walker:
             reason = 'took too long'
         if reason is None:
             return None
-        self.fail(pos, moving, f'expected {e.what}, but {reason}, at {pos}')
+        # stopped on the way with no door known there: most likely a door
+        # or gate the map doesn't know about (or one it thinks is open)
+        probe = stopped and e.door is None and detour is not None and \
+            detour <= self.MAX_DETOUR
+        self.fail(pos, moving, f'expected {e.what}, but {reason}, at {pos}',
+                  probe=probe)
         return False
 
-    def fail(self, pos: Tile, moving: bool, message: str):
+    def fail(self, pos: Tile, moving: bool, message: str,
+             probe: bool = False):
         e = self.expect
         self.expect = None
         self.failures += 1
@@ -445,80 +487,190 @@ class Walker:
             self.give_up(f'{self.failures} failed expectations without '
                          f'getting closer')
             return
+        if probe:
+            self.probe_pending = True
         self.note_progress(pos)
 
     # door handling
 
-    def door_entity(self, a: Tile, b: Tile) -> GameEntity:
-        """Game entity covering both tiles either side of a door, so the
-        door (on the edge between them) is inside its screen box.
-
-        Entity keys put the anchor at the north-west tile; width extends
-        east and height extends south."""
-        key = (a, b)
-        if self.door is not None and self.door_key == key:
-            return self.door
-        x = min(a[0], b[0])
-        y = max(a[1], b[1])
-        width = abs(a[0] - b[0]) + 1
-        height = abs(a[1] - b[1]) + 1
+    def _tile_entity(self, tile: Tile) -> GameEntity:
         entity = self.client.game_screen.create_game_entity(
             'door', 'door', (0, 0), self.client, self.client,
-            tile_width=width, tile_height=height,
+            tile_width=1, tile_height=1,
         )
-        entity.set_global_coordinates(x, y, a[2])
-        self.door, self.door_key = entity, key
-        self.door_hovers = 0
-        self.door_clicked_at = 0.0
+        entity.set_global_coordinates(*tile)
         self.app._update_game_entities(entity)
         return entity
 
-    def check_door(self, pos: Tile, nxt: Tile) -> None:
+    def door_entity(self, a: Tile, b: Tile) -> GameEntity:
+        """Game entity of our own tile ``a`` next to a door to ``b`` (and
+        one of ``b`` in ``door_far``): the door is on the edge between them,
+        half way between their centres (see :meth:`door_edge_bbox`)."""
+        key = (a, b)
+        if self.door is not None and self.door_key == key:
+            return self.door
+        self.door = self._tile_entity(a)
+        self.door_far = self._tile_entity(b)
+        self.door_key = key
+        self.door_hovers = 0
+        self.door_clicked_at = 0.0
+        self.door_logged = False
+        return self.door
+
+    def door_edge_bbox(self, pos: Tile, nxt: Tile,
+                       band: Tuple[float, float],
+                       ) -> Optional[Tuple[int, int, int, int]]:
+        """Screen box of a strip along the edge between our tile and the
+        next one, where the door is drawn (see ``DOOR_EDGE_BANDS``), or None
+        if our tile isn't on screen. A diagonal step has no edge: our tile.
+
+        The edge is half way between the two tiles' centres, and a tile is
+        as big as the step between them: the engine's tile boxes are the
+        insides of the grid cells, ~10 % short of the edges each side
+        (Castle Wars 2026-12-21: box 911-977, cell 903-985)."""
+        try:
+            x1, y1, x2, y2 = self.door.get_bbox()
+        except (TypeError, ValueError):  # off screen
+            return None
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        try:
+            fx1, fy1, fx2, fy2 = self.door_far.get_bbox()
+            fx, fy = (fx1 + fx2) / 2, (fy1 + fy2) / 2
+        except (AttributeError, TypeError, ValueError):
+            fx = fy = None
+        dx, dy = nxt[0] - pos[0], nxt[1] - pos[1]
+        near, far = band
+        if dx and not dy:
+            sign = 1 if dx > 0 else -1  # east is screen right
+            if fx is not None and (fx - cx) * sign > (x2 - x1) / 2:
+                edge, tile = (cx + fx) / 2, abs(fx - cx)
+            else:
+                edge, tile = (x2 if dx > 0 else x1), x2 - x1
+            a, b = sorted((edge + sign * near * tile, edge + sign * far * tile))
+            inset = (y2 - y1) * self.DOOR_EDGE_ENDS
+            return int(a), int(y1 + inset), int(math.ceil(b)), \
+                int(y2 - inset)
+        if dy and not dx:
+            sign = -1 if dy > 0 else 1  # north is screen up
+            if fy is not None and (fy - cy) * sign > (y2 - y1) / 2:
+                edge, tile = (cy + fy) / 2, abs(fy - cy)
+            else:
+                edge, tile = (y1 if dy > 0 else y2), y2 - y1
+            a, b = sorted((edge + sign * near * tile, edge + sign * far * tile))
+            inset = (x2 - x1) * self.DOOR_EDGE_ENDS
+            return int(x1 + inset), int(a), int(x2 - inset), \
+                int(math.ceil(b))
+        return int(x1), int(y1), int(x2), int(y2)
+
+    def probe_edge(self, pos: Tile, nxt: Tile) -> Optional[Tile]:
+        """Tile across the edge to look for an unknown door on, stopped at
+        ``pos`` with ``nxt`` next on the path: ``nxt`` itself, or for a
+        diagonal step the side step the map allows (east / west first)."""
+        dx, dy = nxt[0] - pos[0], nxt[1] - pos[1]
+        if max(abs(dx), abs(dy)) != 1 or self.cm.is_door_step(pos, nxt):
+            return None
+        if not (dx and dy):
+            return nxt
+        for sx, sy in ((dx, 0), (0, dy)):
+            if self.cm.can_step(*pos, sx, sy):
+                return pos[0] + sx, pos[1] + sy, pos[2]
+        return None
+
+    def check_door(self, pos: Tile, nxt: Tile, probe: bool = False) -> None:
         """Standing next to a door: find out whether it's open (mouse text
-        "Close ...") and open it if it's shut ("Open ..."). Sets
-        ``door_open`` once it's seen open."""
+        "Close ...") and open it if it's shut ("Open ..."), hovering the door
+        itself on the edge between the tiles. Sets ``door_open`` once it's
+        seen open, or ``door_blind`` when it's probably open (its "Open"
+        gone after clicking) or can't be found: walking through checks.
+
+        :param probe: no door is known here (we stopped short): nothing
+            found ends the probe instead of trying to walk through."""
         door = self.door_entity(pos, nxt)
         key = self.door_key
         now = time.time()
         if now - self.door_clicked_at < self.DOOR_OPEN_SECONDS:
             self.app.msg.append('waiting for door to open')
             return
-        text = self.client.mouse_options.state or ''
-        hovering = door.is_inside(*self.client.screen.mouse_xy)
-        if hovering and re.search('^[Cc]lose', text):
-            self.log.info(f'Walk: door {key} is open ({text!r})')
-            self.door_open = key
-            return
-        if self.door_clicked_at and hovering and \
-                re.search('^[Oo]pen', text):
-            # clicked "Open" earlier and it still says "Open"
-            n = self.door_failures.get(key, 0) + 1
-            self.door_failures[key] = n
-            self.door_clicked_at = 0.0
-            self.log.warning(f'Walk: door {key} still shut after '
-                             f'clicking Open ({text!r}), failure {n}/'
-                             f'{self.MAX_DOOR_FAILURES}')
-            if n >= self.MAX_DOOR_FAILURES:
-                self.give_up(f"door {key} won't open")
-            return
-        if self.app._click_entity(door, 1.2, 1.8, '^[Oo]pen'):
-            self.log.info(f'Walk: clicked Open on door {key}')
-            self.door_clicked_at = time.time()
-            self.door_hovers = 0
-            return
-        if self.door_clicked_at and hovering:
-            # clicked "Open" and the option is gone from the door's tiles:
-            # it swung open, out of the way (its "Close" is elsewhere)
-            self.log.info(f'Walk: door {key} opened ("Open" gone '
-                          f'after clicking, mouse text {text!r})')
-            self.door_open = key
-            return
+        band = self.DOOR_EDGE_BANDS[self.door_hovers %
+                                    len(self.DOOR_EDGE_BANDS)]
+        edge = self.door_edge_bbox(pos, nxt, band)
+        if edge is not None and not self.door_logged:
+            self.door_logged = True
+            far = None
+            try:
+                far = tuple(int(v) for v in self.door_far.get_bbox())
+            except (AttributeError, TypeError, ValueError):
+                pass
+            self.log.info(f'Walk: door {key}: tiles on screen at '
+                          f'{tuple(int(v) for v in door.get_bbox())} and '
+                          f'{far}, hovering strips like {edge}')
+        if edge is not None:
+            def method():
+                return edge
+            if not door.is_inside(*self.client.screen.mouse_xy,
+                                  method=method):
+                self.client.screen.mouse_to_object(door, method=method)
+                self.door_moved_at = now
+                self.app.msg.append(f'hovering door {key} edge')
+                return
+            if now - self.door_moved_at < self.DOOR_HOVER_SETTLE:
+                self.app.msg.append('waiting for the mouse text')
+                return
+            text = self.client.mouse_options.state or ''
+            if re.search('^[Cc]lose', text):
+                self.log.info(f'Walk: door {key} is open ({text!r})')
+                self.door_open = key
+                self.door_clicked_at = 0.0
+                return
+            if re.search('^[Oo]pen', text):
+                if self.door_clicked_at:
+                    # clicked "Open" earlier and it still says "Open"
+                    n = self.door_failures.get(key, 0) + 1
+                    self.door_failures[key] = n
+                    self.door_clicked_at = 0.0
+                    self.log.warning(f'Walk: door {key} still shut after '
+                                     f'clicking Open ({text!r}), failure '
+                                     f'{n}/{self.MAX_DOOR_FAILURES}')
+                    if n >= self.MAX_DOOR_FAILURES:
+                        self.give_up(f"door {key} won't open")
+                    return
+                if self.app._click_entity(door, 1.2, 1.8, '^[Oo]pen',
+                                          method=method):
+                    self.log.info(f'Walk: clicked {text!r} on door {key} '
+                                  f'at {self.client.screen.mouse_xy}')
+                    self.door_clicked_at = time.time()
+                    self.door_hovers = 0
+                return
+        else:
+            text = None
+            self.app.msg.append(f'door {key} not on screen')
+        # neither "Open" nor "Close" on this part of the edge: try the
+        # next (a door is thin), a few times
         self.door_hovers += 1
+        if self.door_clicked_at:
+            if self.door_hovers >= self.DOOR_GONE_HOVERS:
+                # its "Open" has gone from the edge: a gate swings out of the
+                # way (its "Close" is elsewhere). Not proof: walk through
+                # with the usual expectation, a failure brings us back here.
+                self.log.info(f'Walk: door {key}: no "Open" on its edge in '
+                              f'{self.door_hovers} hovers after clicking it '
+                              f'(mouse text {text!r}): probably open, '
+                              f'walking through to check')
+                self.door_blind = key
+                self.door_clicked_at = 0.0
+                self.door_hovers = 0
+            return
         if self.door_hovers >= self.DOOR_HOVERS:
-            # no "Open" / "Close" on the door's tiles: maybe someone opened
+            self.door_hovers = 0
+            if probe:
+                self.log.info(f'Walk: no door found on {key} after '
+                              f'{self.DOOR_HOVERS} hovers (mouse text '
+                              f'{text!r})')
+                self.probe = None
+                return
+            # no "Open" / "Close" on the door's edge: maybe someone opened
             # it and it swung out of the way. Walk through once, with the
             # usual expectation; a failure brings us back here.
-            self.door_hovers = 0
             if self.door_failures.get(key, 0):
                 self.give_up(f"can't find door {key} on screen (mouse "
                              f"text {text!r}) and walking through failed")
@@ -534,6 +686,8 @@ class Walker:
         """Keep the door's place on screen up to date (every frame)."""
         if self.door is not None:
             self.app._update_game_entities(self.door)
+        if self.door_far is not None:
+            self.app._update_game_entities(self.door_far)
 
     def step(self) -> Optional[bool]:
         """One frame: None while walking, True once stopped on the target,
@@ -608,6 +762,28 @@ class Walker:
         if pos == self.target:
             return  # already there: next frame
         remaining = self.path
+        if self.probe_pending:
+            # stopped short with no door known: look for one on the edge
+            # to the next tile of the way on
+            self.probe_pending = False
+            nxt = self.probe_edge(pos, remaining[1])
+            if nxt is not None:
+                self.probe = (pos, nxt)
+                self.log.info(f'Walk: stopped short with no door known: '
+                              f'looking for one between {pos} and {nxt}')
+        if self.probe is not None:
+            key = self.probe
+            if key[0] != pos:
+                self.probe = None  # moved on (e.g. someone opened it)
+            elif self.door_open == key or self.door_blind == key:
+                # opened it (or its "Open" is gone): walk on, the next
+                # expectation checks
+                self.log.info(f'Walk: unknown door at {key} dealt with')
+                self.probe = None
+                self.door_open = self.door_blind = None
+            else:
+                self.check_door(pos, key[1], probe=True)
+                return
         doors = self.cm.doors_on_path(remaining)
         through: Optional[DoorKey] = None
         if doors and doors[0] == 0:
