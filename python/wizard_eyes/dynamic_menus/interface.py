@@ -259,10 +259,13 @@ class AbstractInterface(Locatable, ABC):
                 except cv2.error:
                     continue
 
+                finite = numpy.isfinite(matches)  # flat patches: inf / nan
                 if template.method == cv2.TM_CCOEFF_NORMED:
-                    (my, mx) = numpy.where(matches >= template.threshold)
+                    (my, mx) = numpy.where(
+                        finite & (matches >= template.threshold))
                 elif template.method == cv2.TM_SQDIFF_NORMED:
-                    (my, mx) = numpy.where(matches <= template.threshold)
+                    (my, mx) = numpy.where(
+                        finite & (matches <= template.threshold))
                 else:
                     (my, mx) = [], []
 

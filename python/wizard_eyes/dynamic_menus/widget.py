@@ -90,12 +90,19 @@ class AbstractWidget(GameObject, ABC):
                 self.METHOD_MAPPING.get(name, cv2.TM_CCOEFF_NORMED),
                 mask=mask
             )
+            # a flat patch of screen (snow, a black cave) has no variance:
+            # the normed score there is inf / nan, which passed ">= .99" and
+            # put the chat's All tab in the sky (2026-12-22: 2 h of "Walk
+            # here" clicks walked the mixer off into the snow)
+            finite = numpy.isfinite(matches)
 
             # TODO: configurable threshold for widgets
             if self.METHOD_MAPPING.get(name) == cv2.TM_SQDIFF_NORMED:
-                (my, mx) = numpy.where(matches <= 1 - self.match_threshold)
+                (my, mx) = numpy.where(
+                    finite & (matches <= 1 - self.match_threshold))
             else:
-                (my, mx) = numpy.where(matches >= self.match_threshold)
+                (my, mx) = numpy.where(
+                    finite & (matches >= self.match_threshold))
             # assume widgets are unique and we only get one match
             for y, x in zip(my, mx):
                 h, w = template.shape

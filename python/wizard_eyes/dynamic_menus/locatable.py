@@ -133,10 +133,12 @@ class Locatable(GameObject):
             mask=mask
         )
 
+        # flat screen patches score inf / nan: never a match
+        finite = numpy.isfinite(matches)
         if self.match_method == cv2.TM_CCOEFF_NORMED:
-            (my, mx) = numpy.where(matches >= self.match_threshold)
+            (my, mx) = numpy.where(finite & (matches >= self.match_threshold))
         elif self.match_method == cv2.TM_SQDIFF_NORMED:
-            (my, mx) = numpy.where(matches <= 1)
+            (my, mx) = numpy.where(finite & (matches <= 1))
         else:
             self.client.logger.warning(
                 'Unsupported match method for locatable: '
