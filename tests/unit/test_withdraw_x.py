@@ -3,7 +3,8 @@ import unittest
 import numpy
 
 from wizard_eyes.game_objects.bank.withdraw_x import (judge, load,
-                                                      read_amount, x_line)
+                                                      read_amount, text_mask,
+                                                      white_mask, x_line)
 
 
 class TestWithdrawX(unittest.TestCase):
@@ -20,6 +21,20 @@ class TestWithdrawX(unittest.TestCase):
             m[y:y + h, x:x + w] = g
             x += w + gap
         return m
+
+    def test_pale_ground(self):
+        """12-23 at Wintertodt: a snow speck after the number ("14?")."""
+        m = self.text([load('1'), load('4')])
+        img = numpy.full(m.shape + (3,), (141, 146, 153), numpy.uint8)
+        shadow = numpy.zeros_like(m)
+        shadow[1:, 1:] = m[:-1, :-1]
+        img[shadow & ~m] = (28, 29, 31)
+        img[m] = (231, 232, 234)
+        end = numpy.where(m.any(axis=0))[0][-1]
+        img[10:12, end + 4] = (151, 160, 163)     # a speck, no shadow
+        self.assertEqual(read_amount(white_mask(img)), '14?')
+        self.assertEqual(read_amount(text_mask(img)), '14')
+        self.assertEqual(text_mask(img).sum(), m.sum())
 
     def test_amount_any_spacing(self):
         one, four = load('1'), load('4')

@@ -33,6 +33,11 @@ from ...file_path_utils import ensure_local, get_root
 WHITE = 150
 """The darkest the text gets: some of its pixels are shaded."""
 MAX_TINT = 40
+BRIGHT = 190
+"""A letter has pixels at least this bright (pale ground, e.g. snow specks
+at Wintertodt, is whitish but dimmer)."""
+SHADOW = 50
+"""The text's shadow, a pixel below / right of its letters, is darker."""
 GLYPH_SCORE = 0.85
 PROMPT_THRESHOLD = 0.9
 GAP = 9
@@ -67,6 +72,26 @@ def white_mask(bgr: numpy.ndarray) -> numpy.ndarray:
     c = bgr[:, :, :3].astype(int)
     low, high = c.min(axis=2), c.max(axis=2)
     return (low > WHITE) & (high - low < MAX_TINT)
+
+
+def text_mask(bgr: numpy.ndarray) -> numpy.ndarray:
+    """``white_mask`` without the pale bits of ground behind the text: only
+    the shapes that are bright somewhere and cast the text's dark shadow are
+    kept (12-23: a snow speck after "Withdraw-14" read as "14?" at
+    Wintertodt, and the mixer gave up)."""
+    mask = white_mask(bgr)
+    c = bgr[:, :, :3].astype(int)
+    bright = mask & (c.min(axis=2) >= BRIGHT)
+    dark = (c.max(axis=2) < SHADOW) & ~mask
+    shaded = numpy.zeros_like(mask)
+    shaded[:-1, :] |= dark[1:, :]
+    shaded[:, :-1] |= dark[:, 1:]
+    shaded[:-1, :-1] |= dark[1:, 1:]
+    shaded &= mask
+    _, labels = cv2.connectedComponents(mask.astype(numpy.uint8),
+                                        connectivity=8)
+    keep = numpy.intersect1d(labels[bright], labels[shaded])
+    return mask & numpy.isin(labels, keep)
 
 
 def trim(mask: numpy.ndarray) -> numpy.ndarray:
@@ -240,7 +265,7 @@ class WithdrawX:
                                      mode=self.client.BGRA)
         if img is None:
             return None
-        mask = white_mask(img)
+        mask = text_mask(img)
         # a maximised window's frame can show as white columns down the
         # edge of the grab (an "i" in front of the text for the OCR)
         mask[:, mask.all(axis=0)] = False
