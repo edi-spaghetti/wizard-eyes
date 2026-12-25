@@ -21,6 +21,31 @@ TOP_MATCH = 0.5
 takes in the title bar, which the mouse's options text can cover: 0.67)."""
 WIDTH = 488
 """The bank's width in the game's own pixels."""
+GAME_MIN = (765, 503)
+"""The smallest the game is drawn at (its own pixels, resizable mode): on a
+small window RuneLite stretches it LESS than the profile says, to fit
+(user, 2026-12-25: phone-size screen, 1280 x 800: 1.3 instead of 2.0)."""
+TITLE = 28
+"""RuneLite's own title bar, at the top of the client picture."""
+SIDE = (46, 46 + 225, 46 + 237, 46 + 249)
+"""What RuneLite's sidebar may take from the game's width: its icon strip
+alone, or with a panel open (237 wide on vm12; the scale must be within
+about 1.5% for the corner to match, so a few widths round it)."""
+
+
+def scales(shape, scale: float) -> list:
+    """The scales the game may be stretched by in a client picture of
+    ``shape``: the profile's, or less where the window is too small for the
+    game at that size (whether a sidebar panel is open is not known here, so
+    each case), the profile's first."""
+    h, w = shape[:2]
+    by_height = (h - TITLE) / GAME_MIN[1]
+    out = [scale]
+    for side in SIDE:
+        s = round(min(scale, by_height, (w - side) / GAME_MIN[0]), 3)
+        if s >= 1.0 and all(abs(s - o) > 0.008 for o in out):
+            out.append(s)
+    return out
 
 
 def _score(img, template, mask) -> numpy.ndarray:
@@ -36,10 +61,24 @@ def _shrink(gray, scale: float):
                       interpolation=cv2.INTER_AREA)
 
 
+def find_bank_at(gray, top_left, tl_mask, bottom_right, br_mask,
+                 candidates) -> Optional[Tuple[Box, float]]:
+    """The bank's box and the scale it was found at, trying each of
+    ``candidates`` (see :func:`scales`) and keeping the best match."""
+    best = None
+    for scale in candidates:
+        found = find_bank(gray, top_left, tl_mask, bottom_right, br_mask, scale,
+                          with_score=True)
+        if found is not None and (best is None or found[1] > best[1]):
+            best = (found[0], found[1], scale)
+    return None if best is None else (best[0], best[2])
+
+
 def find_bank(gray, top_left, tl_mask, bottom_right, br_mask,
-              scale: float) -> Optional[Box]:
-    """The bank's box in the picture (x1, y1, x2, y2 inclusive), or None.
-    About 40 ms on a 1920 x 1200 picture."""
+              scale: float, with_score: bool = False):
+    """The bank's box in the picture (x1, y1, x2, y2 inclusive), or None
+    (``with_score``: (box, its corner's score)). About 40 ms on a
+    1920 x 1200 picture."""
     small = _shrink(gray, scale)
     r = _score(small, bottom_right, br_mask)
     _, best, _, (bx, by) = cv2.minMaxLoc(r)
@@ -58,8 +97,9 @@ def find_bank(gray, top_left, tl_mask, bottom_right, br_mask,
         if top >= TOP_MATCH:
             y1 = ty
     s = scale
-    return (int(round(x1 * s)), int(round(y1 * s)),
-            int(round((x2 + 1) * s)) - 1, int(round((y2 + 1) * s)) - 1)
+    box = (int(round(x1 * s)), int(round(y1 * s)),
+           int(round((x2 + 1) * s)) - 1, int(round((y2 + 1) * s)) - 1)
+    return (box, best) if with_score else box
 
 
 def still_there(gray, box: Box, bottom_right, br_mask, scale: float) -> bool:

@@ -37,8 +37,9 @@ from typing import Callable, List, Optional, Tuple
 from .log_overlay import tidy
 
 HEIGHT = 24
-LEFT = 330
-"""From RuneLite's window's left edge: clear of its title."""
+LEFT = 215
+"""From RuneLite's window's left edge: clear of its title ("RuneLite -
+<name>"; user, 2026-12-25: moved left for room on the phone-size screen)."""
 RIGHT = 320
 """Kept clear at the right: RuneLite's own title bar buttons, and the farm
 PC's Unlock mouse / Paste over the VM's window there."""
@@ -54,6 +55,8 @@ MOODS = {'working': '#1e508c', 'resting': '#5f378c', 'paused': '#785f14',
 """The headline's colour (the farm PC's strip had the same)."""
 VPN_COLOURS = {'ok': '#196932', 'warn': '#965500', 'bad': '#be1919',
                'unknown': '#3c3c3c'}
+
+VPN_SHORT = {'ok': 'VPN', 'warn': 'VPN !', 'bad': 'VPN \u2717', 'unknown': 'VPN ?'}
 
 Control = dict
 """``{command, label, busy}``: a button (the planner's ``controls``)."""
@@ -147,7 +150,10 @@ class Strip:
         self.head.setStyleSheet(f'background:{colour};')
         self.head.setText(headline or '')
         if vpn and vpn.get('text'):
-            self.vpn.setText(str(vpn['text']))
+            # (short: the colour says how it is, the whole text on hover;
+            # user, 2026-12-25: it took too much room)
+            self.vpn.setText(VPN_SHORT.get(vpn.get('level')) or VPN_SHORT['unknown'])
+            self.vpn.setToolTip(str(vpn['text']))
             self.vpn.setStyleSheet('background:%s;' % (
                 VPN_COLOURS.get(vpn.get('level')) or VPN_COLOURS['unknown']))
             self.vpn.show()
@@ -344,8 +350,10 @@ class PlannerFeed:
         line = o.get('line')
         if self.note and time.time() < self.note[1]:
             line = self.note[0]
+        # (just "vm12|<account>", user 2026-12-25: the mood is the colour)
+        who = o.get('account') or o.get('headline') or ''
         return {'mood': o.get('mood') or 'unknown',
-                'headline': f"{short}  |  {o.get('headline') or ''}",
+                'headline': f"{short}|{who}" if who else short,
                 'line': line, 'vpn': o.get('vpn'),
                 'controls': [c for c in (o.get('controls') or []) if isinstance(c, dict)]}
 

@@ -398,7 +398,8 @@ class Bank(AbstractContainer):
             widget.interface.icons = dict()
 
     STRETCHED_FIND_EVERY = 1.0
-    """Stretched: while closed, look for the bank this often (40 ms a look)."""
+    """Stretched: while closed, look for the bank this often (40 ms a look);
+    twice as often on a small window, where each look tries one scale."""
 
     def _update_stretched(self):
         """A stretched profile: only where the bank is and whether it's
@@ -408,7 +409,7 @@ class Bank(AbstractContainer):
         if img is None:
             return
         x0, y0 = self.client.get_bbox()[:2]
-        s = self.client.ui_scale
+        s = getattr(self, '_stretch_scale', None) or self.client.ui_scale
         br, brm = self.templates['bottom_right'], self.masks['bottom_right']
         if self.located:
             x1, y1, x2, y2 = self.get_bbox()
@@ -418,13 +419,27 @@ class Bank(AbstractContainer):
                 return
             self.located = self.open = False
             self._relocate_at = 0.0         # (closed or moved: look now)
+        # the profile's scale, or less on a small window (user, 2026-12-25:
+        # the phone-size screen): one scale a look, the one it was last
+        # found at every other look, the others in turn between
+        scales = stretched.scales(img.shape, self.client.ui_scale)
         now = time.monotonic()
-        if now - self._relocate_at < self.STRETCHED_FIND_EVERY:
+        every = self.STRETCHED_FIND_EVERY / (2 if len(scales) > 1 else 1)
+        if now - self._relocate_at < every:
             return
         self._relocate_at = now
+        turn = getattr(self, '_scale_turn', 0)
+        self._scale_turn = turn + 1
+        good = getattr(self, '_stretch_scale', None)
+        if good in scales and len(scales) > 1:
+            others = [x for x in scales if x != good]
+            s = good if turn % 2 == 0 else others[(turn // 2) % len(others)]
+        else:
+            s = scales[turn % len(scales)]
         box = stretched.find_bank(img, self.templates['top_left'],
                                   self.masks['top_left'], br, brm, s)
         if box is not None:
+            self._stretch_scale = s
             bx1, by1, bx2, by2 = box
             self.set_aoi(x0 + bx1, y0 + by1, x0 + bx2, y0 + by2)
             self.located = self.open = True

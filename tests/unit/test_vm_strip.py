@@ -50,7 +50,8 @@ class TestPlannerFeed(unittest.TestCase):
             time.sleep(0.01)
 
     def test_shows_the_planners_answer(self):
-        f, calls = self.feed([{'mood': 'working', 'headline': 'weestoater: working', 'line': 'REC 3m',
+        f, calls = self.feed([{'mood': 'working', 'headline': 'weestoater: working', 'account': 'weestoater',
+                               'line': 'REC 3m',
                                'vpn': {'text': 'VPN: Active', 'level': 'ok'},
                                'controls': [{'command': 'pause', 'label': 'Pause', 'busy': False}]}])
         self.assertIn('asking the planner', f.state()['headline'])
@@ -58,8 +59,11 @@ class TestPlannerFeed(unittest.TestCase):
         self.wait(f)
         self.assertEqual(calls[0], 'http://10.0.2.2:18766/api/vms/wizard-eyes-vm12/overlay?strip=vm')
         s = f.state()
-        self.assertEqual((s['mood'], s['headline'], s['line']), ('working', 'vm12  |  weestoater: working', 'REC 3m'))
+        self.assertEqual((s['mood'], s['headline'], s['line']), ('working', 'vm12|weestoater', 'REC 3m'))
         self.assertEqual(s['controls'][0]['command'], 'pause')
+        # (no account: the headline)
+        f.latest = {'mood': 'idle', 'headline': 'idle'}
+        self.assertEqual(f.state()['headline'], 'vm12|idle')
 
     def test_planner_down(self):
         f, _ = self.feed([])
@@ -94,6 +98,7 @@ class TestStrip(unittest.TestCase):
         self.assertEqual(s.full_line, '0h 1m 2s  banking')
         self.assertEqual([b.text() for b in s.buttons], ['Pause', 'Sync...'])
         self.assertFalse(s.buttons[1].isEnabled())
+        self.assertEqual((s.vpn.text(), s.vpn.toolTip()), ('VPN', 'VPN: Active'))
         s.buttons[0].click()
         self.assertEqual(clicked, ['pause'])
         self.assertFalse(s.buttons[0].isEnabled())

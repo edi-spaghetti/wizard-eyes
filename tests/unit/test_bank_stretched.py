@@ -45,3 +45,26 @@ class TestStretchedBank(TestCase):
     def test_top_covered_is_the_pictures_top(self):
         self.game[20:55, 112:192] = 75          # (the title bar covered)
         self.assertEqual(self.find(self.game, 1.0)[1], 0)
+
+    def test_small_window_stretches_less(self):
+        # (user, 2026-12-25: the phone-size screen, 1280 x 800: the "good"
+        # profile's 2.0 doesn't fit, RuneLite stretches the game 1.3 times)
+        self.assertEqual(st.scales((1200, 1920), 2.0), [2.0])
+        found = st.scales((774, 1281), 2.0)
+        self.assertEqual(found[0], 2.0)
+        self.assertTrue(any(abs(s - 1.3) < 0.02 for s in found), found)
+        # (smooth corners: random noise doesn't survive a 1.3 times stretch,
+        # the game's own drawing does)
+        self.br = cv2.GaussianBlur(self.br, (0, 0), 2)
+        self.tl = cv2.GaussianBlur(self.tl, (0, 0), 2)
+        self.game[380:423, 520:600] = self.br
+        self.game[20:55, 112:192] = self.tl
+        scale = 998 / 765
+        img = numpy.full((774, 1281), 75, numpy.uint8)
+        big = cv2.resize(self.game, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+        img[28:28 + big.shape[0], 5:5 + big.shape[1]] = big[:746]
+        self.assertIsNone(self.find(img, 2.0))
+        box, at = st.find_bank_at(img, self.tl, self.tlm, self.br, self.brm, found)
+        self.assertLess(abs(at - scale), 0.02)
+        self.assertLess(abs(box[2] - (5 + 600 * scale - 1)), 4)
+        self.assertTrue(st.still_there(img, box, self.br, self.brm, at))
