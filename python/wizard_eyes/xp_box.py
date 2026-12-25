@@ -30,6 +30,10 @@ WIDTH_1X = (100, 160)
 """The box's width in the game's own pixels (126 on vm12)."""
 HEIGHT_1X = (28, 44)
 """Its height (35.5)."""
+HEIGHT_AT_1X = 35.5
+"""Its height in the game's own pixels: the box found says how big the game
+is drawn (user, 2026-12-25: 1.3 times, not the profile's 2.0, on the
+phone-size screen: RuneLite stretches less when the window is small)."""
 ICON_MATCH = 0.75
 """The least icon score (0.92-0.94 right, 0.43 at most wrong)."""
 GLYPH_DISTANCE = 8.0
@@ -68,14 +72,17 @@ def border_rows(bgr: numpy.ndarray) -> numpy.ndarray:
     return d.max(axis=2) <= BORDER_SLACK
 
 
-def find_box(bgr: numpy.ndarray, scale: float = 1.0) -> Optional[Box]:
+def find_box(bgr: numpy.ndarray, scale: float = 1.0,
+             smallest: Optional[float] = None) -> Optional[Box]:
     """The box (x1, y1, x2, y2: its top and bottom border rows) in the
-    picture, or None."""
+    picture, or None. ``smallest``: the game may be drawn smaller than
+    ``scale`` times, down to this."""
+    low = scale if smallest is None else min(scale, smallest)
     near = border_rows(bgr)
-    least = int(WIDTH_1X[0] * scale)
+    least = int(WIDTH_1X[0] * low)
     ys = numpy.where(near.sum(axis=1) >= least)[0]
     rows = {int(y): _runs(near[y], least) for y in ys}
-    lo, hi = HEIGHT_1X[0] * scale, HEIGHT_1X[1] * scale
+    lo, hi = HEIGHT_1X[0] * low, HEIGHT_1X[1] * scale
     for y1 in rows:
         for y2 in rows:
             if not lo <= y2 - y1 <= hi:
@@ -107,16 +114,33 @@ class XpBox:
         """``glyphs``: a :class:`wizard_eyes.glyphs.GlyphReader` of the
         overlay font at this size (the grid info's); ``icons``: BGRA skill
         icons by skill (default: ``data/gauges/xp_icons``)."""
+        self.profile_scale = scale
         self.scale = scale
+        """How big the game is drawn: the profile's until the box is found,
+        then from the box's height."""
         self.glyphs = glyphs
         self.box: Optional[Box] = None
         self.searched = 0.0
+        self.originals = icons if icons is not None else self._load_icons()
+        self.icons: dict = {}
+        self.icons_scale = None
+        self.shape = None
+        """The picture's size the box was found in (another: looked for again)."""
+        self._icons_for(scale)
+        self._skill_seen: Tuple[bytes, Optional[str]] = (b'', None)
+
+    def _icons_for(self, scale: float):
+        """:attr:`icons`: the skill icons drawn ``scale`` times their size."""
+        key = round(scale, 2)
+        if key == self.icons_scale:
+            return
+        self.icons_scale = key
         self.icons = {}
-        for skill, a in (icons if icons is not None else self._load_icons()).items():
-            t = cv2.resize(a, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+        for skill, a in self.originals.items():
+            t = cv2.resize(a, None, fx=key, fy=key,
+                           interpolation=cv2.INTER_NEAREST if key == int(key) else cv2.INTER_LINEAR)
             m = (t[..., 3] > 128).astype(numpy.uint8) * 255
             self.icons[skill] = (t[..., :3].copy(), cv2.merge([m, m, m]))
-        self._skill_seen: Tuple[bytes, Optional[str]] = (b'', None)
 
     @staticmethod
     def _load_icons() -> Dict[str, numpy.ndarray]:
@@ -132,6 +156,8 @@ class XpBox:
 
     def read(self, bgr: numpy.ndarray) -> Optional[Tuple[str, int]]:
         """(skill, experience) when the box shows now, else None."""
+        if self.box is not None and bgr.shape[:2] != self.shape:
+            self.box = None         # (the window changed size)
         if self.box is None:
             now = time.monotonic()
             if now - self.searched < SEARCH_EVERY:
@@ -140,11 +166,14 @@ class XpBox:
             h, w = bgr.shape[:2]
             sx1, sy1, sx2, sy2 = (int(SEARCH[0] * w), int(SEARCH[1] * h),
                                   int(SEARCH[2] * w), int(SEARCH[3] * h))
-            found = find_box(bgr[sy1:sy2, sx1:sx2], self.scale)
+            found = find_box(bgr[sy1:sy2, sx1:sx2], self.profile_scale, smallest=1.0)
             if found is None:
                 return None
             x1, y1, x2, y2 = found
             self.box = (x1 + sx1, y1 + sy1, x2 + sx1, y2 + sy1)
+            self.shape = bgr.shape[:2]
+            self.scale = (y2 - y1) / HEIGHT_AT_1X
+            self._icons_for(self.scale)
         if not showing(bgr, self.box):
             return None
         xp = self.number(bgr)

@@ -67,3 +67,20 @@ class TestXpBox(TestCase):
         self.assertEqual(r.searched, searched)
         r.searched -= xp_box.SEARCH_EVERY
         self.assertEqual(r.read(self.img), ('prayer', 10313))
+
+    def test_small_window_draws_it_smaller(self):
+        # (user, 2026-12-25: the phone-size screen: the game 1.3 times its
+        # size, not the profile's 2.0; vm12's box was 163 x 46)
+        img = numpy.full((400, 700, 3), 40, numpy.uint8)
+        img[56, 553:717] = xp_box.BORDER_BGR
+        img[102, 553:717] = xp_box.BORDER_BGR
+        import cv2
+        small = cv2.resize(self.icons['prayer'][..., :3], None, fx=1.3, fy=1.3, interpolation=cv2.INTER_LINEAR)
+        img[60:60 + small.shape[0], 558:558 + small.shape[1]] = small
+        r = self.reader()
+        self.assertEqual(r.read(img), ('prayer', 10313))
+        self.assertAlmostEqual(r.scale, 1.3, delta=0.02)
+        # another window size: looked for again
+        r.searched = 0.0
+        self.assertIsNone(r.read(img[:300, :600].copy() * 0 + 40))
+        self.assertIsNone(r.box)
