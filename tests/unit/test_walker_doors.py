@@ -235,3 +235,54 @@ class TestProbe(Screen):
         self.assertIsNone(w.probe)
         self.assertIsNone(w.failed)
         self.assertEqual(self.clicks, [])
+
+
+class TestScreenWalk(Screen):
+    """Short walks are clicked on the game screen once the tile says "Walk
+    here": live 2026-12-27 one-tile minimap clicks north / east often
+    landed on our own tile (the player never moved)."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.client.get_bbox.return_value = (-1000, -1000, 1500, 1500)
+        self.app.client.game_screen.is_clickable.return_value = True
+        self.texts = []
+
+    def text(self):
+        return self.texts.pop(0) if self.texts else 'Walk here'
+
+    def walk(self, goal, frames=20):
+        self.pos = (4, 2, 0)
+        w = Walker(self.app, [goal], cm=open_field())
+        for _ in range(frames):
+            self.steps(w, 1)
+            if w.expect is not None:
+                break
+        return w
+
+    def test_next_tile_clicked_on_screen(self):
+        w = self.walk((3, 2, 0))
+        self.assertEqual(w.expect.goal, (3, 2, 0))
+        click = self.app.client.screen.click_aoi.call_args[0]
+        self.assertEqual(click[:2], self.mouse)
+        # in the middle of the tile west of ours
+        self.assertTrue(100 + 7 + 16 <= self.mouse[0] <= 180 - 7 - 16)
+
+    def test_waits_for_walk_here(self):
+        self.texts = ['Close Door', 'Close Door']
+        w = self.walk((3, 2, 0))
+        self.assertEqual(w.expect.goal, (3, 2, 0))
+        self.assertEqual(self.app.client.screen.click_aoi.call_count, 1)
+
+    def test_minimap_when_never_walk_here(self):
+        self.texts = ['Talk-to Guard'] * 100
+        w = self.walk((3, 2, 0), frames=60)
+        self.assertEqual(w.expect.goal, (3, 2, 0))
+        # the minimap click: tile west of the orb centre (75, 75), 4 px
+        x1, y1, x2, y2 = self.app.client.screen.click_aoi.call_args[0][:4]
+        self.assertEqual(((x1 + x2) / 2, (y1 + y2) / 2), (71, 75))
+
+    def test_far_tiles_still_on_the_minimap(self):
+        w = self.walk((12, 2, 0))
+        self.assertIsNotNone(w.expect)
+        self.assertIsNone(w.screen_walk)

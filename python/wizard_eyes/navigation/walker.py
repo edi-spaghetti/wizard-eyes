@@ -60,7 +60,7 @@ def in_view(client, entity: GameEntity) -> bool:
     so it can be hovered and clicked."""
     try:
         x1, y1, x2, y2 = entity.get_bbox()
-    except TypeError:  # no bounding box: off screen
+    except (TypeError, ValueError):  # no bounding box: off screen
         return False
     cx1, cy1, cx2, cy2 = client.get_bbox()
     mx, my = (cx2 - cx1) * VIEW_CORNER, (cy2 - cy1) * VIEW_CORNER
@@ -107,6 +107,20 @@ class Expectation:
     """Passed over the goal while moving (must stop on it to count)."""
 
 
+@dataclass
+class ScreenWalk:
+    """A short walk clicked on the game screen once the mouse text over
+    the tile says "Walk here" (not "Close" on an open door, an NPC...)."""
+    start: Tile
+    goal: Tile
+    cost: int
+    final: bool
+    door: Optional[DoorKey]
+    entity: GameEntity
+    frames: int = 0
+    moved_at: float = 0.0
+
+
 class Walker:
 
     RECLICK_DISTANCE = 4
@@ -141,9 +155,21 @@ class Walker:
     """Failures at one door (didn't open, or couldn't get through) before
     giving up."""
 
-    DOOR_HOVERS = 6
+    DOOR_HOVERS = 4
     """Hovers over a door's tiles without finding Open / Close before
-    trying (once) to walk through."""
+    trying (once) to walk through. An open door has swung off its edge, so
+    nothing shows there; a shut one showed "Open" within 3 hovers in every
+    live test (2026-12-27, 20 doors)."""
+
+    SCREEN_CLICK_TILES = 2
+    """Clicks this close (tiles) go on the game screen, not the minimap:
+    a minimap tile is 4 pixels, and live (2026-12-27) one-tile minimap
+    clicks north or east often landed on our own tile, so the player didn't
+    move (stopped short at doors, "can't get through" open doors)."""
+
+    SCREEN_CLICK_FRAMES = 8
+    """Frames spent finding "Walk here" on a tile before clicking the
+    minimap instead."""
 
     DOOR_OPEN_SECONDS = 2.0
     """Wait after clicking "Open" before checking the door again (the
@@ -240,6 +266,8 @@ class Walker:
         """Edge to look for an unknown door / gate on: we stopped short
         there with no door known on the way."""
         self.probe_pending = False
+        self.screen_walk: Optional[ScreenWalk] = None
+        """Short walk waiting for "Walk here" on its tile on screen."""
 
     @property
     def log(self):
@@ -334,12 +362,80 @@ class Walker:
 
     def walk_to(self, pos: Tile, tile: Tile, cost: int, final: bool,
                 door: Optional[DoorKey] = None):
-        """Click a tile on the minimap and record what should happen."""
-        x, y = self.minimap_xy(pos, tile)
+        """Click a tile (on the game screen when it's close, else on the
+        minimap) and record what should happen."""
+        if chebyshev(pos, tile) <= self.SCREEN_CLICK_TILES:
+            entity = self._tile_entity(tile)
+            if in_view(self.client, entity):
+                self.screen_walk = ScreenWalk(pos, tile, cost, final, door,
+                                              entity)
+                return
+        self._minimap_walk(pos, tile, cost, final, door)
+
+    def _minimap_walk(self, pos: Tile, tile: Tile, cost: int, final: bool,
+                      door: Optional[DoorKey]):
+        self.click(*self.minimap_xy(pos, tile))
+        self._expect(pos, tile, cost, final, door)
+
+    def screen_walk_step(self, pos: Tile) -> None:
+        """One frame of a short walk clicked on the game screen: hover the
+        middle of the tile, click once the mouse text says "Walk here"."""
+        sw = self.screen_walk
+        if pos != sw.start:
+            self.screen_walk = None  # moved meanwhile: plan again
+            return
+        now = time.time()
+        self.app._update_game_entities(sw.entity)
+        try:
+            x1, y1, x2, y2 = (int(v) for v in sw.entity.get_bbox())
+        except (TypeError, ValueError):
+            x1 = None
+        if x1 is None or not in_view(self.client, sw.entity) or \
+                sw.frames >= self.SCREEN_CLICK_FRAMES:
+            self.screen_walk = None
+            self.log.info(f'Walk: no "Walk here" on {sw.goal} on screen '
+                          f'({self.client.mouse_options.state!r}): '
+                          f'minimap instead')
+            self._minimap_walk(sw.start, sw.goal, sw.cost, sw.final,
+                               sw.door)
+            return
+        # the middle of the tile, away from its edges (doors, walls)
+        mx, my = (x2 - x1) // 4, (y2 - y1) // 4
+        inner = (x1 + mx, y1 + my, x2 - mx, y2 - my)
+
+        def method():
+            return inner
+        if not sw.entity.is_inside(*self.client.screen.mouse_xy,
+                                   method=method):
+            self.client.screen.mouse_to_object(sw.entity, method=method)
+            sw.moved_at = now
+            sw.frames += 1
+            self.app.msg.append(f'hovering {sw.goal}')
+            return
+        if now - sw.moved_at < self.DOOR_HOVER_SETTLE:
+            self.app.msg.append('waiting for the mouse text')
+            return
+        text = self.client.mouse_options.state or ''
+        if re.search('^[Ww]alk', text):
+            self.client.screen.click_aoi(*self.client.screen.mouse_xy,
+                                         *self.client.screen.mouse_xy,
+                                         speed=0.5)
+            self.clicked_at = now
+            self.screen_walk = None
+            self._expect(sw.start, sw.goal, sw.cost, sw.final, sw.door,
+                         how='on screen')
+            return
+        # something else under the mouse (an open door, an NPC): elsewhere
+        sw.frames += 1
+        self.client.screen.mouse_to_object(sw.entity, method=method)
+        sw.moved_at = now
+
+    def _expect(self, pos: Tile, tile: Tile, cost: int, final: bool,
+                door: Optional[DoorKey], how: str = ''):
         what = f'walk {pos} -> {tile}' + (f' through door {door}'
                                            if door else '')
-        self.log.info(f'Walk: expect {what} (cost {cost})')
-        self.click(x, y)
+        self.log.info(f'Walk: expect {what} (cost {cost})'
+                      + (f', clicked {how}' if how else ''))
         self.clicks += 1
         self.expect = Expectation(
             what, pos, tile, cost,
@@ -722,6 +818,10 @@ class Walker:
             self.log.info(f'Walk: close enough to {self.target} at {pos} in '
                           f'{now - self.started:.0f}s, {self.clicks} clicks')
             self.arrived = True
+            return
+
+        if self.screen_walk is not None:
+            self.screen_walk_step(pos)
             return
 
         # check the last click did what we expected before anything else
