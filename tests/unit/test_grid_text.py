@@ -5,6 +5,7 @@
 import unittest
 import unittest.mock
 
+import cv2
 import numpy
 
 from wizard_eyes import grid_text as gt
@@ -33,6 +34,27 @@ def scene(wall=False):
     return img
 
 
+class TestSmallWriting(unittest.TestCase):
+    """user, 2026-12-27: coordinates at any screen size. At 1:1 (1056x660,
+    the game not stretched) the box's writing is about 9 px high."""
+
+    def test_small_glyphs_learnt_from_an_agreed_reading(self):
+        g = gt.GridText(ocr=None)
+        crop = numpy.zeros((40, 300, 3), numpy.uint8)
+        cv2.putText(crop, 'Tile 3084, 3506, 0', (2, 30), cv2.FONT_HERSHEY_PLAIN,
+                    1.6, (255, 255, 255), 2)
+        mask = gt.white_text(crop, 120)
+        self.assertIsNone(g.learnt)
+        g._learn(mask, 40, (3084, 3506, 0))
+        self.assertEqual(g.learnt[0], 40)
+        self.assertEqual(g._learnt_read(mask), (3084, 3506, 0))
+        # a digit not learnt yet doesn't fit: None (tesseract reads it)
+        other = numpy.zeros_like(crop)
+        cv2.putText(other, 'Tile 3084, 3506, 7', (2, 30), cv2.FONT_HERSHEY_PLAIN,
+                    1.6, (255, 255, 255), 2)
+        self.assertIsNone(g._learnt_read(gt.white_text(other, 120)))
+
+
 class TestReader(unittest.TestCase):
     """The panel's first line found by its writing (user, 2026-12-16), read
     there until that fails, looked for again now and then."""
@@ -41,7 +63,7 @@ class TestReader(unittest.TestCase):
         g = gt.GridText(ocr=None)
         found = []
 
-        def locate(img, area=None):
+        def locate(img, area=None, upscale=1):
             found.append(area)
             g.line = (13, 101, 298, 131)
             return True
@@ -64,7 +86,7 @@ class TestReader(unittest.TestCase):
     def test_not_there_looked_for_now_and_then(self):
         g = gt.GridText(ocr=None)
         looked = []
-        g.locate = lambda img, area=None: looked.append(1) and False
+        g.locate = lambda img, area=None, upscale=1: looked.append(1) and False
         for _ in range(5):
             self.assertIsNone(g.read(scene()))
         self.assertEqual(len(looked), 1)
@@ -76,7 +98,7 @@ class TestReader(unittest.TestCase):
         g = gt.GridText(ocr=None)
         areas = []
 
-        def locate(img, area=None):
+        def locate(img, area=None, upscale=1):
             areas.append(area)
             if len(areas) == 1:         # found once, at the bottom right
                 g.line = (700, 600, 880, 620)
@@ -88,14 +110,15 @@ class TestReader(unittest.TestCase):
         g._read_line = lambda img: reads.pop(0) if reads else None
         self.assertEqual(g.read(scene()), (3164, 3486, 0))
         self.assertIsNone(g.read(scene()))      # lost: near, then everywhere
-        self.assertEqual(areas[1], (620, 520, 960, 700))
-        self.assertIsNone(areas[2])
+        # (near: at each size; everywhere: one size a time)
+        n = len(gt.UPSCALES)
+        self.assertEqual(areas[1:1 + n], [(620, 520, 960, 700)] * n)
+        self.assertIsNone(areas[1 + n])
         self.assertIsNone(g.read(scene()))      # both too soon to look again
-        self.assertEqual(len(areas), 3)
+        self.assertEqual(len(areas), 2 + n)
         g.near_search_at -= gt.NEAR_SEARCH_EVERY
         g.read(scene())                          # near again, not everywhere
-        self.assertEqual(areas[3], g.near)
-        self.assertEqual(len(areas), 4)
+        self.assertEqual(areas[2 + n:], [g.near] * n)
 
     def test_searches_the_whole_client_by_default(self):
         self.assertEqual(gt.SEARCH, (0.0, 0.0, 1.0, 1.0))
@@ -128,7 +151,7 @@ class TestGaugeByProfile(unittest.TestCase):
     def test_stretched_reads_by_the_writing(self):
         g = self.gauge(True)
         reader = gt.GridText(ocr=None)
-        reader.locate = lambda img, area=None: setattr(reader, 'line', (13, 41, 260, 70)) or True
+        reader.locate = lambda img, area=None, upscale=1: setattr(reader, 'line', (13, 41, 260, 70)) or True
         reader._read_line = lambda img: (3002, 3312, 0)
         g._text = reader
         g.update()

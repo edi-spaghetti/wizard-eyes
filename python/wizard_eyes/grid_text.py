@@ -35,9 +35,11 @@ TEXT_HEIGHT = 30
 capitals about 20-30 px tall)."""
 TILE_LINE = re.compile(r'\s*T[il1]?[il1e]')
 """The line read starts with "Tile" (OCR sometimes drops a letter)."""
-VARIANTS = ((120, 40), (120, 30), (120, 50), (120, 45), (135, 40), (120, 60))
-"""(lowest white level, line height) tried in turn until two readings
-agree (tuned on a Stretched Mode screenshot from vm9)."""
+VARIANTS = ((120, 40), (120, 30), (120, 50), (120, 45), (135, 40), (120, 60),
+            (100, 40), (100, 60), (110, 30), (100, 50))
+"""(lowest white level, line height) tried in turn until three readings
+agree (tuned on a Stretched Mode screenshot from vm9; the last four for the
+small 1:1 font made bigger, where a '4' often goes: vm12 at 1056x660)."""
 
 
 def white_text(img: numpy.ndarray, lowest: int = 150,
@@ -66,6 +68,19 @@ GLYPH_DISTANCE = 5.0
 """A glyph read whose worst character is farther than this from every
 reference falls back to tesseract (left-one-out tests: right reads <= 2.7,
 wrong ones >= 8)."""
+UPSCALES = (1, 2)
+"""Sizes the search area is read at for the word "Tile", one per search in
+turn (user, 2026-12-27: any screen size). At 1:1 (a small screen, the game
+not stretched, e.g. 1056x660) the box's capitals are about 9 px, too small
+for tesseract: twice the size finds them. Taking turns keeps each search
+as quick as before (a 2x search is about 4 times the work)."""
+SMALL_LOWEST = 120
+"""White level of the writing once a small line is made bigger."""
+SMALL_LINE = 24
+"""A line found shorter than this (client pixels) is made bigger before it
+is read (to about :data:`TEXT_HEIGHT` and more), smoothly."""
+LEARN_EACH = 4
+"""Learnt glyphs kept of each character."""
 WORD_SEARCH_EVERY = 3.0
 """Seconds between searches of the whole area for the word "Tile" while it
 isn't found (0.25 s each on vm12, 2026-12-16)."""
@@ -99,6 +114,14 @@ class GridText:
         """The local area around where the line was first found."""
         self.word_search_at = 0.0
         self.near_search_at = 0.0
+        self.learnt = None
+        """(line height, features, labels): glyphs taught by tesseract's
+        agreed readings at this line's size (any screen size: user,
+        2026-12-27). Read with first; quick, and tesseract only when they
+        don't fit (a digit not seen yet, the size changed)."""
+        self.upscale = UPSCALES[0]
+        """The size the line was last found at (looked at first again)."""
+        self._turn = 0
 
     def _ocr(self, img: numpy.ndarray, psm: int, whitelist: str = ''):
         from PIL import Image
@@ -108,7 +131,7 @@ class GridText:
         self.ocr.SetImage(Image.fromarray(img))
 
     def locate(self, img: numpy.ndarray,
-               area: Optional[BBox] = None) -> bool:
+               area: Optional[BBox] = None, upscale: int = 1) -> bool:
         """Find the "Tile ..." line in ``area`` (client pixels; default the
         whole search area); sets :attr:`line`, and :attr:`near` the first
         time."""
@@ -122,9 +145,14 @@ class GridText:
             x2, y2 = min(w, area[2]), min(h, area[3])
         if x2 - x1 < 8 or y2 - y1 < 8:
             return False
-        mask = white_text(img[y1:y2, x1:x2])
-        # (no scaling: the box's lines may be any size; tesseract copes
-        # with the big ones and tiny ones aren't this reader's job)
+        part = img[y1:y2, x1:x2]
+        # (the big lines as they are; small ones made bigger, upscale: the
+        # picture smoothly, then its white, a little greyer: the 1:1 font's
+        # thin strokes are part grey)
+        if upscale != 1:
+            part = cv2.resize(part[..., :3], None, fx=upscale, fy=upscale,
+                              interpolation=cv2.INTER_CUBIC)
+        mask = white_text(part, 150 if upscale == 1 else SMALL_LOWEST)
         prepared = cv2.copyMakeBorder(255 - mask, 10, 10, 10, 10,
                                       cv2.BORDER_CONSTANT, value=255)
         self._ocr(prepared, PSM.SPARSE_TEXT)
@@ -133,6 +161,8 @@ class GridText:
         for word in iterate_level(self.ocr.GetIterator(), RIL.WORD):
             box = word.BoundingBox(RIL.WORD)
             if box:
+                # (back to client pixels, still with the 10 px border)
+                box = tuple(10 + (v - 10) // upscale for v in box)
                 words.append(((word.GetUTF8Text(RIL.WORD) or '').strip(),
                               box))
         for text, (bx1, by1, bx2, by2) in words:
@@ -155,7 +185,18 @@ class GridText:
                          y1 + by2 - 10 + pad)
             if self.near is None:
                 self.near = grown(self.line, NEAR * (2 * pad + height))
+            self.upscale = upscale
             return True
+        return False
+
+    def _locate_sizes(self, img: numpy.ndarray,
+                      area: Optional[BBox] = None) -> bool:
+        """:meth:`locate` near where it was: at the size it was found at,
+        then the others (a small area: quick)."""
+        for up in (self.upscale,) + tuple(u for u in UPSCALES
+                                          if u != self.upscale):
+            if self.locate(img, area, up):
+                return True
         return False
 
     def read(self, img: numpy.ndarray) -> Optional[Tile]:
@@ -180,12 +221,15 @@ class GridText:
         if self.near is not None and \
                 now - self.near_search_at >= NEAR_SEARCH_EVERY:
             self.near_search_at = now
-            found = self.locate(img, self.near)
+            found = self._locate_sizes(img, self.near)
         if not found:
             if now - self.word_search_at < WORD_SEARCH_EVERY:
                 return None
             self.word_search_at = now
-            found = self.locate(img)
+            # (one size per search over everything, in turn)
+            up = UPSCALES[self._turn % len(UPSCALES)]
+            self._turn += 1
+            found = self.locate(img, upscale=up)
         if not found:
             return None
         tile = self._read_line(img)
@@ -197,7 +241,15 @@ class GridText:
         lx1, ly1, lx2, ly2 = self.line
         h, w = img.shape[:2]
         crop = img[max(0, ly1):min(h, ly2), max(0, lx1):min(w, lx2)]
-        return self._vote(crop, ly2 - ly1) if crop.size else None
+        if not crop.size:
+            return None
+        line_height = ly2 - ly1
+        if line_height < SMALL_LINE:
+            f = -(-2 * TEXT_HEIGHT // max(1, line_height))
+            crop = cv2.resize(crop[..., :3], None, fx=f, fy=f,
+                              interpolation=cv2.INTER_CUBIC)
+            line_height *= f
+        return self._vote(crop, line_height)
 
     def _vote(self, crop: numpy.ndarray, line_height: int) -> Optional[Tile]:
         """The tile on a line: by the font's own glyphs when there are
@@ -207,8 +259,13 @@ class GridText:
         Tesseract mixes up 3 / 5 / 6 / 8 in the stretched font, often the
         same way frame after frame (1615 / 1815 / 1615 ...), which looks like
         the player teleporting back and forth."""
+        mask = white_text(crop, 120)
+        if self.learnt is not None and self.learnt[0] == line_height:
+            tile = self._learnt_read(mask)
+            if tile is not None:
+                return tile
         if self.glyphs is not None:
-            text, worst = self.glyphs.read(white_text(crop, 120))
+            text, worst = self.glyphs.read(mask)
             if worst <= GLYPH_DISTANCE:
                 return self._tile(text)
         from tesserocr import PSM
@@ -218,9 +275,45 @@ class GridText:
                               height), PSM.SINGLE_LINE, 'Tile0123456789, ')
             tile = self._tile(self.ocr.GetUTF8Text() or '')
             if tile is not None and seen.count(tile) >= 2:
+                self._learn(mask, line_height, tile)
                 return tile
             seen.append(tile)
         return None
+
+    def _learnt_read(self, mask: numpy.ndarray) -> Optional[Tile]:
+        from .glyphs import components, features
+        _, feats, labels = self.learnt
+        rows = numpy.where(mask.any(axis=1))[0]
+        if not len(rows):
+            return None
+        top, bottom = rows[0], rows[-1] + 1
+        line = mask[top:bottom]
+        text = []
+        for box in components(line):
+            d = numpy.linalg.norm(feats - features(line, box, bottom - top),
+                                  axis=1)
+            i = int(d.argmin())
+            if d[i] > GLYPH_DISTANCE:
+                return None
+            text.append(labels[i])
+        return self._tile(''.join(text).replace('Tile', 'Tile '))
+
+    def _learn(self, mask: numpy.ndarray, line_height: int, tile: Tile):
+        """The glyphs of a line tesseract agreed on, kept for this size
+        (a few of each character; a new size starts again)."""
+        from .glyphs import label_line
+        pairs = label_line(mask, 'Tile%d,%d,%d' % tile)
+        if not pairs:
+            return
+        if self.learnt is None or self.learnt[0] != line_height:
+            self.learnt = (line_height, numpy.zeros((0, len(pairs[0][1])),
+                                                    numpy.float32), [])
+        _, feats, labels = self.learnt
+        new = [(c, f) for c, f in pairs if labels.count(c) < LEARN_EACH]
+        if new:
+            feats = numpy.vstack([feats] + [f[None] for _, f in new])
+            labels = labels + [c for c, _ in new]
+            self.learnt = (line_height, feats, labels)
 
     @staticmethod
     def _tile(text: str) -> Optional[Tile]:
