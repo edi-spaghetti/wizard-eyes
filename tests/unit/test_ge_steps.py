@@ -289,5 +289,76 @@ class TestSearch(Base):
         self.assertEqual((typed, state), ('grimy cadantine', 'results'))
 
 
+class TestPickResult(Base):
+    """Live 2026-12-27: after 'vial of w' was typed the first look still
+    saw 'Vial of water' on the right of 'Vial of blood'; the list then
+    became 'Vial of water' alone on the left and the click hit nothing."""
+
+    LEFT, RIGHT = (10, 0, 60, 9), (110, 0, 160, 9)
+
+    def setUp(self):
+        super().setUp()
+        self.ge.screen = 'setup'
+        self.ge.prompt = ('buy', 'search')
+        self.ge.text['name'] = 'Choose an item...'
+        self.looks = 0
+
+        def pick():
+            self.ge.prompt = None
+            self.ge.text['name'] = 'Vial of water'
+        self.ge.on_click[self.LEFT] = pick
+
+    def run_search(self, results):
+        self.ge.search_results = results
+        o = PlaceOffer(self.app, 'buy', 'Vial of water', 5, 10)
+        o.state = 'search'
+        end = self.now + 60
+        while o.state != 'quantity' and self.now < end:
+            self.now += 0.3
+            if o.step() is not None:
+                break
+        return o
+
+    def test_waits_for_the_list_to_settle(self):
+        def results(prompt):
+            text = ''.join(self.typed)
+            if text == 'vial of':
+                return [('Vial of blood', self.LEFT),
+                        ('Vial of water', self.RIGHT)]
+            if text == 'vial of w':
+                self.looks += 1
+                if self.looks == 1:  # the list not redrawn yet
+                    return [('Vial of blood', self.LEFT),
+                            ('Yialofwater', self.RIGHT)]
+                return [('Yialofwater', self.LEFT)]
+            return []
+        o = self.run_search(results)
+        self.assertEqual(o.state, 'quantity')
+        self.assertEqual(self.ge.clicks, [self.LEFT])
+
+    def test_missed_click_tried_again(self):
+        def results(prompt):
+            return [('Vial of water', self.LEFT)] \
+                if 'vial of w' in ''.join(self.typed) else []
+        missed = []
+
+        def pick_second():
+            if not missed:
+                missed.append(1)  # the click did nothing
+                return
+            self.ge.prompt = None
+            self.ge.text['name'] = 'Vial of water'
+        self.ge.on_click[self.LEFT] = pick_second
+        o = self.run_search(results)
+        self.assertEqual(o.state, 'quantity')
+        self.assertEqual(self.ge.clicks, [self.LEFT, self.LEFT])
+
+    def test_gives_up_after_two_misses(self):
+        self.ge.on_click.clear()
+        o = self.run_search(lambda prompt: [('Vial of water', self.LEFT)])
+        self.assertNotEqual(o.state, 'quantity')
+        self.assertEqual(len(self.ge.clicks), 2)
+
+
 if __name__ == '__main__':
     unittest.main()

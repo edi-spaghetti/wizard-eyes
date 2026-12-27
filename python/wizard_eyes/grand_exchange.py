@@ -599,6 +599,9 @@ LOOK_SETTLE = 0.7
 FOUND, CLEAR = 0.88, 0.08
 """It's found once a suggestion is this similar, and this much more than any
 other one."""
+PICK_SHIFT = 3
+"""Pixels a search result may move between two looks and still be the
+one to click."""
 MAX_TRIES = 2
 
 
@@ -642,6 +645,7 @@ class PlaceOffer:
         self.since = time.time()
         self.tries: Dict[str, int] = {}
         self.typed = 0
+        self.last_pick: Optional[Box] = None
 
     @classmethod
     def sell_by_name(cls, app, inventory_icon,
@@ -669,6 +673,16 @@ class PlaceOffer:
 
     def _waited(self) -> float:
         return time.time() - self.since
+
+    def _steady(self, box: Box) -> bool:
+        """The search result to click is where it was at the last look.
+        The list changes a while after a letter is typed: live 2026-12-27
+        'Vial of water' was read beside 'Vial of blood' just before the
+        list became 'Vial of water' alone at the left, and the click went
+        to the empty place where it had been."""
+        last, self.last_pick = self.last_pick, box
+        return last is not None and all(
+            abs(a - b) <= PICK_SHIFT for a, b in zip(last, box))
 
     def _charges_ok(self, read: str) -> bool:
         """The name read has the item's charge count, or needn't: once the
@@ -796,6 +810,9 @@ class PlaceOffer:
                         len(scored) == 1 or
                         scored[0][0] - scored[1][0] >= CLEAR):
                     score, text, box = scored[0]
+                    if not self._steady(box):
+                        self.since = time.time()  # look again
+                        return None
                     self.log.info(f'GE search result {text!r} ({score:.2f}) '
                                   f'after {self.item[:self.typed]!r}')
                     ge.click(box, pad=3)
@@ -809,6 +826,7 @@ class PlaceOffer:
                 return None
             type_slowly(self.item.lower()[self.typed])
             self.typed += 1
+            self.last_pick = None
             self.since = time.time()
             return None
 
@@ -833,6 +851,8 @@ class PlaceOffer:
                                       f'{[t for t, _ in rows]}')
                 return None
             score, text, box = scored[0]
+            if not self._steady(box):
+                return None
             self.log.info(f'GE search result {text!r} ({score:.2f})')
             ge.click(box, pad=3)
             self._next('check_item')
@@ -845,6 +865,17 @@ class PlaceOffer:
             if similar(name, self.item) >= 0.85 and self._charges_ok(name):
                 self.log.info(f'GE item {name!r}')
                 self._next('quantity')
+            elif self.kind == 'buy' and self._waited() > TYPE_SETTLE and \
+                    self.ge.find_prompt('buy', 'search') is not None:
+                # the click missed the result: the search is still open
+                if self.tries.get('pick'):  # one more click only
+                    return self._fail(f'the item to be {self.item!r}, '
+                                      f'clicked its search result twice')
+                self.log.info(f'GE search: the click on the result missed '
+                              f'(the screen says {name!r}), again')
+                self.tries['pick'] = 1
+                self.last_pick = None
+                self._next('results')
             elif self._waited() > STEP_SECONDS:
                 return self._fail(f'the item to be {self.item!r}, '
                                   f'the screen says {name!r}')
