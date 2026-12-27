@@ -54,6 +54,24 @@ class TestSmallWriting(unittest.TestCase):
                     1.6, (255, 255, 255), 2)
         self.assertIsNone(g._learnt_read(gt.white_text(other, 120)))
 
+    def test_consistent_reading_taken_when_no_three_agree(self):
+        """vm15 2026-12-27: tesseract dropped the 1:1 font's 4s, so no
+        three readings agreed; the one with a glyph per character whose
+        same characters look alike is right."""
+        g = gt.GridText(ocr=None)
+        crop = numpy.zeros((40, 400, 3), numpy.uint8)
+        x = 2
+        for ch in 'Tile 3244, 3244, 0':  # (apart: one blob each)
+            cv2.putText(crop, ch, (x, 30), cv2.FONT_HERSHEY_PLAIN, 1.6,
+                        (255, 255, 255), 2)
+            x += 22
+        mask = gt.white_text(crop, 120)
+        self.assertTrue(g._consistent(mask, 40, (3244, 3244, 0)))
+        # a dropped digit: the glyph count is wrong
+        self.assertFalse(g._consistent(mask, 40, (324, 3244, 0)))
+        # a 4 read as a 1: two glyphs alike, labelled differently
+        self.assertFalse(g._consistent(mask, 40, (3241, 3244, 0)))
+
 
 class TestReader(unittest.TestCase):
     """The panel's first line found by its writing (user, 2026-12-16), read

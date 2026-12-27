@@ -26,6 +26,7 @@ SEARCH = (0.0, 0.0, 1.0, 1.0)
 anywhere (user, 2026-12-21: the overlay can be moved almost anywhere; vm10
 has its own bottom right)."""
 NEAR = 4
+NEAR_MIN = 120
 """Once found: the local area looked in first is the line grown by this many
 line heights each way (the box moves a little, not across the screen)."""
 NEAR_SEARCH_EVERY = 0.5
@@ -184,7 +185,10 @@ class GridText:
                          min(x2, x1 + right - 10 + 2 * height),
                          y1 + by2 - 10 + pad)
             if self.near is None:
-                self.near = grown(self.line, NEAR * (2 * pad + height))
+                # (at least the height of an opponent box: it pushes the
+                # panel down when one shows, ~70 px at 1:1)
+                self.near = grown(self.line, max(NEAR_MIN,
+                                                 NEAR * (2 * pad + height)))
             self.upscale = upscale
             return True
         return False
@@ -278,7 +282,35 @@ class GridText:
                 self._learn(mask, line_height, tile)
                 return tile
             seen.append(tile)
+        # (no three agree: the 1:1 font's open-topped 4 is often dropped,
+        # vm15 2026-12-27. A reading with one glyph per character, whose
+        # glyphs agree with each other, is right: the same character looks
+        # the same, different ones don't)
+        for tile in sorted({t for t in seen if t is not None},
+                           key=lambda t: -seen.count(t)):
+            if self._consistent(mask, line_height, tile):
+                self._learn(mask, line_height, tile)
+                return tile
         return None
+
+    def _consistent(self, mask: numpy.ndarray, line_height: int,
+                    tile: Tile) -> bool:
+        from .glyphs import label_line
+        pairs = label_line(mask, 'Tile%d,%d,%d' % tile)
+        if not pairs:
+            return False
+        labels = [c for c, _ in pairs]
+        feats = numpy.stack([f for _, f in pairs])
+        if self.learnt is not None and \
+                self.learnt[0] == line_height:
+            labels += self.learnt[2]
+            feats = numpy.vstack([feats, self.learnt[1]])
+        for i in range(len(labels)):
+            d = numpy.linalg.norm(feats - feats[i], axis=1)
+            for j in range(i + 1, len(labels)):
+                if (labels[i] == labels[j]) != (d[j] <= GLYPH_DISTANCE):
+                    return False
+        return True
 
     def _learnt_read(self, mask: numpy.ndarray) -> Optional[Tile]:
         from .glyphs import components, features
