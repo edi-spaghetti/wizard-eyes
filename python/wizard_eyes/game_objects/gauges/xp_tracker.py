@@ -1,3 +1,5 @@
+import time
+
 import cv2
 import numpy
 
@@ -21,10 +23,16 @@ class XPTracker(Locatable):
     MATCH_METHOD = cv2.TM_CCOEFF_NORMED
     DEFAULT_COLOUR = REDA
 
+    LOCATE_EVERY = 10.0
+    """Seconds between looks for the tracker while it isn't found: a look
+    searches the whole client image (0.5s a frame on vm10, 2026-12-28, when
+    it's not shown: the main loop ran at 2 frames a second)."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.locatable_init()
         self.state = None
+        self._looked_at = None
 
         self.elements = []
         self._xp_area = GameObject(self.client, self)
@@ -64,6 +72,12 @@ class XPTracker(Locatable):
                     self.colour, 1)
 
     def update(self):
+        if not self.located:
+            now = time.time()
+            if self._looked_at is not None and \
+                    now - self._looked_at < self.LOCATE_EVERY:
+                return
+            self._looked_at = now
         prev_located = self.located
         result = super().update()
         self.state = result

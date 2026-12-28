@@ -1,11 +1,31 @@
-"""Walker at doors and gates: hovering the door's own edge, and not taking
-a missing "Open" as proof it's open (Taverley gate, 2026-12-21)."""
+"""Walker at doors and gates: walking straight through, the minimap flag
+showing a shut door, opening it by its own edge (Taverley gate 2026-12-21,
+Castle Wars door 2026-12-28)."""
 import random
-from unittest import mock
+from unittest import TestCase, mock
 
-from wizard_eyes.navigation.walker import Walker
+import numpy
 
-from .test_bank_route import Base, open_field
+from wizard_eyes.game_objects.gauges.minimap import find_flag
+from wizard_eyes.navigation.collision_map import STEPS
+from wizard_eyes.navigation.walker import Walker, door_action
+
+from .test_bank_route import Base, inside, open_field
+
+
+def walled_field(door_y=2):
+    """open_field with a wall between x 3 and 4, a door in it at door_y."""
+    cm = open_field()
+
+    def crosses(x, dx):
+        return {x, x + dx} == {3, 4}
+    cm.mask = lambda x, y, z: sum(
+        bit for bit, dx, dy in STEPS
+        if inside(x, y) and inside(x + dx, y + dy) and not crosses(x, dx))
+    cm.door_mask = lambda x, y, z: sum(
+        bit for bit, dx, dy in STEPS
+        if y == door_y and dy == 0 and crosses(x, dx))
+    return cm
 
 # our tile on screen, 80 px: the edge to the west at x 180
 BBOX = (180, 200, 260, 280)
@@ -25,10 +45,18 @@ class Screen(Base):
         type(client.screen).mouse_xy = mock.PropertyMock(
             side_effect=lambda: self.mouse)
         client.screen.mouse_to_object.side_effect = self.mouse_to
+        client.screen.mouse_to.side_effect = \
+            lambda x, y, **k: setattr(self, 'mouse', (x, y))
         type(client.mouse_options).state = mock.PropertyMock(
             side_effect=self.text)
-        self.app._click_entity.side_effect = self.click_entity
+        client.screen.click_aoi.side_effect = self.click_aoi
+        # door clicks leave a red mark (an action) unless a test says not
+        self.app.click_checker.start.side_effect = \
+            lambda x, y, red=None, on_success=None, on_failure=None: \
+            on_success()
         client.game_screen.create_game_entity.side_effect = self.entity
+        client.get_bbox.return_value = (-1000, -1000, 1500, 1500)
+        client.game_screen.is_clickable.return_value = True
         random.seed(1)
 
     def entity(self, *a, **k):
@@ -64,27 +92,26 @@ class Screen(Base):
             return 'Open Gate'
         return 'Walk here'  # an open gate swung out of the way
 
-    def click_entity(self, entity, tmin, tmax, text, method=None, **k):
-        assert entity.is_inside(*self.mouse, method=method)
-        if self.text().startswith('Open'):
+    def click_aoi(self, x1, y1, x2, y2, **k):
+        # a click where the mouse is: only door clicks are recorded
+        if (x1, y1) == self.mouse and self.text().startswith('Open'):
             self.clicks.append(self.mouse)
             if self.opens:
                 self.shut = False
-            return True
-        return False
 
     def door_walker(self):
         w = Walker(self.app, [(0, 2, 0)], cm=open_field())
         w.door_entity((4, 2, 0), (3, 2, 0))
         return w
 
-    def check(self, w, frames, pos=(4, 2, 0), nxt=(3, 2, 0), probe=False):
+    def click(self, w, frames, key=((4, 2, 0), (3, 2, 0))):
+        result = None
         for _ in range(frames):
             self.now += 0.5
-            w.check_door(pos, nxt, probe=probe)
-            if w.door_open or w.door_blind or w.failed or \
-                    (probe and w.probe is None):
+            result = w.click_door(key)
+            if result is not None:
                 break
+        return result
 
 
 class TestDoorEdge(Screen):
@@ -131,63 +158,310 @@ class TestDoorEdge(Screen):
             w.door_edge_bbox((4, 2, 0), (3, 2, 0), Walker.DOOR_EDGE_BANDS[0]))
 
 
-class TestCheckDoor(Screen):
+class TestDoorAction(TestCase):
 
-    def test_opens_the_gate_by_its_edge_then_checks_before_walking(self):
+    def test_reads(self):
+        for text, want in [
+                ('Open Door', 'open'), ('Opeh/2moreoptions | DNoor', 'open'),
+                ('0pen | Gate', 'open'),
+                ('2moreoptionsSEEEEE_BES | Door', 'door'),
+                ('Close | Door', 'close'), ('Clo5e/1moreoptions | Gate',
+                                           'close'),
+                ('Walkhere | ', 'walk'), ('Walk here', 'walk'),
+                ('Attack | Guard', None), ('Talk-to | Guard', None), ('', None),
+        ]:
+            self.assertEqual(door_action(text), want, text)
+
+
+class TestFlag(TestCase):
+
+    def flag_at(self, x, y, img=None):
+        """Draw the flag as seen live: triangle 7x7 at (x - 6, y - 15),
+        pole down to y."""
+        img = numpy.zeros((150, 150, 3), numpy.uint8) if img is None else img
+        for r in range(7):
+            img[y - 15 + r, x - r:x + 1] = (0, 0, 255)
+        img[y - 8:y, x] = (28, 75, 196)
+        return img
+
+    def test_found_at_its_foot(self):
+        self.assertEqual(find_flag(self.flag_at(72, 51)), (72, 51))
+
+    def test_doors_and_dots_are_not_flags(self):
+        img = numpy.zeros((150, 150, 3), numpy.uint8)
+        img[64, 70:74] = (0, 0, 242)  # a door
+        img[100:103, 40:43] = (0, 0, 255)  # an item dot
+        self.assertIsNone(find_flag(img))
+        self.assertEqual(find_flag(self.flag_at(72, 51, img)), (72, 51))
+
+
+class TestRenderLag(Screen):
+    """The minimap is drawn around the player as rendered, which trails our
+    true tile while running: clicks allow for it."""
+
+    def test_lag_from_the_true_tiles_box(self):
+        w = Walker(self.app, [(0, 2, 0)], cm=open_field())
+        player = self.app.client.game_screen.player
+        player._tile_bbox = (912, 590, 978, 656)  # at rest
+        self.assertEqual(w.render_lag(moving=False), (0.0, 0.0))
+        # true tile 3 tiles west of the drawn player (cell 82.5 px)
+        player._tile_bbox = (912 - 247, 590, 978 - 247, 656)
+        lx, ly = w.render_lag(moving=True)
+        self.assertAlmostEqual(lx, -3, delta=0.05)
+        self.assertAlmostEqual(ly, 0, delta=0.05)
+        # a minimap click 5 west of the true tile: 8 west of the centre
+        w.lag = (lx, ly)
+        x, y = w.minimap_xy((10, 2, 0), (5, 2, 0))
+        self.assertEqual((x, y), (75 - 32, 75))
+
+    def test_unbelievable_lag_ignored(self):
+        w = Walker(self.app, [(0, 2, 0)], cm=open_field())
+        player = self.app.client.game_screen.player
+        player._tile_bbox = (912, 590, 978, 656)
+        w.render_lag(moving=False)
+        player._tile_bbox = (100, 590, 166, 656)
+        self.assertEqual(w.render_lag(moving=True), (0.0, 0.0))
+
+
+class TestClickDoor(Screen):
+
+    def test_clicks_open_on_the_doors_edge(self):
         w = self.door_walker()
-        self.check(w, 40)
+        self.assertEqual(self.click(w, 40), 'clicked')
         self.assertEqual(len(self.clicks), 1)
         self.assertTrue(GATE[0] <= self.clicks[0][0] <= GATE[1])
-        self.assertFalse(self.shut)
-        # "Open" gone: probably open, walked through to check; never
-        # called open on the strength of one hover
-        self.assertIsNone(w.door_open)
-        self.assertEqual(w.door_blind, ((4, 2, 0), (3, 2, 0)))
-        self.assertIsNone(w.failed)
 
-    def test_still_saying_open_after_clicking_is_a_failure(self):
-        w = self.door_walker()
-        self.check(w, 40)
-        self.shut = True
-        w.door_blind = None
-        w.door_clicked_at = self.now
-        self.now += Walker.DOOR_OPEN_SECONDS
-        hovers = 0
-        key = ((4, 2, 0), (3, 2, 0))
-        while not w.door_failures.get(key) and w.door_blind is None and \
-                hovers < 20:
-            self.now += 0.5
-            w.check_door((4, 2, 0), (3, 2, 0))
-            hovers += 1
-        # the far band finds the gate still shut: a failure, not "open"
-        self.assertIsNone(w.door_blind)
-        self.assertEqual(w.door_failures[key], 1)
-        self.assertIsNone(w.failed)
-
-    def test_gate_that_will_not_open_gives_up(self):
-        self.opens = False
-        w = self.door_walker()
-        self.check(w, 80)
-        self.assertIn("won't open", w.failed)
-        self.assertEqual(len(self.clicks), Walker.MAX_DOOR_FAILURES)
-
-    def test_close_on_the_edge_is_open(self):
+    def test_close_means_open(self):
         w = self.door_walker()
         type(self.app.client.mouse_options).state = mock.PropertyMock(
             return_value='Close Door')
-        self.check(w, 10)
-        self.assertEqual(w.door_open, ((4, 2, 0), (3, 2, 0)))
+        self.assertEqual(self.click(w, 10), 'close')
+        self.assertEqual(self.clicks, [])
+
+    def test_missing(self):
+        self.shut = False
+        w = self.door_walker()
+        self.assertEqual(self.click(w, 40), 'missing')
         self.assertEqual(self.clicks, [])
 
     def test_mouse_text_waits_for_the_hover_to_settle(self):
         w = self.door_walker()
         self.now += 0.5
-        w.check_door((4, 2, 0), (3, 2, 0))  # moves the mouse
+        w.click_door(((4, 2, 0), (3, 2, 0)))  # moves the mouse
         moved = self.mouse
-        w.check_door((4, 2, 0), (3, 2, 0))  # same instant: no reading
+        w.click_door(((4, 2, 0), (3, 2, 0)))  # same instant: no reading
         self.assertEqual(self.mouse, moved)
         self.assertEqual(self.clicks, [])
         self.assertEqual(w.door_hovers, 0)
+
+
+class TestThroughDoor(Screen):
+    """West from (8, 2) to (0, 2) through a door at (4, 2) -> (3, 2)."""
+    KEY = ((4, 2, 0), (3, 2, 0))
+
+    def setUp(self):
+        super().setUp()
+        self.pos = (8, 2, 0)
+        mm = self.app.client.gauges.minimap
+        mm.flag_offset.side_effect = self.flag
+        self.flag_tile = None
+
+    def flag(self):
+        if self.flag_tile is None:
+            return None
+        return (self.flag_tile[0] - self.pos[0],
+                self.flag_tile[1] - self.pos[1])
+
+    def walker(self):
+        return Walker(self.app, [(0, 2, 0)], cm=walled_field())
+
+    def test_open_door_walked_straight_through(self):
+        w = self.walker()
+        self.steps(w, 1)
+        self.assertEqual(w.expect.goal, (0, 2, 0))
+        self.assertEqual(w.expect.door, self.KEY)
+        self.flag_tile = (0, 2, 0)  # the flag stays: it's open
+        self.steps(w, 1)
+        self.assertIsNotNone(w.expect)
+        self.assertIsNone(w.door_shut)
+        for x in (6, 4, 2, 0):
+            self.pos = (x, 2, 0)
+            self.steps(w, 1)
+        self.assertTrue(self.steps(w, 6))
+        self.assertEqual(w.clicks, 1)
+        self.assertEqual(self.clicks, [])
+
+    def test_shut_door_seen_by_the_flag_opened_then_through(self):
+        w = self.walker()
+        self.steps(w, 1)
+        self.flag_tile = (4, 2, 0)  # moved back to the door: shut
+        self.steps(w, 2)
+        self.assertEqual(w.door_shut, self.KEY)
+        self.assertIsNone(w.expect)
+        self.assertFalse(w.settling)  # going to the door anyway
+        self.flag_tile = None
+        self.pos = (6, 2, 0)
+        self.steps(w, 1)
+        self.pos = (4, 2, 0)
+        for _ in range(40):
+            self.steps(w, 1)
+            if w.opening:
+                break
+        self.assertEqual(len(self.clicks), 1)
+        self.assertFalse(self.shut)
+        for _ in range(10):
+            self.steps(w, 1)
+            if w.expect:
+                break
+        self.assertEqual(w.expect.goal, (0, 2, 0))
+        self.assertEqual(w.expect.door, self.KEY)
+        self.assertIsNone(w.door_shut)
+        self.flag_tile = (0, 2, 0)
+        self.pos = (0, 2, 0)
+        self.assertTrue(self.steps(w, 6))
+        self.assertEqual(w.clicks, 3)  # minimap, door, minimap
+
+    def test_flag_seen_on_target_then_jumping_back(self):
+        w = self.walker()
+        self.steps(w, 1)
+        self.flag_tile = (0, 2, 0)
+        self.steps(w, 1)
+        self.assertIsNone(w.door_shut)
+        self.flag_tile = (4, 2, 0)
+        self.steps(w, 1)
+        self.assertIsNone(w.door_shut)  # one reading could be a slip
+        self.steps(w, 1)
+        self.assertEqual(w.door_shut, self.KEY)
+
+    def test_flag_slipping_once_is_not_a_move(self):
+        # readings are now and then a tile or two out (the render lag is
+        # only roughly known): one off reading isn't a block
+        w = self.walker()
+        self.steps(w, 1)
+        self.flag_tile = (0, 2, 0)
+        self.steps(w, 1)
+        for x, fx in ((6, 1), (5, -2), (4, 0), (3, -2), (2, 0)):
+            self.pos, self.flag_tile = (x, 2, 0), (fx, 2, 0)
+            self.steps(w, 1)
+        self.assertIsNone(w.door_shut)
+        self.assertIsNotNone(w.expect)
+
+    def test_flag_taking_us_elsewhere_stops(self):
+        w = self.walker()
+        self.steps(w, 1)
+        self.flag_tile = (4, 9, 0)  # not by the door
+        self.pos = (7, 2, 0)
+        self.steps(w, 2)
+        self.assertEqual(w.door_shut, self.KEY)
+        self.assertTrue(w.settling)
+
+    def test_door_that_will_not_open_gives_up(self):
+        self.opens = False
+        w = self.walker()
+        self.pos = (4, 2, 0)
+        for _ in range(200):
+            self.steps(w, 1)
+            if w.expect is not None and w.expect.door == self.KEY:
+                self.flag_tile = (4, 2, 0)  # still shut
+            else:
+                self.flag_tile = None
+            if w.failed:
+                break
+        self.assertIn("can't get through door", w.failed)
+        self.assertIn('still says "Open"', w.failed)
+        # seen still shut after each "Open": no walking into it again
+        self.assertEqual(len(self.clicks), Walker.DOOR_CLICKS)
+
+    def test_beside_a_shut_door_opens_it_first(self):
+        # no walking into it to find out: a look at it says "Open"
+        w = self.walker()
+        self.pos = (4, 2, 0)
+        for _ in range(20):
+            self.steps(w, 1)
+            if self.clicks:
+                break
+        self.assertEqual(len(self.clicks), 1)
+        self.assertEqual(w.clicks, 1)
+        self.assertIsNone(w.expect)
+        self.assertIsNotNone(w.opening)
+
+    def test_beside_an_open_door_walks_through(self):
+        self.shut = False
+        w = self.walker()
+        self.pos = (4, 2, 0)
+        for _ in range(20):
+            self.steps(w, 1)
+            if w.expect is not None:
+                break
+        self.assertEqual(self.clicks, [])
+        self.assertEqual(w.expect.door, self.KEY)
+
+    def test_missed_open_click_tries_the_next_strip(self):
+        # the click's mark is yellow (a walk): the door is clicked again,
+        # from the next hover strip
+        marks = ['miss', 'hit']
+
+        def start(x, y, red=None, on_success=None, on_failure=None):
+            if marks.pop(0) == 'miss':
+                self.shut = True  # it walked: the door's still shut
+                on_failure()
+            else:
+                on_success()
+        self.app.click_checker.start.side_effect = start
+        w = self.walker()
+        self.pos = (4, 2, 0)
+        for _ in range(60):
+            self.steps(w, 1)
+            if not marks:
+                break
+        self.assertEqual(marks, [])
+        self.assertEqual(w.door_misclicks, {self.KEY: 1})
+        self.assertEqual(w.door_band_start, 1)
+        self.assertEqual(w.opening.mark, 'red')
+
+    def test_no_click_mark_counts_as_a_miss(self):
+        self.app.click_checker.start.side_effect = None
+        w = self.walker()
+        self.pos = (4, 2, 0)
+        for _ in range(30):
+            self.steps(w, 1)
+            if w.door_misclicks:
+                break
+        self.assertEqual(w.door_misclicks, {self.KEY: 1})
+        self.assertIsNone(w.opening)
+
+    def test_open_not_taken_is_clicked_again(self):
+        # live 2026-12-28: a door can ignore an "Open" click; checking the
+        # mouse text finds it still shut, so it's clicked again at once
+        self.opens = False
+        w = self.walker()
+        self.pos = (4, 2, 0)
+        opened = False
+        for _ in range(200):
+            self.steps(w, 1)
+            if len(self.clicks) == 1 and not opened:
+                opened, self.opens = True, True  # the 2nd click works
+            if w.expect is not None and not self.shut:
+                self.pos, self.flag_tile = w.expect.goal, None
+            elif w.expect is not None and w.expect.door == self.KEY:
+                self.flag_tile = (4, 2, 0)  # still shut
+            else:
+                self.flag_tile = None
+            if w.failed or w.arrived:
+                break
+        self.assertIsNone(w.failed)
+        self.assertEqual(len(self.clicks), 2)
+        self.assertNotIn(self.KEY, w.door_failures)
+
+    def test_far_door_not_clicked_just_past(self):
+        # the target only just past the door is fine: the flag still moves
+        # 4 tiles; but a long way to go is clicked toward the door first
+        # when the click can't reach well past it
+        w = Walker(self.app, [(0, 2, 0)], cm=walled_field())
+        w.max_click_tiles = lambda: 5.5
+        self.steps(w, 1)
+        self.assertEqual(w.expect.goal, (4, 2, 0))
+        self.assertIsNone(w.expect.door)
 
 
 class TestProbe(Screen):
@@ -218,20 +492,24 @@ class TestProbe(Screen):
         try:
             for _ in range(40):
                 self.steps(w, 1)
-                if w.clicks > 1:
+                if w.expect is not None:
                     break
         finally:
             GATE = old
         self.assertEqual(len(self.clicks), 1)
         self.assertIsNone(w.probe)
-        self.assertEqual(w.clicks, 2)  # walked on
+        self.assertEqual(w.clicks, 3)  # walk, gate, walk on
 
     def test_probe_finding_nothing_walks_on(self):
         w = Walker(self.app, [(12, 2, 0)], cm=open_field())
-        w.door_entity((6, 2, 0), (7, 2, 0))
+        self.pos = (6, 2, 0)
         w.probe = ((6, 2, 0), (7, 2, 0))
+        w.target = (12, 2, 0)
         self.shut = False
-        self.check(w, 40, pos=(6, 2, 0), nxt=(7, 2, 0), probe=True)
+        for _ in range(40):
+            self.steps(w, 1)
+            if w.probe is None:
+                break
         self.assertIsNone(w.probe)
         self.assertIsNone(w.failed)
         self.assertEqual(self.clicks, [])

@@ -1,12 +1,44 @@
 import math
 from unittest.mock import ANY
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import cv2
 import numpy
 
 from .gps import GielenorPositioningSystem
 from ..game_objects import GameObject
+
+
+FLAG_SIZE = (5, 9)
+"""Width / height range (pixels) of the minimap flag's red triangle (7 x 7
+at the usual minimap scale, 2026-12-28)."""
+
+FLAG_BASE_DY = 15
+"""Rows from the top of the flag's triangle down to its tile's centre: the
+triangle is 7 rows, its pole 8 more, and the pole's foot sits on the tile."""
+
+
+def find_flag(img: numpy.ndarray) -> Optional[Tuple[int, int]]:
+    """Pixel (x, y) in a minimap image (BGR) of the tile the red
+    destination flag stands on, or None if no flag is shown.
+
+    The flag is a pure red (255, 0, 0) right-angled triangle with its
+    upright on the right, on top of an orange pole whose foot is on the
+    tile. Doors are a darker red (242, 0, 0) and only a pixel thick; red
+    item dots are a few pixels across: neither passes the size check."""
+    if img is None or img.size == 0:
+        return None
+    b, g, r = img[..., 0], img[..., 1], img[..., 2]
+    red = ((r >= 250) & (g <= 20) & (b <= 20)).astype(numpy.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(red, connectivity=8)
+    lo, hi = FLAG_SIZE
+    found = []
+    for x, y, w, h, area in stats[1:n]:
+        if lo <= w <= hi and lo <= h <= hi and area >= w * h * 0.4:
+            found.append((int(x + w - 1), int(y + FLAG_BASE_DY)))
+    if len(found) != 1:
+        return None
+    return found[0]
 
 
 class MiniMap(GameObject):
@@ -590,6 +622,20 @@ class MiniMap(GameObject):
         """Pixel distance from orb centre that we can safely click the minimap
         without accidentally clicking another orb e.g. the world map."""
         return self.orb_radius - 10
+
+    def flag_offset(self) -> Optional[Tuple[float, float]]:
+        """Tiles (east, north) from the player to the minimap's red
+        destination flag, or None if there's no flag.
+
+        The flag goes on the clicked tile at once and, if that tile can't be
+        reached (e.g. a shut door), moves within a tick or so to the tile
+        the game walks to instead (live 2026-12-28, Castle Wars door)."""
+        xy = find_flag(self.img_colour)
+        if xy is None:
+            return None
+        ox, oy = self.orb_xy
+        return ((xy[0] - ox) / self.tile_size,
+                (oy - xy[1]) / self.tile_size)
 
     def coordinate_to_pixel(self, c):
         return int(c * self.tile_size)

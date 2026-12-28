@@ -38,6 +38,7 @@ class Base(TestCase):
         mm.gps.get_coordinates.side_effect = lambda **k: self.pos
         mm.get_bbox.return_value = (0, 0, 150, 150)
         mm.orb_xy, mm.safe_radius, mm.tile_size = (75, 75), 65, 4
+        mm.flag_offset.return_value = None  # no flag seen
         self.now = 1000.0
         mock.patch.object(walker_module.time, 'time',
                           side_effect=lambda: self.now).start()
