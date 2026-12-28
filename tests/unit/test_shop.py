@@ -105,6 +105,10 @@ class ShopTest(TestCase):
         self.assertFalse(shop.buy_text('Buy 50 | Vial of water', names))
         self.assertFalse(shop.buy_text('Value | Water-filled vial pack',
                                        names))
+        # name unread (live, the mixer's colours): the buy still counts
+        self.assertTrue(shop.buy_text('Buy50 3moreoptions |  |  |  | ',
+                                      names))
+        self.assertFalse(shop.buy_text('Value |  | ', names))
 
 
 class ShopBuyTest(TestCase):
@@ -178,6 +182,8 @@ class OptionOnTest(TestCase):
             'Use 2moreoptions |  | Coins', 'Open', names))
         self.assertFalse(option_on(
             'Use 2moreoptions |  | Vialofwater', 'Open', names))
+        self.assertTrue(option_on('Open 3moreoptions |  |  | ', 'Open',
+                                  names))
 
 
 class HopNowTest(TestCase):

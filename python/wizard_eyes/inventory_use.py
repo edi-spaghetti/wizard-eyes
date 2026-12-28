@@ -25,8 +25,12 @@ def option_on(text: str, option: str, names: List[str]) -> bool:
     option's part (before the "|") often reads garbled after the option
     itself: 'Opentionseopl43mo' for "Open / 3 more options" (vm10
     2026-12-28), so only its start is compared."""
-    first = squash(text.split('|')[0])
-    return first.startswith(squash(option)) and name_matches(text, names)
+    parts = text.split('|')
+    if not squash(parts[0]).startswith(squash(option)):
+        return False
+    # (the name can come back unread with some bots' colours: the option
+    # alone then, as in :func:`wizard_eyes.shop.buy_text`)
+    return name_matches(text, names) or not ''.join(parts[1:]).strip()
 
 
 class UseEach:

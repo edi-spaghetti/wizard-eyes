@@ -155,8 +155,15 @@ class Shop:
 
 
 def buy_text(text: str, names: List[str]) -> bool:
-    """Mouse-over text of a buy (left click) of one of ``names``."""
-    return 'buy' in (text or '').lower() and name_matches(text, names)
+    """Mouse-over text of a buy (left click) of one of ``names``. The item's
+    name can come back unread ('Buy50 3moreoptions |  |  |  | ', the mixer on
+    vm10 2026-12-28): a buy with no name read at all counts too; the slot
+    is where the located window says, and the stock has to drop."""
+    text = text or ''
+    parts = text.split('|')
+    if 'buy' not in parts[0].lower():
+        return False
+    return name_matches(text, names) or not ''.join(parts[1:]).strip()
 
 
 class ShopBuy:
