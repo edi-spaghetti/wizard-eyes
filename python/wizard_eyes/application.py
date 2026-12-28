@@ -1349,6 +1349,9 @@ class Application(ABC):
     """Talks to the farm's planner when a farm started the bot (see
     :mod:`wizard_eyes.planner_client`); None otherwise."""
     reported_state: Optional[str] = None
+    working_reason: str = ''
+    """What the bot does, said with every 'working' that has no reason of
+    its own (the planner page shows it beside the state), e.g. a variant."""
     _reported_sleeping = False
     # states the engine sets and leaves itself (a bot's own 'waiting' or
     # 'stuck' stays until the bot changes it)
@@ -1372,7 +1375,10 @@ class Application(ABC):
         """Tell the planner what the bot is doing: a state from
         :data:`wizard_eyes.planner_client.STATES` (a bot sets 'waiting' and
         'stuck' itself, the engine the others), a one-line reason, and any
-        numbers of the farm's own (``herbs=28``). No farm: only remembered."""
+        numbers of the farm's own (``herbs=28``). No farm: only remembered.
+        A 'working' with no reason says :attr:`working_reason`."""
+        if state == 'working' and not reason:
+            reason = self.working_reason
         if self.farm_heartbeat is None:
             self.reported_state = state
             return False

@@ -331,6 +331,22 @@ class TestApplication(unittest.TestCase):
                          'stopping')
         self.assertFalse(app.continue_)
 
+    def test_working_reason(self):
+        app = self.app
+        app.working_reason = 'mode b: buys clean herbs'
+        app.report_state('working')
+        self.r.flush()
+        st = self.store.bots()['tester']['state']
+        self.assertEqual((st['state'], st['reason']),
+                         ('working', 'mode b: buys clean herbs'))
+        app.report_state('working', 'its own')
+        self.r.flush()
+        self.assertEqual(self.store.bots()['tester']['state']['reason'],
+                         'its own')
+        app.report_state('waiting', '')
+        self.r.flush()
+        self.assertEqual(self.store.bots()['tester']['state']['reason'], '')
+
     def test_banned_stays_banned(self):
         self.app.report_state('banned', 'banned')
         self.app.stop()
