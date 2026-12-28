@@ -178,3 +178,22 @@ class OptionOnTest(TestCase):
             'Use 2moreoptions |  | Coins', 'Open', names))
         self.assertFalse(option_on(
             'Use 2moreoptions |  | Vialofwater', 'Open', names))
+
+
+class HopNowTest(TestCase):
+    def test_done_when_the_hop_count_moves(self):
+        from wizard_eyes.world_hop import HopNow
+        hops = mock.Mock(on=True, hops=3, failures=0)
+        hop = HopNow(hops)
+        hops.schedule.assert_called_once_with(0)
+        self.assertIsNone(hop.step())
+        hops.hops = 4
+        self.assertTrue(hop.step())
+
+    def test_gave_up(self):
+        from wizard_eyes.world_hop import HopNow
+        hops = mock.Mock(on=True, hops=3, failures=1)
+        hop = HopNow(hops)
+        hops.failures = 2
+        self.assertFalse(hop.step())
+        self.assertIn('gave up', hop.failed)

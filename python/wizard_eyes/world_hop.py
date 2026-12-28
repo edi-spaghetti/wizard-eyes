@@ -203,6 +203,9 @@ class WorldHops:
         self.members = login.members()
         self.next_at = float('inf')
         self.current: Optional[int] = None
+        self.hops = 0
+        """Hops done this run (see :class:`HopNow`)."""
+        self.failures = 0
         self._clear()
 
     def _clear(self):
@@ -289,6 +292,7 @@ class WorldHops:
         return self._switcher_step()
 
     def give_up(self, why: str):
+        self.failures += 1
         self.client.logger.warning(
             f'World hop ({self.method}, world {self.world or self.target}) '
             f'{why} after {time.time() - (self.since or time.time()):.0f}s; '
@@ -368,6 +372,7 @@ class WorldHops:
 
     def done(self, line: str):
         self.client.logger.info(line)
+        self.hops += 1
         self.current = self.world
         self.schedule()
 
@@ -400,6 +405,7 @@ class WorldHops:
             if world.state.endswith('selected'):
                 self.client.logger.info('World hop complete')
                 msg.append('world hop complete')
+                self.hops += 1
                 self.schedule()
             elif world.clicked:
                 msg.append('waiting for world hop...')
@@ -422,3 +428,28 @@ class WorldHops:
         self.slow_down()
         return True
 
+
+class HopNow:
+    """Hop worlds now, the bot's usual way (its :class:`WorldHops`), e.g.
+    when a shop's stock is low. Call :meth:`step` every frame: None while
+    hopping, True once hopped, False if the hop gave up (``failed``). The
+    regular hops' timetable starts over afterwards, as after any hop."""
+
+    def __init__(self, hops: WorldHops):
+        self.hops = hops
+        self.done_before = hops.hops
+        self.failed_before = hops.failures
+        self.failed: Optional[str] = None
+        hops.schedule(0)
+
+    def step(self) -> Optional[bool]:
+        if not self.hops.on:
+            self.failed = 'world hops are off'
+            return False
+        self.hops.step()
+        if self.hops.hops > self.done_before:
+            return True
+        if self.hops.failures > self.failed_before:
+            self.failed = 'the world hop gave up'
+            return False
+        return None
