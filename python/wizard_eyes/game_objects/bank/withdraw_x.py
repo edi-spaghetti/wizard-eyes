@@ -148,12 +148,21 @@ def read_amount(mask: numpy.ndarray) -> Optional[str]:
         at += int(cols[0])
         if end is not None and at - end > GAP or end is None and at > GAP:
             break
+        found = []
         for d, glyph in digits.items():
-            w = glyph.shape[1]
-            # letters can touch: exactly the glyph's columns
-            if at + w <= width and \
-                    same_glyph(trim(area[:, at:at + w]), glyph):
-                break
+            # letters can touch: exactly the glyph's columns, give or take
+            # one (live 12-28 at Wintertodt: a 4 drawn a column wider, its
+            # last column read as a glyph of its own, "14?")
+            for w in (glyph.shape[1], glyph.shape[1] + 1,
+                      glyph.shape[1] - 1):
+                if at + w <= width and \
+                        same_glyph(trim(area[:, at:at + w]), glyph):
+                    # the width that leaves a gap after it, else the
+                    # glyph's own
+                    touches = at + w < width and bool(area[:, at + w].any())
+                    found.append((touches, abs(w - glyph.shape[1]), d, w))
+        if found:
+            _, _, d, w = min(found)
         else:
             d, w = '?', 1
             while at + w < width and area[:, at + w].any():

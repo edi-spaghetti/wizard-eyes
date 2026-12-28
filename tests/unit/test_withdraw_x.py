@@ -43,6 +43,20 @@ class TestWithdrawX(unittest.TestCase):
                 m = self.text([one, four], gap, drop)
                 self.assertEqual(read_amount(m), '14', (gap, drop))
 
+    def test_wide_four(self):
+        """12-28 at Wintertodt: a 4 drawn with its bar a column longer read
+        as "14?" for a minute at a time (no snow behind it)."""
+        four = load('4')
+        wide = numpy.zeros((four.shape[0], four.shape[1] + 1), bool)
+        wide[:, :-1] = four
+        wide[7, -1] = True
+        for gap in range(1, 7):
+            self.assertEqual(read_amount(self.text([load('1'), wide], gap)),
+                             '14', gap)
+            self.assertEqual(
+                read_amount(self.text([load('1'), wide, four], gap)), '144',
+                gap)
+
     def test_shaded_pixel(self):
         four = load('4').copy()
         four[0, 0] = False
