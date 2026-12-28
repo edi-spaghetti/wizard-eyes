@@ -357,3 +357,30 @@ class WithdrawX:
         if now - self.since > 1.5:
             self._go('look')
         return None
+
+
+class WithdrawAmount(WithdrawX):
+    """Withdraw a set amount of one item once, by its right-click
+    "Withdraw-X" (e.g. 10,000,000 coins for a shop trip). That leaves the
+    bank's X amount at this one: a bot that relies on X checks it with its
+    own :class:`WithdrawX` before its next withdrawal, which sets it back.
+
+    ``step(icon)``: None while working, True once typed in (the caller
+    checks the inventory), False on failure."""
+
+    def step(self, icon) -> Optional[bool]:
+        if self.client.ocr is None:
+            return self._fail('needs OCR')
+        if self.since is None:
+            self.icon = icon
+            if not self.app._right_click(icon):
+                return None
+            self._go('menu')
+            return None
+        return getattr(self, f'_{self.state}')(time.time())
+
+    def _typed(self, now) -> Optional[bool]:
+        if now - self.since > 1.0:
+            self.reset()
+            return True
+        return None
