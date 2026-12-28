@@ -111,6 +111,8 @@ class Expectation:
     """Time by which we should be through ``door``."""
     reached: bool = False
     """Passed over the goal while moving (must stop on it to count)."""
+    best_left: Optional[int] = None
+    """Least route cost left to the goal so far."""
 
 
 @dataclass
@@ -212,6 +214,10 @@ class Walker:
     """A position further than this (route cost) from any shortest route
     to the clicked tile means we're not going where we expected."""
 
+    OFF_ROUTE_SECONDS = 0.6
+    """Off route on one tile this long (a game tick) counts as off route,
+    though no second tile has been read yet."""
+
     MAX_FAILURES = 2
     """Failed expectations without getting closer before giving up."""
 
@@ -251,6 +257,22 @@ class Walker:
     """Running: 2 tiles a game tick (0.6s)."""
 
     FLAG_OFF_TILES = 2
+    FLAG_SHUT_TILES = 4
+    """For a click through a door: the flag this far from the clicked tile
+    means the door is shut. Readings while running are up to 3 tiles out
+    (the render lag is only roughly known; Taverley gate 2026-12-28: an
+    open gate read 2 off, a shut one 2 off the other way), so a click
+    through a door goes where a shut door would move the flag further (see
+    ``CLEAR_TILES``)."""
+
+    CLEAR_TILES = 5
+    """A click through a door goes to a tile at least this far from any we
+    could reach with the door shut (:meth:`clearance`); with none in reach
+    we walk up to the door and look at it instead."""
+
+    NEAR_RADIUS = 22
+    """How far round (tiles) :meth:`near_side` looks."""
+
     FLAG_READINGS = 2
     """Readings in a row the flag must be off target to count as moved."""
     """The flag this far (tiles) from the clicked tile means the game can't
@@ -310,6 +332,15 @@ class Walker:
     """Seconds after moving the mouse before its text is believed (the
     frame must be grabbed after the game updated it)."""
 
+    SCREEN_SETTLE_SECONDS = 0.3
+    SCREEN_SETTLE_PIXELS = 3
+    """A door is hovered only once our tile's box on screen has stayed
+    within this many pixels for this long: after we stop, the camera still
+    pans for a moment to catch up with us (it follows the player as drawn,
+    which trails the true tile), and a door read while it moves is clicked
+    where it no longer is (Taverley gate 2026-12-28: "Open" read, the click
+    then a walk)."""
+
     TILE_BOX_PART = 0.8
     """A tile's box on screen is the inside of its grid cell (Castle Wars
     2026-12-21: box 911-977 in cell 903-985)."""
@@ -365,6 +396,8 @@ class Walker:
         self.best_remaining: Optional[int] = None
         self.no_progress = 0
         self.detour_cache: Dict[Tile, int] = {}
+        self.off_route: Optional[Tuple[Tile, float]] = None
+        """First reading off route (tile, when), not yet confirmed."""
         self.obstacle: Optional[DoorKey] = None
         """Door we're currently trying to get through."""
         self.crossed_cache: Dict[Tile, bool] = {}
@@ -390,6 +423,9 @@ class Walker:
         self.lag: Tuple[float, float] = (0.0, 0.0)
         """See :meth:`render_lag`."""
         self.rest_xy: Optional[Tuple[float, float]] = None
+        self.box_xy: Optional[Tuple[float, float]] = None
+        """Our tile box's centre on screen last frame (None: unknown)."""
+        self.box_moved_at = 0.0
         self.door_failures: Dict[DoorKey, int] = {}
         self.door_opened: Dict[DoorKey, int] = {}
         """Times we've clicked "Open" on a door and waited for it."""
@@ -417,9 +453,17 @@ class Walker:
         self.failed = reason
 
     def position(self) -> Optional[Tile]:
-        x, y, z = self.client.gauges.minimap.gps.get_coordinates()
+        gps = self.client.gauges.minimap.gps
+        x, y, z = gps.get_coordinates()
         if x == -1:
             return None
+        if getattr(gps, 'confidence', 100) == 0:
+            # not read this frame: the last reading stands
+            try:
+                state = self.client.gauges.grid_info.tile.state
+            except AttributeError:
+                state = None
+            self.app.msg.append(f'position not read ({state!r})')
         return int(x), int(y), int(z)
 
     def route_cost(self, a: Tile, b: Tile) -> Optional[int]:
@@ -512,6 +556,59 @@ class Walker:
         if max(abs(lx), abs(ly)) > self.MAX_LAG_TILES:
             return 0.0, 0.0  # not believable: something else is cyan
         return lx, ly
+
+    def track_screen(self, now: float) -> None:
+        """Note when our tile's box last moved on screen (every frame)."""
+        try:
+            x1, y1, x2, y2 = (float(v) for v in
+                              self.client.game_screen.player._tile_bbox)
+        except (AttributeError, TypeError, ValueError):
+            self.box_xy = None
+            return
+        if x2 - x1 < 10:
+            self.box_xy = None
+            return
+        c = (x1 + x2) / 2, (y1 + y2) / 2
+        if self.box_xy is None or max(
+                abs(c[0] - self.box_xy[0]),
+                abs(c[1] - self.box_xy[1])) > self.SCREEN_SETTLE_PIXELS:
+            self.box_moved_at = now
+        self.box_xy = c
+
+    def screen_settled(self) -> bool:
+        """True once the screen has stopped moving (see
+        ``SCREEN_SETTLE_SECONDS``), or if we can't tell."""
+        return self.box_xy is None or \
+            time.time() - self.box_moved_at >= self.SCREEN_SETTLE_SECONDS
+
+    def near_side(self, pos: Tile) -> set:
+        """Tiles reachable from ``pos`` without going through a door, up
+        to ``NEAR_RADIUS`` away: where the game can walk us with a door
+        shut."""
+        r = self.NEAR_RADIUS
+        seen = {pos}
+        todo = [pos]
+        while todo:
+            t = todo.pop()
+            for n, _ in self.cm.neighbours(t, doors=False):
+                if n not in seen and chebyshev(n, pos) <= r:
+                    seen.add(n)
+                    todo.append(n)
+        return seen
+
+    def clearance(self, tile: Tile, near: set) -> int:
+        """Tiles from ``tile`` to the nearest of ``near`` (at most
+        ``CLEAR_TILES``): with the door shut, the game walks to the tile
+        it can reach nearest the clicked one, so the flag jumps at least
+        this far."""
+        x, y, z = tile
+        for r in range(self.CLEAR_TILES):
+            for dx in range(-r, r + 1):
+                for dy in range(-r, r + 1):
+                    if max(abs(dx), abs(dy)) == r and \
+                            (x + dx, y + dy, z) in near:
+                        return r
+        return self.CLEAR_TILES
 
     def click(self, x: int, y: int):
         self.client.screen.click_aoi(x - 1, y - 1, x + 1, y + 1, speed=0.5)
@@ -617,12 +714,13 @@ class Walker:
             (self.MOVING_SECONDS if final else 0),
             final=final, door=door,
             door_by=time.time() + self.OBSTACLE_SECONDS +
-            door_steps * self.SECONDS_PER_TILE)
+            door_steps * self.SECONDS_PER_TILE, best_left=cost)
         before = self.flag_watch.target if self.flag_watch else \
             self.last_goal
         self.flag_watch = FlagWatch(tile, time.time(), door, before=before)
         self.last_goal = tile
         self.detour_cache = {}
+        self.off_route = None
         if door is not None and self.obstacle != door:
             self.obstacle = door
             self.crossed_cache = {}
@@ -712,11 +810,31 @@ class Walker:
                 return False
         reason = None
         detour = self.detour(pos)
+        if detour is None or detour <= self.MAX_DETOUR:
+            self.off_route = None
         if detour is None:
             # standing where the map data says we can't: data mismatch,
             # not evidence we're lost; the other checks still apply
             self.app.msg.append(f'{pos} not walkable in map data')
-        elif detour > self.MAX_DETOUR:
+        if detour is not None and detour > self.MAX_DETOUR and \
+                self.closing_in(pos, moving):
+            # off the map's shortest routes but still getting closer: the
+            # game's way differs from the map's (live 2026-12-28 by the
+            # Taverley gate, both ways: the game walks an L along the field
+            # south of it, detour 3-5, every time; the map has the field
+            # open); the deadline still applies
+            if now > e.deadline:
+                reason = 'took too long'
+        elif detour is not None and detour > self.MAX_DETOUR:
+            # believed once a second reading agrees (another tile off
+            # route, or the same one a tick later): a single position read
+            # can slip
+            first = self.off_route
+            if first is None:
+                self.off_route = (pos, now)
+                return None
+            if first[0] == pos and now - first[1] < self.OFF_ROUTE_SECONDS:
+                return None
             reason = (f'went off route (detour {detour}), e.g. a door or '
                       f'gate on the way is shut')
         elif stopped:
@@ -733,12 +851,35 @@ class Walker:
                   probe=probe)
         return False
 
+    def closing_in(self, pos: Tile, moving: bool) -> bool:
+        """Off route, moving, and no further from the click's goal (route
+        cost) than at any reading before in it (along a fence it can stay
+        the same for a few tiles). A shut door on the way is still
+        caught: the flag, the time to get past it (``door_by``) and
+        stopping short don't depend on this."""
+        e = self.expect
+        if not moving:
+            return False
+        left = self.route_cost(pos, e.goal)
+        if left is None:
+            return False
+        if e.best_left is not None and left > e.best_left:
+            return False
+        e.best_left = left
+        return True
+
     def fail(self, pos: Tile, moving: bool, message: str,
              probe: bool = False):
         e = self.expect
         self.expect = None
         self.flag_watch = None
         self.failures += 1
+        if e is not None and e.door is not None and \
+                self.crossed(pos, e.door):
+            # through it already: whatever went wrong, it wasn't the door
+            # (live 2026-12-28: stopped 1 short of the goal past the gate,
+            # counted against the gate, gave up)
+            e = None
         if e is not None and e.door is not None:
             # the door gets a fresh time budget only after it's been
             # checked again
@@ -877,6 +1018,10 @@ class Walker:
             self.log.info(f'Walk: door {key}: tiles on screen at '
                           f'{tuple(int(v) for v in door.get_bbox())} and '
                           f'{far_box}, hovering strips like {edge}')
+
+        if not self.screen_settled():
+            self.app.msg.append('waiting for the screen to settle')
+            return None
 
         def method():
             return edge
@@ -1139,7 +1284,8 @@ class Walker:
         if fw.before is not None and now - fw.at < self.FLAG_OLD_SECONDS \
                 and away(fw.before) < d:
             return  # the last click's flag, still up
-        fw.misses = fw.misses + 1 if d >= self.FLAG_OFF_TILES else 0
+        off_tiles = self.FLAG_SHUT_TILES if fw.door else self.FLAG_OFF_TILES
+        fw.misses = fw.misses + 1 if d >= off_tiles else 0
         fw.last = (off, now)
         if fw.misses < self.FLAG_READINGS:
             return
@@ -1197,6 +1343,7 @@ class Walker:
             self.last_moved = now
         moving = now - self.last_moved < self.MOVING_SECONDS
         self.lag = self.render_lag(moving)
+        self.track_screen(now)
 
         if self.target is None and not self.plan(pos):
             self.give_up('no path')
@@ -1229,8 +1376,8 @@ class Walker:
         if self.expect is not None:
             met = self.check_expectation(pos, moving)
             if met is None:
-                self.app.msg.append(f'{self.expect.what}: '
-                                f'{chebyshev(pos, self.expect.goal)} left')
+                self.app.msg.append(f'at {pos}: {chebyshev(pos, self.expect.goal)}'
+                                    f' left of {self.expect.what}')
                 return
             if not met:
                 return
@@ -1350,6 +1497,21 @@ class Walker:
                 # only just past it: the flag can't show it's shut. Walk
                 # toward it first; the next click goes further past.
                 best, through = d0, None
+            elif d0 > 0:
+                # where a shut door would move the flag clearly: past the
+                # door, far from anywhere we can reach with it shut
+                near = self.near_side(pos)
+                k = next((k for k in range(best, d0, -1) if self.clearance(
+                    remaining[k], near) >= self.CLEAR_TILES), None)
+                if k is None:
+                    # nowhere: walk up to it and look (beside it, one look
+                    # says if it's shut)
+                    self.log.info(f'Walk: no tile in reach past door '
+                                  f'{through} where its flag would tell: '
+                                  f'walking up to it')
+                    best, through, limit = d0, None, d0  # stop there
+                else:
+                    best = k
         final = best == limit
         if final and not doors and self.spread:
             best = random.randint(max(1, best - self.spread), best)

@@ -78,7 +78,10 @@ class TestWalker(Base):
     def test_stops_before_clicking_again_after_a_failure(self):
         w = Walker(self.app, [(12, 2, 0)], cm=open_field())
         self.steps(w, 1)
-        self.pos = (2, 9, 0)  # off route, moving
+        self.pos = (0, 13, 0)  # off route and further away, moving
+        self.steps(w, 1)
+        self.assertFalse(w.settling)  # one reading could be a slip
+        self.pos = (0, 14, 0)
         self.steps(w, 1)
         self.assertTrue(w.settling)
         for y in (8, 7, 6):

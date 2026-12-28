@@ -262,6 +262,8 @@ class TestThroughDoor(Screen):
     def setUp(self):
         super().setUp()
         self.pos = (8, 2, 0)
+        # the goal (0, 2) is 4 tiles from the near side
+        mock.patch.object(Walker, 'CLEAR_TILES', 4).start()
         mm = self.app.client.gauges.minimap
         mm.flag_offset.side_effect = self.flag
         self.flag_tile = None
@@ -354,6 +356,101 @@ class TestThroughDoor(Screen):
         self.steps(w, 2)
         self.assertEqual(w.door_shut, self.KEY)
         self.assertTrue(w.settling)
+
+    def test_flag_a_little_off_is_no_shut_door(self):
+        # live 2026-12-28 (Taverley gate, open): read 2 tiles off the target
+        w = self.walker()
+        self.steps(w, 1)
+        self.flag_tile = (0, 4, 0)
+        self.steps(w, 3)
+        self.assertIsNone(w.door_shut)
+        self.assertFalse(w.settling)
+        self.assertIsNotNone(w.expect)
+
+    def test_click_through_goes_where_a_shut_door_would_tell(self):
+        w = self.walker()
+        self.steps(w, 1)
+        self.assertEqual(w.expect.goal, (0, 2, 0))  # 4 from the near side
+        with mock.patch.object(Walker, 'CLEAR_TILES', 5):
+            w = self.walker()
+            self.steps(w, 1)
+            # nowhere past it far enough: up to the door to look at it
+            self.assertEqual(w.expect.goal, (4, 2, 0))
+            self.assertIsNone(w.expect.door)
+            self.assertTrue(w.expect.final)  # stop there to look
+
+    def test_clearance(self):
+        w = self.walker()
+        near = w.near_side((8, 2, 0))
+        self.assertIn((4, 9, 0), near)
+        self.assertNotIn((3, 2, 0), near)
+        self.assertEqual(w.clearance((0, 2, 0), near), 4)
+        self.assertEqual(w.clearance((2, 2, 0), near), 2)
+        self.assertEqual(w.clearance((5, 2, 0), near), 0)
+
+    def test_one_position_read_off_route_is_a_slip(self):
+        w = self.walker()
+        self.steps(w, 1)
+        self.flag_tile = (0, 2, 0)
+        self.pos = (7, 2, 0)
+        self.steps(w, 1)
+        self.pos = (8, 8, 0)  # one reading 6 tiles off, further away
+        self.steps(w, 1)
+        self.pos = (6, 2, 0)
+        self.steps(w, 1)
+        self.assertIsNotNone(w.expect)
+        self.assertEqual(w.failures, 0)
+        # two readings off route: it is
+        self.pos = (8, 9, 0)
+        self.steps(w, 1)
+        self.assertEqual(w.failures, 0)
+        self.pos = (8, 10, 0)
+        self.steps(w, 1)
+        self.assertEqual(w.failures, 1)
+
+    def test_off_route_past_the_door_while_closing_in(self):
+        # live 2026-12-28: past the Taverley gate the game walks another
+        # way than the map's shortest routes (detour 3-4), getting closer
+        w = self.walker()
+        self.steps(w, 1)
+        for p in ((6, 2), (4, 2), (3, 2), (2, 6), (1, 5), (0, 4)):
+            self.pos = p + (0,)
+            self.steps(w, 1)
+            self.assertEqual(w.failures, 0, p)
+        self.pos = (0, 2, 0)
+        self.assertTrue(self.steps(w, 6))
+        self.assertEqual(w.door_failures, {})
+
+    def test_stopping_short_past_the_door_is_not_the_doors_fault(self):
+        w = self.walker()
+        self.steps(w, 1)
+        for p in ((6, 2), (4, 2), (3, 2), (1, 2)):
+            self.pos = p + (0,)
+            self.steps(w, 1)
+        self.steps(w, 4)  # stopped one short
+        self.assertIn('stopped 1 tiles short',
+                      str(self.app.client.logger.warning.call_args))
+        self.assertEqual(w.door_failures, {})
+        self.assertIsNone(w.door_shut)
+        self.pos = (0, 2, 0)
+        self.assertTrue(self.steps(w, 6))
+
+    def test_door_not_hovered_while_the_screen_pans(self):
+        self.pos = (4, 2, 0)
+        w = self.walker()
+        player = self.app.client.game_screen.player
+        player._tile_bbox = (100, 590, 166, 656)
+        self.steps(w, 1)
+        w.door_entity(*self.KEY)
+        for x in (110, 140, 170):  # the camera catching up after a stop
+            player._tile_bbox = (x, 590, x + 66, 656)
+            w.track_screen(self.now)
+            self.assertIsNone(w.click_door(self.KEY))
+            self.assertEqual(self.mouse, (0, 0))
+            self.now += 0.1
+        self.now += Walker.SCREEN_SETTLE_SECONDS
+        w.track_screen(self.now)
+        self.assertEqual(self.click(w, 40, self.KEY), 'clicked')
 
     def test_door_that_will_not_open_gives_up(self):
         self.opens = False
