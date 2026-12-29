@@ -274,6 +274,14 @@ class TestPathfinding(TestCase):
         self.assertEqual(self.cm.find_path(a, b, seed=5),
                          self.cm.find_path(a, b, seed=5))
 
+    def test_slack_paths_at_most_that_much_longer(self):
+        # around the room: either side, sometimes a little the longer way
+        a, b = self.t(22, 14), self.t(22, 34)
+        shortest = self.cm.path_cost(self.cm.find_path(a, b, doors=False))
+        costs = [self.cm.path_cost(self.cm.find_path(
+            a, b, doors=False, seed=s, slack=3)) for s in range(30)]
+        self.assertTrue(all(shortest <= c <= shortest + 3 for c in costs))
+
     def test_seeded_path_still_uses_door(self):
         for s in range(5):
             path = self.cm.find_path(self.t(22, 30), self.t(22, 22), seed=s)

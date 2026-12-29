@@ -10,11 +10,16 @@ isn't needed: pass ``done`` (e.g. :func:`in_view` of its entity), and walking
 ends, still moving, as soon as that's true; clicking the entity makes the
 game walk the rest. ``spread`` varies which tile is clicked at the end.
 
-No two walks are the same: each Walker picks its own one of the shortest
-paths (a random ``seed`` for ``CollisionMap.find_path``: same step count,
-a different lane), clicks on the way land up to ``CLICK_SHORTEN`` tiles
-short of the furthest in reach, and each click lands anywhere in a 3x3
+No two walks are the same: each Walker picks its own path (a random
+``seed`` for ``CollisionMap.find_path``: a different lane, now and then a
+way up to ``PATH_SLACK`` steps longer), clicks on the way land up to
+``SPLASH_TILES`` off the path in any direction where that doesn't lead off
+our way (:meth:`Walker.splash`), and each click lands anywhere in a 3x3
 pixel box (:meth:`Walker.click`).
+
+Doors are walked through like any other obstacle: if it's shut the flag
+moves or we stop at it, and only then is it opened. Nothing is looked at
+first.
 
 Plans a path with ``CollisionMap.find_path`` and follows it by clicking the
 furthest path tile that's safely inside the minimap, re-clicking shortly
@@ -210,16 +215,6 @@ class Walker:
     START_SECONDS = 1.8
     """Standing still, a click this old that hasn't moved us has failed."""
 
-    DOOR_CHECK_HOVERS = 3
-    """Hovers looking at a door we've stopped beside before walking through
-    it: "Open" there means shut (opened at once, no walk into it first)."""
-
-    LOOK_STEPS = 2
-    """Stopped this close (path steps) to a door that's on screen, it's
-    looked at from there (clicking "Open" walks us to it): a walk up to a
-    door clicked while running often stops a tile or two short of it (live
-    2026-12-29, Falador houses), and walking the rest first cost a click
-    and a stop."""
 
     SECONDS_PER_TILE = 0.7
     """Walking pace allowance (walking is 0.6s per tile, running 0.3s)."""
@@ -365,13 +360,21 @@ class Walker:
     MINIMAP_MARGIN = 8
     """Pixels kept clear of the minimap's safe radius."""
 
-    CLICK_SHORTEN = 2
-    """Clicks on the way (not the last, not at a door) land up to this many
-    path tiles short of the furthest in reach, at random: with the seeded
-    path (:meth:`CollisionMap.find_path`) no two walks click the same
-    tiles."""
-    SHORTEN_FROM = 8
-    """Only clicks at least this many path tiles away are shortened."""
+    PATH_SLACK = 3
+    """A walk's path may be up to this many steps longer than the shortest
+    (picked by its seed, see :meth:`CollisionMap.find_path`)."""
+    SPLASH_TILES = 2
+    """Clicks on the way (not the last, not through a door) land up to this
+    many tiles off the path in any direction, at random."""
+    SPLASH_FROM = 5
+    """Only clicks at least this many path tiles away are splashed."""
+    SPLASH_AHEAD = 6
+    """A splashed tile must lead on: going there, then to the path tile
+    this many further on, costs at most ``SPLASH_SLACK`` more than the
+    path. Off route across a wall or fence (the far side of a building's
+    wall, a field behind a fence) costs far more and isn't clicked."""
+    SPLASH_SLACK = 2
+    SPLASH_TRIES = 4
 
     DONE_STEPS = 15
     """With ``done``: the route left can't be longer than this (nor go
@@ -524,7 +527,8 @@ class Walker:
         t = time.perf_counter()
         # several goals: the closest to walk to, then stick to it
         path = self.cm.find_path(pos, self.target or self.goals,
-                                 doors=self.doors, seed=self.seed)
+                                 doors=self.doors, seed=self.seed,
+                                 slack=self.PATH_SLACK)
         ms = (time.perf_counter() - t) * 1000
         if path is None:
             self.log.warning(f'Walk: no path {pos} -> '
@@ -638,6 +642,29 @@ class Walker:
                         return r
         return self.CLEAR_TILES
 
+    def splash(self, pos: Tile, path: List[Tile], k: int,
+               reach: float) -> Tuple[Tile, int]:
+        """A tile up to ``SPLASH_TILES`` off ``path[k]`` to click instead,
+        and its route cost from ``pos``: one that doesn't take us off our
+        way (see ``SPLASH_AHEAD``), else ``path[k]`` itself."""
+        p = path[k]
+        j = min(k + self.SPLASH_AHEAD, len(path) - 1)
+        ahead = path[j]
+        n = self.SPLASH_TILES
+        for _ in range(self.SPLASH_TRIES):
+            dx, dy = random.randint(-n, n), random.randint(-n, n)
+            t = (p[0] + dx, p[1] + dy, p[2])
+            if (dx, dy) == (0, 0) or not self.cm.walkable(*t) or \
+                    math.hypot(t[0] - pos[0] + self.lag[0],
+                               t[1] - pos[1] + self.lag[1]) > reach:
+                continue
+            there = self.route_cost(pos, t)
+            on = self.route_cost(t, ahead) if there is not None else None
+            if on is None or there + on > j + self.SPLASH_SLACK:
+                continue
+            return t, there
+        return p, k
+
     def click(self, x: int, y: int):
         self.client.screen.click_aoi(x - 1, y - 1, x + 1, y + 1, speed=0.5)
         self.clicked_at = time.time()
@@ -654,26 +681,32 @@ class Walker:
     # expectations
 
     def walk_to(self, pos: Tile, tile: Tile, cost: int, final: bool,
-                door: Optional[DoorKey] = None, door_steps: int = 0):
+                door: Optional[DoorKey] = None, door_steps: int = 0,
+                flag: bool = True):
         """Click a tile (on the game screen when it's close, else on the
         minimap) and record what should happen.
 
         :param door: door on the way (``door_steps`` steps from here).
             Through a door it's always the minimap: the far side can be
             under a roof, and a "Walk here" on the roof didn't move us
-            (Falador houses, 2026-12-28)."""
+            (Falador houses, 2026-12-28).
+        :param flag: False: a shut door wouldn't move the click's flag
+            clearly (nowhere in reach far enough past it), so the flag
+            isn't put down to the door; stopping at it still is."""
         if chebyshev(pos, tile) <= self.SCREEN_CLICK_TILES and door is None:
             entity = self._tile_entity(tile)
             if in_view(self.client, entity):
                 self.screen_walk = ScreenWalk(pos, tile, cost, final, door,
                                               entity, door_steps)
                 return
-        self._minimap_walk(pos, tile, cost, final, door, door_steps)
+        self._minimap_walk(pos, tile, cost, final, door, door_steps, flag)
 
     def _minimap_walk(self, pos: Tile, tile: Tile, cost: int, final: bool,
-                      door: Optional[DoorKey], door_steps: int = 0):
+                      door: Optional[DoorKey], door_steps: int = 0,
+                      flag: bool = True):
         self.click(*self.minimap_xy(pos, tile))
-        self._expect(pos, tile, cost, final, door, door_steps=door_steps)
+        self._expect(pos, tile, cost, final, door, door_steps=door_steps,
+                     flag=flag)
 
     def screen_walk_step(self, pos: Tile) -> None:
         """One frame of a short walk clicked on the game screen: hover the
@@ -729,7 +762,8 @@ class Walker:
         sw.moved_at = now
 
     def _expect(self, pos: Tile, tile: Tile, cost: int, final: bool,
-                door: Optional[DoorKey], how: str = '', door_steps: int = 0):
+                door: Optional[DoorKey], how: str = '', door_steps: int = 0,
+                flag: bool = True):
         what = f'walk {pos} -> {tile}' + (f' through door {door}'
                                            if door else '')
         lag = (f', render lag ({self.lag[0]:.1f}, {self.lag[1]:.1f})'
@@ -747,7 +781,8 @@ class Walker:
             door_steps * self.SECONDS_PER_TILE, best_left=cost)
         before = self.flag_watch.target if self.flag_watch else \
             self.last_goal
-        self.flag_watch = FlagWatch(tile, time.time(), door, before=before)
+        self.flag_watch = FlagWatch(tile, time.time(),
+                                    door if flag else None, before=before)
         self.last_goal = tile
         self.detour_cache = {}
         self.off_route = None
@@ -1490,25 +1525,10 @@ class Walker:
         doors = self.cm.doors_on_path(remaining)
         through: Optional[DoorKey] = None
         door_steps = 0
+        flag = True
         if doors:
             d0 = doors[0]
             key = (remaining[d0], remaining[d0 + 1])
-            if d0 <= self.LOOK_STEPS and \
-                    key not in (self.door_shut, self.door_checked) and \
-                    key not in self.door_opened and (d0 == 0 or (
-                        (not moving or self.clicks == 0) and in_view(self.client, self.door_entity(
-                            *self.door_edge(key))))):
-                # stopped beside a door (or a step or two short of it, and
-                # it's on screen; "moving" at the start is only that we've
-                # just seen our tile): one look says if it's shut, far
-                # quicker than walking into it and waiting to see
-                result = self.click_door(key, hovers=self.DOOR_CHECK_HOVERS)
-                if result is None:
-                    return
-                if result == 'clicked':
-                    self.start_opening(key)
-                    return
-                self.door_checked = key  # open (or can't tell): walk on
             if key == self.door_shut:
                 # known shut: open it from where we are once it's on
                 # screen and we've stopped (the screen moves as we walk)
@@ -1553,26 +1573,31 @@ class Walker:
                 # only just past it: the flag can't show it's shut. Walk
                 # toward it first; the next click goes further past.
                 best, through = d0, None
-            elif d0 > 0:
+            else:
                 # where a shut door would move the flag clearly: past the
                 # door, far from anywhere we can reach with it shut
                 near = self.near_side(pos)
                 k = next((k for k in range(best, d0, -1) if self.clearance(
                     remaining[k], near) >= self.CLEAR_TILES), None)
                 if k is None:
-                    # nowhere: walk up to it and look (beside it, one look
-                    # says if it's shut)
+                    # nowhere (e.g. into a small house): walk through
+                    # anyway, as with any obstacle; if it's shut we stop
+                    # at it and that's when it's opened. No look first
+                    # (live 2026-12-28: 3 blank hovers, ~2 s, at every
+                    # open door we started beside)
+                    flag = False
                     self.log.info(f'Walk: no tile in reach past door '
                                   f'{through} where its flag would tell: '
-                                  f'walking up to it')
-                    best, through, limit = d0, None, d0  # stop there
+                                  f'through anyway, a stop at it says '
+                                  f'it\'s shut')
                 else:
                     best = k
         final = best == limit
         if final and not doors and self.spread:
             best = random.randint(max(1, best - self.spread), best)
-        elif not final and through is None and best >= self.SHORTEN_FROM:
-            best = random.randint(best - self.CLICK_SHORTEN, best)
         cost = best + (DOOR_COST if through else 0)
-        self.walk_to(pos, remaining[best], cost, final=final,
-                     door=through, door_steps=door_steps)
+        tile = remaining[best]
+        if not final and through is None and best >= self.SPLASH_FROM:
+            tile, cost = self.splash(pos, remaining, best, reach)
+        self.walk_to(pos, tile, cost, final=final,
+                     door=through, door_steps=door_steps, flag=flag)

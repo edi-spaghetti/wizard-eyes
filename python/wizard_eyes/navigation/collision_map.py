@@ -11,7 +11,7 @@ blocked only by a door that can be opened. Bits match
 import heapq
 import json
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy
 
@@ -63,6 +63,16 @@ diagonals' worth of extra ground (0.414 each), so a seeded path swings a
 tile or few to one side, never further than the step count allows."""
 WANDER_TILE_COST = 300
 """Most noise one tile adds."""
+
+# find_path with slack: a second search where noise can outweigh steps
+_LOOSE_STEP = 1000
+_LOOSE_DIAGONAL = 60
+LOOSE_BLOCK = 5
+LOOSE_BLOCK_COST = 900
+"""Most noise a block adds per step in it, against 1000 a step: a few
+blocks of high noise on the shortest way make a way a step or few longer
+worth taking (capped by ``slack``)."""
+LOOSE_TILE_COST = 150
 
 
 def read_meta(path: Union[str, Path]) -> dict:
@@ -141,7 +151,7 @@ class CollisionMap:
 
     def find_path(self, start: Tile, end: Union[Tile, Iterable[Tile]],
                   doors: bool = True, max_nodes: int = 500_000,
-                  seed: Optional[int] = None,
+                  seed: Optional[int] = None, slack: int = 0,
                   ) -> Optional[List[Tile]]:
         """Shortest walking path from start to end, inclusive, or None.
 
@@ -156,10 +166,14 @@ class CollisionMap:
         the one closest to a straight line on the ground wins (straight
         steps 1, diagonals 1.414): before 2026-12-29 the tie went to the
         lowest x, so routes bulged west (Grand Exchange -> Varrock West
-        bank: 6 tiles west and back). With ``seed`` the tie-break also gets
-        some noise (see :data:`WANDER_BLOCK`), the same for the same seed:
-        a different seed takes a different one of the shortest ways, so
-        walks aren't the same every time. The step count never changes.
+        bank: 4-6 tiles west and back). With ``seed`` the tie-break also
+        gets some noise (see :data:`WANDER_BLOCK`), the same for the same
+        seed: a different seed takes a different one of the shortest ways.
+
+        ``slack`` (with ``seed``): a path up to this many steps longer than
+        the shortest may be taken instead, when the seed's noise favours it
+        (:data:`LOOSE_BLOCK_COST`): now and then the other way round a
+        building, a wider line through a field.
         """
         if isinstance(end, tuple) and len(end) == 3 \
                 and isinstance(end[0], int):
@@ -174,33 +188,57 @@ class CollisionMap:
             return [start]
         if not goals:
             return None
+        if seed is None:
+            noise = None
+        else:
+            def noise(t):
+                return (hash((seed, t[0] // WANDER_BLOCK,
+                              t[1] // WANDER_BLOCK)) % WANDER_BLOCK_COST +
+                        hash((seed, t[0], t[1])) % WANDER_TILE_COST)
+        path = self._search(start, goals, doors, max_nodes, _STEP_SCALE,
+                            _STRAIGHT, _DIAGONAL, noise)
+        if path is None or seed is None or slack <= 0:
+            return path
 
+        def loose(t):
+            return (hash((seed, 'l', t[0] // LOOSE_BLOCK,
+                          t[1] // LOOSE_BLOCK)) % LOOSE_BLOCK_COST +
+                    hash((seed, 'l', t[0], t[1])) % LOOSE_TILE_COST)
+        other = self._search(start, goals, doors, max_nodes, _LOOSE_STEP,
+                             0, _LOOSE_DIAGONAL, loose)
+        if other is not None and \
+                self.path_cost(other) <= self.path_cost(path) + slack:
+            return other
+        return path
+
+    def path_cost(self, path: List[Tile]) -> int:
+        """Steps along a path, plus ``DOOR_COST`` for each door on it."""
+        return len(path) - 1 + DOOR_COST * len(self.doors_on_path(path))
+
+    def _search(self, start: Tile, goals: set, doors: bool, max_nodes: int,
+                scale: int, straight: int, diagonal: int,
+                noise: Optional[Callable[[Tile], int]],
+                ) -> Optional[List[Tile]]:
+        """A* over steps costing ``scale`` each (a door ``DOOR_COST`` more)
+        plus ``straight`` / ``diagonal`` by direction plus ``noise`` of the
+        tile stepped onto."""
         if len(goals) <= 64:
             goal_list = list(goals)
 
             def h(t):
-                # steps, and the least straight-line cost for them
+                # steps, and the least ground cost for them
                 best = None
                 for gx, gy, _ in goal_list:
                     dx, dy = abs(t[0] - gx), abs(t[1] - gy)
                     lo, hi = (dx, dy) if dx < dy else (dy, dx)
-                    v = hi * _STEP_SCALE + hi * _STRAIGHT + \
-                        lo * (_DIAGONAL - _STRAIGHT)
+                    v = hi * (scale + straight) + \
+                        lo * max(0, diagonal - straight)
                     if best is None or v < best:
                         best = v
                 return best
         else:
             def h(_):
                 return 0
-
-        if seed is None:
-            def wander(_):
-                return 0
-        else:
-            def wander(t):
-                return (hash((seed, t[0] // WANDER_BLOCK,
-                              t[1] // WANDER_BLOCK)) % WANDER_BLOCK_COST +
-                        hash((seed, t[0], t[1])) % WANDER_TILE_COST)
 
         parents = {start: None}
         cost = {start: 0}
@@ -220,9 +258,11 @@ class CollisionMap:
                 return None
             x, y = tile[0], tile[1]
             for nxt, step in self.neighbours(tile, doors=doors):
-                ng = g + step * _STEP_SCALE + (
-                    _STRAIGHT if nxt[0] == x or nxt[1] == y
-                    else _DIAGONAL) + wander(nxt)
+                ng = g + step * scale + (
+                    straight if nxt[0] == x or nxt[1] == y
+                    else diagonal)
+                if noise is not None:
+                    ng += noise(nxt)
                 if ng < cost.get(nxt, 1 << 62):
                     cost[nxt] = ng
                     parents[nxt] = tile

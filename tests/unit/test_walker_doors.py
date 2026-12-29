@@ -383,10 +383,11 @@ class TestThroughDoor(Screen):
         with mock.patch.object(Walker, 'CLEAR_TILES', 5):
             w = self.walker()
             self.steps(w, 1)
-            # nowhere past it far enough: up to the door to look at it
-            self.assertEqual(w.expect.goal, (4, 2, 0))
-            self.assertIsNone(w.expect.door)
-            self.assertTrue(w.expect.final)  # stop there to look
+            # nowhere past it far enough: through anyway, the flag not
+            # trusted to tell (stopping at the door still does)
+            self.assertEqual(w.expect.goal, (0, 2, 0))
+            self.assertEqual(w.expect.door, self.KEY)
+            self.assertIsNone(w.flag_watch.door)
 
     def test_clearance(self):
         w = self.walker()
@@ -478,8 +479,9 @@ class TestThroughDoor(Screen):
         # seen still shut after each "Open": no walking into it again
         self.assertEqual(len(self.clicks), Walker.DOOR_CLICKS)
 
-    def test_beside_a_shut_door_opens_it_first(self):
-        # no walking into it to find out: a look at it says "Open"
+    def test_beside_a_shut_door_walks_into_it_then_opens_it(self):
+        # as any obstacle: through first (no look, 2026-12-29), the stop
+        # says it's shut, then "Open"
         w = self.walker()
         self.pos = (4, 2, 0)
         for _ in range(20):
@@ -487,7 +489,7 @@ class TestThroughDoor(Screen):
             if self.clicks:
                 break
         self.assertEqual(len(self.clicks), 1)
-        self.assertEqual(w.clicks, 1)
+        self.assertEqual(w.clicks, 2)  # minimap through, then the door
         self.assertIsNone(w.expect)
         self.assertIsNotNone(w.opening)
 
@@ -559,9 +561,7 @@ class TestThroughDoor(Screen):
         self.assertEqual(len(self.clicks), 2)
         self.assertNotIn(self.KEY, w.door_failures)
 
-    def test_door_looked_at_from_a_step_short(self):
-        # live 2026-12-29: a walk up to a door stopped 1 short; the door is
-        # looked at (and opened) from there, no walking the last tile first
+    def test_shut_door_a_step_short_walked_into_then_opened(self):
         w = self.walker()
         self.pos = (5, 3, 0)
         for _ in range(20):
@@ -569,7 +569,7 @@ class TestThroughDoor(Screen):
             if self.clicks:
                 break
         self.assertEqual(len(self.clicks), 1)
-        self.assertEqual(w.clicks, 1)
+        self.assertEqual(w.clicks, 2)
         self.assertIsNotNone(w.opening)
 
     def test_open_door_a_step_short_walked_straight_through(self):
@@ -715,3 +715,40 @@ class TestScreenWalk(Screen):
         w = self.walk((12, 2, 0))
         self.assertIsNotNone(w.expect)
         self.assertIsNone(w.screen_walk)
+
+
+class TestSplash(Screen):
+    """Clicks on the way land a tile or two off the path, never where the
+    game would take us off our way (2026-12-29)."""
+
+    def walled(self):
+        # a wall the whole height between x 3 and 4, no door
+        cm = open_field()
+        cm.mask = lambda x, y, z: sum(
+            bit for bit, dx, dy in STEPS
+            if inside(x, y) and inside(x + dx, y + dy)
+            and {x, x + dx} != {3, 4})
+        return cm
+
+    def test_never_across_a_wall(self):
+        w = Walker(self.app, [(4, 19, 0)], cm=self.walled())
+        path = [(4, y, 0) for y in range(20)]
+        seen = set()
+        for _ in range(200):
+            tile, cost = w.splash((4, 0, 0), path, 10, 20.0)
+            seen.add(tile)
+            self.assertGreaterEqual(tile[0], 4)
+            self.assertEqual(cost, w.route_cost((4, 0, 0), tile))
+        self.assertGreater(len(seen), 5)  # not always the path tile
+        self.assertTrue(all(abs(t[0] - 4) <= 2 and abs(t[1] - 10) <= 2
+                            for t in seen))
+
+    def test_walk_clicks_off_the_path(self):
+        targets = set()
+        for _ in range(20):
+            self.pos = (2, 2, 0)
+            w = Walker(self.app, [(18, 18, 0)], cm=open_field())
+            self.steps(w, 1)
+            targets.add(w.expect.goal)
+            self.assertFalse(w.expect.final)
+        self.assertGreater(len(targets), 3)
