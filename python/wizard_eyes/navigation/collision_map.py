@@ -73,6 +73,10 @@ LOOSE_BLOCK_COST = 900
 blocks of high noise on the shortest way make a way a step or few longer
 worth taking (capped by ``slack``)."""
 LOOSE_TILE_COST = 150
+LOOSE_H_NOISE = 300
+CORRIDOR = 6
+"""Seeded paths keep within this many tiles of the plain shortest one."""
+"""Noise per step the loose search's heuristic expects (see find_path)."""
 
 
 def read_meta(path: Union[str, Path]) -> dict:
@@ -196,16 +200,33 @@ class CollisionMap:
                               t[1] // WANDER_BLOCK)) % WANDER_BLOCK_COST +
                         hash((seed, t[0], t[1])) % WANDER_TILE_COST)
         path = self._search(start, goals, doors, max_nodes, _STEP_SCALE,
-                            _STRAIGHT, _DIAGONAL, noise)
-        if path is None or seed is None or slack <= 0:
+                            _STRAIGHT, _DIAGONAL, None)
+        if path is None or seed is None:
+            return path
+        # the seeded ways stay near the plain one: searching only there
+        # costs little more than the plain search (the whole map with
+        # noise took 2-5x as long, ~3 s on a VM for 280 steps)
+        r = CORRIDOR
+        corridor = {(x + dx, y + dy) for x, y, _ in path
+                    for dx in range(-r, r + 1) for dy in range(-r, r + 1)}
+        path = self._search(start, goals, doors, max_nodes, _STEP_SCALE,
+                            _STRAIGHT, _DIAGONAL, noise,
+                            allowed=corridor) or path
+        if slack <= 0:
             return path
 
         def loose(t):
             return (hash((seed, 'l', t[0] // LOOSE_BLOCK,
                           t[1] // LOOSE_BLOCK)) % LOOSE_BLOCK_COST +
                     hash((seed, 'l', t[0], t[1])) % LOOSE_TILE_COST)
+        # the heuristic counts some noise per step: not admissible, so
+        # not always the best of the noisy ways, but far fewer tiles
+        # searched (the noise only has to vary the way, and slack still
+        # caps it)
         other = self._search(start, goals, doors, max_nodes, _LOOSE_STEP,
-                             0, _LOOSE_DIAGONAL, loose)
+                             0, _LOOSE_DIAGONAL, loose,
+                             h_step=_LOOSE_STEP + LOOSE_H_NOISE,
+                             allowed=corridor)
         if other is not None and \
                 self.path_cost(other) <= self.path_cost(path) + slack:
             return other
@@ -218,6 +239,8 @@ class CollisionMap:
     def _search(self, start: Tile, goals: set, doors: bool, max_nodes: int,
                 scale: int, straight: int, diagonal: int,
                 noise: Optional[Callable[[Tile], int]],
+                h_step: Optional[int] = None,
+                allowed: Optional[set] = None,
                 ) -> Optional[List[Tile]]:
         """A* over steps costing ``scale`` each (a door ``DOOR_COST`` more)
         plus ``straight`` / ``diagonal`` by direction plus ``noise`` of the
@@ -231,7 +254,7 @@ class CollisionMap:
                 for gx, gy, _ in goal_list:
                     dx, dy = abs(t[0] - gx), abs(t[1] - gy)
                     lo, hi = (dx, dy) if dx < dy else (dy, dx)
-                    v = hi * (scale + straight) + \
+                    v = hi * (h_step or scale + straight) + \
                         lo * max(0, diagonal - straight)
                     if best is None or v < best:
                         best = v
@@ -258,6 +281,8 @@ class CollisionMap:
                 return None
             x, y = tile[0], tile[1]
             for nxt, step in self.neighbours(tile, doors=doors):
+                if allowed is not None and (nxt[0], nxt[1]) not in allowed:
+                    continue
                 ng = g + step * scale + (
                     straight if nxt[0] == x or nxt[1] == y
                     else diagonal)

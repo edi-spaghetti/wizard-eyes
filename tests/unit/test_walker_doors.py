@@ -778,3 +778,19 @@ class TestSplash(Screen):
             targets.add(w.expect.goal)
             self.assertFalse(w.expect.final)
         self.assertGreater(len(targets), 3)
+
+    def test_path_followed_not_planned_again(self):
+        w = Walker(self.app, [(18, 18, 0)], cm=open_field())
+        self.pos = (2, 2, 0)
+        self.assertTrue(w.plan(self.pos))
+        planned = list(w.path)
+        with mock.patch.object(w.cm, 'find_path',
+                               wraps=w.cm.find_path) as fp:
+            self.assertTrue(w.plan(planned[5]))  # on it
+            self.assertEqual(w.path, planned[5:])
+            fp.assert_not_called()
+            off = (planned[8][0] + 1, planned[8][1] - 1, 0)
+            self.assertTrue(w.plan(off))  # a tile off: joined
+            self.assertEqual(w.path[0], off)
+            self.assertEqual(w.path[-1], (18, 18, 0))
+            self.assertEqual(fp.call_count, 1)

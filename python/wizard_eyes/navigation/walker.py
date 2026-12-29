@@ -523,7 +523,38 @@ class Walker:
                                  max_nodes=5_000)
         return path is not None and len(path) - 1 <= self.DONE_STEPS
 
+    FOLLOW_TILES = 2
+    """Within this many tiles of the planned path, it's followed on from
+    there (a short join to it) instead of planned again."""
+
+    def follow(self, pos: Tile) -> Optional[List[Tile]]:
+        """The planned path on from ``pos``, joined to it if we're a tile
+        or two off (a splashed click, the game's own way to the clicked
+        tile), or None: plan again. Planning a long walk again at every
+        click took ~1 s a click on a VM; the path, chosen once per walk,
+        also stays the same walk."""
+        path = self.path
+        if not path or self.target is None or path[-1] != self.target:
+            return None
+        j = min(range(len(path)), key=lambda i: (chebyshev(pos, path[i]), -i))
+        d = chebyshev(pos, path[j])
+        if d == 0:
+            return path[j:]
+        if d > self.FOLLOW_TILES or pos[2] != path[j][2]:
+            return None
+        k = min(j + 2, len(path) - 1)
+        join = self.cm.find_path(pos, path[k], doors=self.doors,
+                                 max_nodes=2_000)
+        if join is None or len(join) - 1 > chebyshev(pos, path[k]) + 1 or \
+                self.cm.doors_on_path(join):
+            return None
+        return join + path[k + 1:]
+
     def plan(self, pos: Tile) -> bool:
+        followed = self.follow(pos)
+        if followed is not None:
+            self.path = followed
+            return True
         t = time.perf_counter()
         # several goals: the closest to walk to, then stick to it
         path = self.cm.find_path(pos, self.target or self.goals,
@@ -658,6 +689,7 @@ class Walker:
         j = min(k + self.SPLASH_AHEAD, len(path) - 1)
         ahead = path[j]
         n = self.SPLASH_TILES
+        rejected = []
         for _ in range(self.SPLASH_TRIES):
             dx, dy = random.randint(-n, n), random.randint(-n, n)
             t = (p[0] + dx, p[1] + dy, p[2])
@@ -668,8 +700,15 @@ class Walker:
             there = self.route_cost(pos, t)
             on = self.route_cost(t, ahead) if there is not None else None
             if on is None or there + on > j + self.SPLASH_SLACK:
+                rejected.append((t[0], t[1]))
                 continue
+            self.log.info(f'Walk: splash {p} -> {t}'
+                          + (f' (off our way: {rejected})' if rejected
+                             else ''))
             return t, there
+        if rejected:
+            self.log.info(f'Walk: no splash for {p}, off our way: '
+                          f'{rejected}')
         return p, k
 
     def click(self, x: int, y: int):
