@@ -219,6 +219,30 @@ class Walker:
     SECONDS_PER_TILE = 0.7
     """Walking pace allowance (walking is 0.6s per tile, running 0.3s)."""
 
+    MAX_CORRECTIONS = 3
+    """Off course with no door known (a click landed across a wall or in a
+    wood: the game walks to the nearest tile it can stand on, maybe the
+    wrong side): clicked again at once from where we are, without stopping,
+    this many times before it counts as a failure. Reset by progress."""
+
+    SAFE_RADIUS_RUNNING = 2
+    SAFE_RADIUS_STANDING = 1
+    """A click on the way goes to a tile whose surroundings (this far) are
+    all walkable the short way from it (:meth:`safe_click`): a click
+    landing a tile or two off (render lag while running) doesn't end up
+    across a wall or by a tree the game walks round the long way (live
+    2026-12-29 south of Falador)."""
+    SAFE_LOOK_BACK = 6
+    """Path tiles looked back from the furthest in reach for a safe one."""
+
+    FLAG_WRONG_WAY = 6
+    """A flag that moved (no door known) to a tile this far off our way:
+    the click landed wrong; corrected at once."""
+
+    REJOIN_TILES = 8
+    """Off the planned path up to this far: a short way back to it (see
+    :meth:`follow`), not a whole new plan."""
+
     MAX_DETOUR = 2
     """A position further than this (route cost) from any shortest route
     to the clicked tile means we're not going where we expected."""
@@ -423,6 +447,7 @@ class Walker:
         self.overshoots = 0
         self.best_remaining: Optional[int] = None
         self.no_progress = 0
+        self.corrections = 0
         self.detour_cache: Dict[Tile, int] = {}
         self.off_route: Optional[Tuple[Tile, float]] = None
         """First reading off route (tile, when), not yet confirmed."""
@@ -540,13 +565,16 @@ class Walker:
         d = chebyshev(pos, path[j])
         if d == 0:
             return path[j:]
-        if d > self.FOLLOW_TILES or pos[2] != path[j][2]:
+        if d > self.REJOIN_TILES or pos[2] != path[j][2]:
             return None
-        k = min(j + 2, len(path) - 1)
+        near = d <= self.FOLLOW_TILES
+        # further off: join it well ahead, so the way back cuts across
+        # rather than returning to where we left it
+        k = min(j + (2 if near else 10), len(path) - 1)
         join = self.cm.find_path(pos, path[k], doors=self.doors,
-                                 max_nodes=2_000)
-        if join is None or len(join) - 1 > chebyshev(pos, path[k]) + 1 or \
-                self.cm.doors_on_path(join):
+                                 max_nodes=2_000 if near else 20_000)
+        if join is None or self.cm.doors_on_path(join) or \
+                len(join) - 1 > chebyshev(pos, path[k]) + (1 if near else 6):
             return None
         return join + path[k + 1:]
 
@@ -694,6 +722,8 @@ class Walker:
             dx, dy = random.randint(-n, n), random.randint(-n, n)
             t = (p[0] + dx, p[1] + dy, p[2])
             if (dx, dy) == (0, 0) or not self.cm.walkable(*t) or \
+                    not self.safe_click(t, self.safe_radius(
+                        time.time() - self.last_moved < self.MOVING_SECONDS)) or \
                     math.hypot(t[0] - pos[0] + self.lag[0],
                                t[1] - pos[1] + self.lag[1]) > reach:
                 continue
@@ -855,6 +885,7 @@ class Walker:
                                       remaining < self.best_remaining):
             self.best_remaining = remaining
             self.no_progress = 0
+            self.corrections = 0
             self.failures = 0
             return True
         self.no_progress += 1
@@ -950,6 +981,10 @@ class Walker:
                 return None
             if first[0] == pos and now - first[1] < self.OFF_ROUTE_SECONDS:
                 return None
+            if e.door is None and \
+                    self.corrections < self.MAX_CORRECTIONS:
+                self.correct(pos, f'off course (detour {detour})')
+                return False
             reason = (f'went off route (detour {detour}), e.g. a door or '
                       f'gate on the way is shut')
         elif stopped:
@@ -965,6 +1000,46 @@ class Walker:
         self.fail(pos, moving, f'expected {e.what}, but {reason}, at {pos}',
                   probe=probe)
         return False
+
+    def correct(self, pos: Tile, why: str) -> None:
+        """Off course with no door known: drop the click and click again
+        from here at once (no stop, no failure counted)."""
+        self.corrections += 1
+        self.log.info(f'Walk: {why} at {pos}: correcting '
+                      f'({self.corrections}/{self.MAX_CORRECTIONS})')
+        self.expect = None
+        self.flag_watch = None
+        self.off_route = None
+
+    def safe_click(self, tile: Tile, r: int) -> bool:
+        """Every walkable tile within ``r`` of ``tile`` is reached from it
+        the short way (at most a step more than straight): a click landing
+        that far off still takes us the same way."""
+        x0, y0, z = tile
+        dist = {tile: 0}
+        todo = [tile]
+        lim = r + 1
+        while todo:
+            t = todo.pop(0)
+            d = dist[t]
+            if d >= lim + 1:
+                continue
+            for n, _ in self.cm.neighbours(t, doors=False):
+                if n not in dist and max(abs(n[0] - x0),
+                                         abs(n[1] - y0)) <= lim:
+                    dist[n] = d + 1
+                    todo.append(n)
+        for dx in range(-r, r + 1):
+            for dy in range(-r, r + 1):
+                n = (x0 + dx, y0 + dy, z)
+                if self.cm.walkable(*n) and \
+                        dist.get(n, 99) > max(abs(dx), abs(dy)) + 1:
+                    return False
+        return True
+
+    def safe_radius(self, moving: bool) -> int:
+        return self.SAFE_RADIUS_RUNNING if moving else \
+            self.SAFE_RADIUS_STANDING
 
     def closing_in(self, pos: Tile, moving: bool) -> bool:
         """Off route, moving, and no further from the click's goal (route
@@ -1423,6 +1498,18 @@ class Walker:
                       + (f'door {fw.door} is shut' if fw.door else
                          "can't get there, nothing known in the way"))
         if fw.door is None:
+            # the click landed somewhere the game can't stand (a tree, a
+            # wall's far side): it walks to the nearest tile it can. Off
+            # our way: correct now, not after walking there
+            e = self.expect
+            if e is not None and not e.final and \
+                    self.corrections < self.MAX_CORRECTIONS:
+                a = self.route_cost(e.start, flag)
+                b = self.route_cost(flag, e.goal)
+                off = None if a is None or b is None else a + b - e.cost
+                if off is None or off >= self.FLAG_WRONG_WAY:
+                    self.correct(pos, f'flag went to {flag}, off our way '
+                                      f'({off})')
             return  # the expectation catches stopping short, then probes
         self.expect = None
         self.obstacle = None
@@ -1653,6 +1740,21 @@ class Walker:
         final = best == limit
         if final and not doors and self.spread:
             best = random.randint(max(1, best - self.spread), best)
+        if not final and through is None and \
+                not (doors and best >= doors[0]):
+            # a tile a misplaced click can't turn into the long way round
+            # (not a walk up to a door: that's aimed at the door)
+            r = self.safe_radius(moving)
+            lo = max(1, best - self.SAFE_LOOK_BACK)
+            k = next((k for k in range(best, lo - 1, -1)
+                      if self.safe_click(remaining[k], r)), None)
+            if k is None and r > 1:
+                k = next((k for k in range(best, lo - 1, -1)
+                          if self.safe_click(remaining[k], 1)), None)
+            if k is not None and k != best:
+                self.log.info(f'Walk: {remaining[best]} too near '
+                              f'obstacles: clicking {remaining[k]}')
+                best = k
         cost = best + (DOOR_COST if through else 0)
         tile = remaining[best]
         if not final and through is None and best >= self.SPLASH_FROM:

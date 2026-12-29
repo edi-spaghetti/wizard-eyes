@@ -794,3 +794,12 @@ class TestSplash(Screen):
             self.assertEqual(w.path[0], off)
             self.assertEqual(w.path[-1], (18, 18, 0))
             self.assertEqual(fp.call_count, 1)
+
+    def test_clicks_kept_off_walls(self):
+        # a tile beside a wall: a click landing a tile off could be the
+        # far side (2026-12-29 south of Falador)
+        w = Walker(self.app, [(4, 19, 0)], cm=self.walled())
+        self.assertFalse(w.safe_click((4, 10, 0), 1))
+        self.assertFalse(w.safe_click((5, 10, 0), 2))
+        self.assertTrue(w.safe_click((5, 10, 0), 1))
+        self.assertTrue(w.safe_click((7, 10, 0), 2))

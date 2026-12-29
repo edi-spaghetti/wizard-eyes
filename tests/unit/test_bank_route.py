@@ -77,22 +77,34 @@ class TestWalker(Base):
         self.assertLessEqual(w.clicks, Walker.MAX_FAILURES + 1)
         self.assertTrue(w.failed)
 
-    def test_stops_before_clicking_again_after_a_failure(self):
+    def test_off_course_corrected_without_stopping(self):
+        # 2026-12-29 (user): off course with nothing known in the way is
+        # clicked again at once from where we are, no stop
         w = Walker(self.app, [(12, 2, 0)], cm=open_field())
         self.steps(w, 1)
         self.pos = (0, 13, 0)  # off route and further away, moving
         self.steps(w, 1)
-        self.assertFalse(w.settling)  # one reading could be a slip
+        self.assertEqual(w.corrections, 0)  # one reading could be a slip
         self.pos = (0, 14, 0)
         self.steps(w, 1)
-        self.assertTrue(w.settling)
-        for y in (8, 7, 6):
-            self.pos = (2, y, 0)
-            self.steps(w, 1)
-        self.assertEqual(w.clicks, 1)
-        self.steps(w, 5)
+        self.assertEqual(w.corrections, 1)
         self.assertFalse(w.settling)
+        self.steps(w, 1)
         self.assertEqual(w.clicks, 2)
+        self.assertFalse(w.settling)
+
+    def test_stops_once_corrections_run_out(self):
+        w = Walker(self.app, [(12, 2, 0)], cm=open_field())
+        self.steps(w, 1)
+        far = [(x, y, 0) for y in range(13, 20) for x in (0, 1)]
+        for t in far + far[::-1] + far:
+            self.pos = t  # wandering about far off our way, moving
+            self.steps(w, 1)
+            if w.settling:
+                break
+        self.assertEqual(w.corrections, Walker.MAX_CORRECTIONS)
+        self.assertTrue(w.settling)
+        self.assertEqual(w.failures, 1)
 
     def test_gives_up_without_path_or_position(self):
         w = Walker(self.app, [(90, 90, 0)], cm=open_field())
