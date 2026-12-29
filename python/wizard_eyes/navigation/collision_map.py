@@ -216,9 +216,10 @@ class CollisionMap:
             return path
 
         def loose(t):
-            return (hash((seed, 'l', t[0] // LOOSE_BLOCK,
+            # (ints only: str hashes change from run to run)
+            return (hash((seed, 1, t[0] // LOOSE_BLOCK,
                           t[1] // LOOSE_BLOCK)) % LOOSE_BLOCK_COST +
-                    hash((seed, 'l', t[0], t[1])) % LOOSE_TILE_COST)
+                    hash((seed, 1, t[0], t[1])) % LOOSE_TILE_COST)
         # the heuristic counts some noise per step: not admissible, so
         # not always the best of the noisy ways, but far fewer tiles
         # searched (the noise only has to vary the way, and slack still

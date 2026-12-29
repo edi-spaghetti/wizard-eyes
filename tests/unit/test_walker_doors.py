@@ -634,6 +634,7 @@ class TestProbe(Screen):
 
     def test_stopped_short_probes_the_edge_ahead(self):
         w = Walker(self.app, [(12, 2, 0)], cm=open_field())
+        w.PATH_SLACK = 0  # straight east
         self.steps(w, 1)
         self.assertEqual(w.clicks, 1)
         self.pos = (6, 2, 0)  # stopped short on the route: a gate?
