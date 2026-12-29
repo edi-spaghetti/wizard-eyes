@@ -256,6 +256,29 @@ class TestPathfinding(TestCase):
         path = self.cm.find_path(self.t(0, 0), self.t(10, 5))
         self.assertEqual(len(path) - 1, 10)  # diagonal steps count as one
 
+    def test_open_path_takes_no_free_bulge(self):
+        # 20 north, 4 east: 20 steps whichever way; the old tie-break went
+        # as far west first as the steps allowed (GE -> Varrock West)
+        path = self.cm.find_path(self.t(30, 0), self.t(34, 20))
+        self.assertEqual(len(path) - 1, 20)
+        self.assertTrue(all(30 <= x - BASE_X <= 34 for x, _, _ in path))
+        diagonals = sum(1 for a, b in zip(path, path[1:])
+                        if a[0] != b[0] and a[1] != b[1])
+        self.assertEqual(diagonals, 4)
+
+    def test_seeded_paths_vary_not_their_length(self):
+        a, b = self.t(2, 0), self.t(12, 40)
+        paths = {tuple(self.cm.find_path(a, b, seed=s)) for s in range(12)}
+        self.assertGreater(len(paths), 3)
+        self.assertEqual({len(p) for p in paths}, {41})
+        self.assertEqual(self.cm.find_path(a, b, seed=5),
+                         self.cm.find_path(a, b, seed=5))
+
+    def test_seeded_path_still_uses_door(self):
+        for s in range(5):
+            path = self.cm.find_path(self.t(22, 30), self.t(22, 22), seed=s)
+            self.assertEqual(len(self.cm.doors_on_path(path)), 1)
+
     def test_path_into_room_uses_door(self):
         path = self.cm.find_path(self.t(22, 30), self.t(22, 22))
         self.assertIsNotNone(path)

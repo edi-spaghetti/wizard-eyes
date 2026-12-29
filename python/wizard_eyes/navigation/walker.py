@@ -10,6 +10,12 @@ isn't needed: pass ``done`` (e.g. :func:`in_view` of its entity), and walking
 ends, still moving, as soon as that's true; clicking the entity makes the
 game walk the rest. ``spread`` varies which tile is clicked at the end.
 
+No two walks are the same: each Walker picks its own one of the shortest
+paths (a random ``seed`` for ``CollisionMap.find_path``: same step count,
+a different lane), clicks on the way land up to ``CLICK_SHORTEN`` tiles
+short of the furthest in reach, and each click lands anywhere in a 3x3
+pixel box (:meth:`Walker.click`).
+
 Plans a path with ``CollisionMap.find_path`` and follows it by clicking the
 furthest path tile that's safely inside the minimap, re-clicking shortly
 before reaching it. Doors on the way are walked straight through (clicking
@@ -359,6 +365,14 @@ class Walker:
     MINIMAP_MARGIN = 8
     """Pixels kept clear of the minimap's safe radius."""
 
+    CLICK_SHORTEN = 2
+    """Clicks on the way (not the last, not at a door) land up to this many
+    path tiles short of the furthest in reach, at random: with the seeded
+    path (:meth:`CollisionMap.find_path`) no two walks click the same
+    tiles."""
+    SHORTEN_FROM = 8
+    """Only clicks at least this many path tiles away are shortened."""
+
     DONE_STEPS = 15
     """With ``done``: the route left can't be longer than this (nor go
     through a closed door): something on screen can be a long way round."""
@@ -378,6 +392,9 @@ class Walker:
         """
         self.done = done
         self.spread = spread
+        self.seed = random.getrandbits(31)
+        """This walk's path noise: one of the shortest ways, picked anew
+        for every walk (see :meth:`CollisionMap.find_path`)."""
         self.app = app
         self.client = app.client
         self.goals = list(goals)
@@ -507,7 +524,7 @@ class Walker:
         t = time.perf_counter()
         # several goals: the closest to walk to, then stick to it
         path = self.cm.find_path(pos, self.target or self.goals,
-                                 doors=self.doors)
+                                 doors=self.doors, seed=self.seed)
         ms = (time.perf_counter() - t) * 1000
         if path is None:
             self.log.warning(f'Walk: no path {pos} -> '
@@ -1554,6 +1571,8 @@ class Walker:
         final = best == limit
         if final and not doors and self.spread:
             best = random.randint(max(1, best - self.spread), best)
+        elif not final and through is None and best >= self.SHORTEN_FROM:
+            best = random.randint(best - self.CLICK_SHORTEN, best)
         cost = best + (DOOR_COST if through else 0)
         self.walk_to(pos, remaining[best], cost, final=final,
                      door=through, door_steps=door_steps)

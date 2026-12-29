@@ -48,6 +48,22 @@ DEFAULT_PATH = 'data/maps/collision/movement.npz'
 DOOR_COST = 5
 """Extra steps a door costs (stop, click it, wait for it to open)."""
 
+# find_path costs: steps first (scaled so nothing below can outweigh one
+# step), then how far it is on the ground, then the wander noise
+_STEP_SCALE = 1 << 32
+_STRAIGHT = 1000
+_DIAGONAL = 1414
+
+WANDER_BLOCK = 4
+"""Wander noise comes in blocks of this many tiles a side, so a seeded path
+picks a lane (e.g. one side of a road) rather than zigzagging."""
+WANDER_BLOCK_COST = 1200
+"""Most noise a block adds per step taken in it: a little under three
+diagonals' worth of extra ground (0.414 each), so a seeded path swings a
+tile or few to one side, never further than the step count allows."""
+WANDER_TILE_COST = 300
+"""Most noise one tile adds."""
+
 
 def read_meta(path: Union[str, Path]) -> dict:
     with numpy.load(path) as npz:
@@ -125,6 +141,7 @@ class CollisionMap:
 
     def find_path(self, start: Tile, end: Union[Tile, Iterable[Tile]],
                   doors: bool = True, max_nodes: int = 500_000,
+                  seed: Optional[int] = None,
                   ) -> Optional[List[Tile]]:
         """Shortest walking path from start to end, inclusive, or None.
 
@@ -133,6 +150,16 @@ class CollisionMap:
 
         Every step costs 1 (diagonals too, like in game); going through a
         closed door costs ``DOOR_COST`` more. Same plane only for now.
+
+        Many paths are equally short in steps (a diagonal costs the same as
+        a straight step, so a walk can bulge sideways for free). Among them
+        the one closest to a straight line on the ground wins (straight
+        steps 1, diagonals 1.414): before 2026-12-29 the tie went to the
+        lowest x, so routes bulged west (Grand Exchange -> Varrock West
+        bank: 6 tiles west and back). With ``seed`` the tie-break also gets
+        some noise (see :data:`WANDER_BLOCK`), the same for the same seed:
+        a different seed takes a different one of the shortest ways, so
+        walks aren't the same every time. The step count never changes.
         """
         if isinstance(end, tuple) and len(end) == 3 \
                 and isinstance(end[0], int):
@@ -152,11 +179,28 @@ class CollisionMap:
             goal_list = list(goals)
 
             def h(t):
-                return min(max(abs(t[0] - gx), abs(t[1] - gy))
-                           for gx, gy, _ in goal_list)
+                # steps, and the least straight-line cost for them
+                best = None
+                for gx, gy, _ in goal_list:
+                    dx, dy = abs(t[0] - gx), abs(t[1] - gy)
+                    lo, hi = (dx, dy) if dx < dy else (dy, dx)
+                    v = hi * _STEP_SCALE + hi * _STRAIGHT + \
+                        lo * (_DIAGONAL - _STRAIGHT)
+                    if best is None or v < best:
+                        best = v
+                return best
         else:
             def h(_):
                 return 0
+
+        if seed is None:
+            def wander(_):
+                return 0
+        else:
+            def wander(t):
+                return (hash((seed, t[0] // WANDER_BLOCK,
+                              t[1] // WANDER_BLOCK)) % WANDER_BLOCK_COST +
+                        hash((seed, t[0], t[1])) % WANDER_TILE_COST)
 
         parents = {start: None}
         cost = {start: 0}
@@ -174,9 +218,12 @@ class CollisionMap:
             expanded += 1
             if expanded > max_nodes:
                 return None
+            x, y = tile[0], tile[1]
             for nxt, step in self.neighbours(tile, doors=doors):
-                ng = g + step
-                if ng < cost.get(nxt, 1 << 30):
+                ng = g + step * _STEP_SCALE + (
+                    _STRAIGHT if nxt[0] == x or nxt[1] == y
+                    else _DIAGONAL) + wander(nxt)
+                if ng < cost.get(nxt, 1 << 62):
                     cost[nxt] = ng
                     parents[nxt] = tile
                     heapq.heappush(heap, (ng + h(nxt), ng, nxt))
