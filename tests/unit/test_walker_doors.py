@@ -389,6 +389,32 @@ class TestThroughDoor(Screen):
             self.assertEqual(w.expect.door, self.KEY)
             self.assertIsNone(w.flag_watch.door)
 
+    def test_blind_click_through_lands_us_at_a_shut_door(self):
+        # nowhere past the door far enough for the flag: the click goes
+        # where a shut door would leave us at the door, not up the wall
+        with mock.patch.object(Walker, 'CLEAR_TILES', 9):
+            w = Walker(self.app, [(0, 8, 0)], cm=walled_field())
+            self.pos = (6, 2, 0)
+            self.steps(w, 1)
+            goal = w.expect.goal
+            self.assertEqual(w.expect.door, self.KEY)
+            self.assertLess(goal[0], 4)  # past the door
+            fb = w.fallback(goal, w.near_side(self.pos))
+            self.assertLessEqual(max(abs(fb[0] - 4), abs(fb[1] - 2)), 1)
+
+    def test_near_a_goal_past_a_door_is_not_there(self):
+        with mock.patch.object(Walker, 'CLEAR_TILES', 9):
+            w = Walker(self.app, [(0, 8, 0)], cm=walled_field())
+            self.pos = (6, 2, 0)
+            self.steps(w, 1)
+            goal = w.expect.goal
+            self.pos = (5, 2, 0)  # running, within 4 of it, not through
+            self.steps(w, 1)
+            self.pos = (4, 2, 0)
+            self.steps(w, 1)
+            self.assertIsNotNone(w.expect)
+            self.assertEqual(w.expect.goal, goal)
+
     def test_clearance(self):
         w = self.walker()
         near = w.near_side((8, 2, 0))

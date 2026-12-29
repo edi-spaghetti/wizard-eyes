@@ -642,6 +642,13 @@ class Walker:
                         return r
         return self.CLEAR_TILES
 
+    @staticmethod
+    def fallback(tile: Tile, near: set) -> Optional[Tile]:
+        """Where the game walks us when ``tile`` can't be reached and
+        ``near`` can: the tile of ``near`` closest to it (straight line)."""
+        return min(near, key=lambda t: (t[0] - tile[0]) ** 2 +
+                   (t[1] - tile[1]) ** 2, default=None)
+
     def splash(self, pos: Tile, path: List[Tile], k: int,
                reach: float) -> Tuple[Tile, int]:
         """A tile up to ``SPLASH_TILES`` off ``path[k]`` to click instead,
@@ -841,7 +848,11 @@ class Walker:
             # passing over the goal doesn't count: we must stop on it
             e.reached = True
         if not e.final and moving and \
-                chebyshev(pos, e.goal) <= self.RECLICK_DISTANCE:
+                chebyshev(pos, e.goal) <= self.RECLICK_DISTANCE and \
+                (e.door is None or self.crossed(pos, e.door)):
+            # near a goal past a door only counts once through it (live
+            # 2026-12-29: a click just past the door, 4 from it on the near
+            # side, was "met" again and again: no progress, gave up)
             return True
         # standing still when we clicked, the game takes a tick or two to
         # start us off (live 2026-12-28: 1.1s was too soon for one tile)
@@ -1584,8 +1595,16 @@ class Walker:
                     # anyway, as with any obstacle; if it's shut we stop
                     # at it and that's when it's opened. No look first
                     # (live 2026-12-28: 3 blank hovers, ~2 s, at every
-                    # open door we started beside)
+                    # open door we started beside). Click where a shut
+                    # door leaves us AT it, not somewhere along the wall
+                    # (live 2026-12-29 Castle Wars: a click 6 west of the
+                    # door's line took us 6 west, then back)
                     flag = False
+                    door_tile = remaining[d0]
+                    best = next((k for k in range(best, d0 + 1, -1)
+                                 if chebyshev(self.fallback(
+                                     remaining[k], near) or door_tile,
+                                     door_tile) <= 1), d0 + 1)
                     self.log.info(f'Walk: no tile in reach past door '
                                   f'{through} where its flag would tell: '
                                   f'through anyway, a stop at it says '
