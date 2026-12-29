@@ -214,6 +214,15 @@ class TestRenderLag(Screen):
         x, y = w.minimap_xy((10, 2, 0), (5, 2, 0))
         self.assertEqual((x, y), (75 - 32, 75))
 
+    def test_resting_place_known_before_the_first_click(self):
+        # live 2026-12-29: a fresh walker took its first frames as moving,
+        # never saw us stand, and clicks while running had no lag
+        w = Walker(self.app, [(12, 2, 0)], cm=open_field())
+        player = self.app.client.game_screen.player
+        player._tile_bbox = (912, 590, 978, 656)
+        self.steps(w, 1)
+        self.assertEqual(w.rest_xy, (945.0, 623.0))
+
     def test_unbelievable_lag_ignored(self):
         w = Walker(self.app, [(0, 2, 0)], cm=open_field())
         player = self.app.client.game_screen.player
@@ -550,6 +559,31 @@ class TestThroughDoor(Screen):
         self.assertEqual(len(self.clicks), 2)
         self.assertNotIn(self.KEY, w.door_failures)
 
+    def test_door_looked_at_from_a_step_short(self):
+        # live 2026-12-29: a walk up to a door stopped 1 short; the door is
+        # looked at (and opened) from there, no walking the last tile first
+        w = self.walker()
+        self.pos = (5, 3, 0)
+        for _ in range(20):
+            self.steps(w, 1)
+            if self.clicks:
+                break
+        self.assertEqual(len(self.clicks), 1)
+        self.assertEqual(w.clicks, 1)
+        self.assertIsNotNone(w.opening)
+
+    def test_open_door_a_step_short_walked_straight_through(self):
+        self.shut = False
+        w = self.walker()
+        self.pos = (6, 2, 0)
+        for _ in range(20):
+            self.steps(w, 1)
+            if w.expect is not None:
+                break
+        self.assertEqual(self.clicks, [])
+        self.assertEqual(w.expect.door, self.KEY)
+        self.assertEqual(w.expect.goal, (0, 2, 0))
+
     def test_far_door_not_clicked_just_past(self):
         # the target only just past the door is fine: the flag still moves
         # 4 tiles; but a long way to go is clicked toward the door first
@@ -577,12 +611,14 @@ class TestProbe(Screen):
         self.steps(w, 1)
         self.assertEqual(w.clicks, 1)
         self.pos = (6, 2, 0)  # stopped short on the route: a gate?
-        for _ in range(6):
+        for _ in range(12):
             self.steps(w, 1)
             if w.probe:
                 break
+        # the first stop: clicked again (it could have landed short); the
+        # second at the same place: looked into
         self.assertEqual(w.probe, ((6, 2, 0), (7, 2, 0)))
-        self.assertEqual(w.clicks, 1)
+        self.assertEqual(w.clicks, 2)
         # east of us: the gate is drawn just east of the edge
         global GATE
         old, GATE = GATE, (426, 432)  # our tile 340-420
@@ -595,7 +631,25 @@ class TestProbe(Screen):
             GATE = old
         self.assertEqual(len(self.clicks), 1)
         self.assertIsNone(w.probe)
-        self.assertEqual(w.clicks, 3)  # walk, gate, walk on
+        self.assertEqual(w.clicks, 4)  # walk, again, gate, walk on
+
+    def test_click_landing_short_is_clicked_again_not_probed(self):
+        # live 2026-12-29: clicks while running landed 1-4 tiles short; a
+        # look for a door there cost ~3 s each time
+        w = Walker(self.app, [(12, 2, 0)], cm=open_field())
+        self.steps(w, 1)
+        self.pos = (6, 2, 0)
+        for _ in range(12):
+            self.steps(w, 1)
+            if w.clicks == 2:
+                break
+        self.assertEqual(w.clicks, 2)
+        self.assertIsNone(w.probe)
+        self.assertEqual(w.failures, 0)
+        self.assertEqual(w.expect.goal, (12, 2, 0))
+        self.pos = (12, 2, 0)
+        self.assertTrue(self.steps(w, 6))
+        self.assertEqual(self.clicks, [])
 
     def test_probe_finding_nothing_walks_on(self):
         w = Walker(self.app, [(12, 2, 0)], cm=open_field())

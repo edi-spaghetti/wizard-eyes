@@ -28,9 +28,10 @@ Every click comes with an expectation of what happens next (see
 straying from a shortest route there. When that fails the walker stops,
 re-checks the situation (e.g. opens the door on the way) before doing
 anything else, and gives up after a couple of failures instead of retrying blindly.
-Stopping short on the route where the map knows no door is put down to a door
-or gate the map doesn't know about: the edge to the next path tile is probed
-for an "Open" like a known door before anything else.
+Stopping short on the route where the map knows no door is first put down to
+the click landing short (clicked again from standing); stopping at the same
+place again, to a door or gate the map doesn't know about: the edge to the
+next path tile is probed for an "Open" like a known door.
 
 Needs the camera north / top-down (start-up checks do this), the grid info
 overlay for coordinates and ``mouse_options.add_colours('white', 'cyan')``.
@@ -206,6 +207,13 @@ class Walker:
     DOOR_CHECK_HOVERS = 3
     """Hovers looking at a door we've stopped beside before walking through
     it: "Open" there means shut (opened at once, no walk into it first)."""
+
+    LOOK_STEPS = 2
+    """Stopped this close (path steps) to a door that's on screen, it's
+    looked at from there (clicking "Open" walks us to it): a walk up to a
+    door clicked while running often stops a tile or two short of it (live
+    2026-12-29, Falador houses), and walking the rest first cost a click
+    and a stop."""
 
     SECONDS_PER_TILE = 0.7
     """Walking pace allowance (walking is 0.6s per tile, running 0.3s)."""
@@ -436,6 +444,9 @@ class Walker:
         """Edge to look for an unknown door / gate on: we stopped short
         there with no door known on the way."""
         self.probe_pending = False
+        self.short_stop: Optional[Tile] = None
+        """Where we last stopped short with nothing known in the way: a
+        second stop there is looked into (:attr:`probe`)."""
         self.screen_walk: Optional[ScreenWalk] = None
         """Short walk waiting for "Walk here" on its tile on screen."""
 
@@ -704,8 +715,10 @@ class Walker:
                 door: Optional[DoorKey], how: str = '', door_steps: int = 0):
         what = f'walk {pos} -> {tile}' + (f' through door {door}'
                                            if door else '')
+        lag = (f', render lag ({self.lag[0]:.1f}, {self.lag[1]:.1f})'
+               if any(self.lag) else '')
         self.log.info(f'Walk: expect {what} (cost {cost})'
-                      + (f', clicked {how}' if how else ''))
+                      + (f', clicked {how}' if how else '') + lag)
         self.clicks += 1
         self.expect = Expectation(
             what, pos, tile, cost,
@@ -873,6 +886,19 @@ class Walker:
         e = self.expect
         self.expect = None
         self.flag_watch = None
+        if probe and (self.short_stop is None or
+                      chebyshev(self.short_stop, pos) > 1):
+            # the first stop short here with nothing known in the way: most
+            # often the click itself landed short (clicked while running,
+            # the render lag only roughly known; live 2026-12-29 the flag
+            # showed the click 2-3 tiles off). Clicking again from standing
+            # is accurate; stopping here again, something is in the way.
+            self.short_stop = pos
+            self.log.info(f'Walk: {message}: nothing known in the way, '
+                          f'clicking again from here before looking for '
+                          f'a door')
+            self.note_progress(pos)
+            return
         self.failures += 1
         if e is not None and e.door is not None and \
                 self.crossed(pos, e.door):
@@ -1339,8 +1365,14 @@ class Walker:
         self.blind_since = None
 
         if pos != self.last_pos:
+            # the first reading isn't a move: taken as standing, so the
+            # resting place of our tile on screen is known before the first
+            # click (live 2026-12-29: a fresh walker never saw us stand, so
+            # clicks while running left out ~3 tiles of render lag and
+            # landed that far short)
+            if self.last_pos is not None:
+                self.last_moved = now
             self.last_pos = pos
-            self.last_moved = now
         moving = now - self.last_moved < self.MOVING_SECONDS
         self.lag = self.render_lag(moving)
         self.track_screen(now)
@@ -1444,9 +1476,14 @@ class Walker:
         if doors:
             d0 = doors[0]
             key = (remaining[d0], remaining[d0 + 1])
-            if d0 == 0 and key not in (self.door_shut, self.door_checked) \
-                    and key not in self.door_opened:
-                # stopped beside a door: one look says if it's shut, far
+            if d0 <= self.LOOK_STEPS and \
+                    key not in (self.door_shut, self.door_checked) and \
+                    key not in self.door_opened and (d0 == 0 or (
+                        (not moving or self.clicks == 0) and in_view(self.client, self.door_entity(
+                            *self.door_edge(key))))):
+                # stopped beside a door (or a step or two short of it, and
+                # it's on screen; "moving" at the start is only that we've
+                # just seen our tile): one look says if it's shut, far
                 # quicker than walking into it and waiting to see
                 result = self.click_door(key, hovers=self.DOOR_CHECK_HOVERS)
                 if result is None:
@@ -1493,6 +1530,8 @@ class Walker:
             d0 = door_steps
             if best <= d0:
                 through = None  # the door's beyond this click
+            elif through == self.door_checked:
+                pass  # just looked at it: not shut, straight through
             elif best < min(d0 + 1 + self.PAST_DOOR_TILES, limit) and d0 > 0:
                 # only just past it: the flag can't show it's shut. Walk
                 # toward it first; the next click goes further past.

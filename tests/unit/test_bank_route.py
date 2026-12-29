@@ -72,7 +72,9 @@ class TestWalker(Base):
     def test_gives_up_when_not_moving(self):
         w = Walker(self.app, [(10, 10, 0)], cm=open_field())
         self.assertIs(self.steps(w, 100), False)
-        self.assertLessEqual(w.clicks, Walker.MAX_FAILURES)
+        # the first stop short is clicked again (the click may have landed
+        # short), then each failure has had one click
+        self.assertLessEqual(w.clicks, Walker.MAX_FAILURES + 1)
         self.assertTrue(w.failed)
 
     def test_stops_before_clicking_again_after_a_failure(self):
